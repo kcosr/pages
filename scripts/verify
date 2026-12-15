@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n "${DATABASE_URL:-}${PAGES_OWNER_DATABASE_URL:-}${DATABASE_URL_FILE:-}${PAGES_OWNER_DATABASE_URL_FILE:-}" ]]; then echo "Unset database settings. Verification starts isolated databases." >&2; exit 2; fi
 cd "$(dirname "$0")"/..
 npm ci --prefix web
 npm run build --prefix web
+npm test --prefix web
+npm run test:browser --prefix web
 node tests/guide/check.mjs
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings

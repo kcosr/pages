@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Sky journal</title>
+<style>main{max-width:780px;margin:auto}h1,h2{font-family:Georgia}body{font:18px/1.5 system-ui}img{width:100%}section{margin-bottom:140px}</style>
+<main><h1>Sky journal</h1><progress max="1"></progress></main>
+<script>
+for (let name of ['Before sunset','First stars','Looking north','After midnight','Before dawn']) {
+  const section=document.createElement('section')
+  section.innerHTML='<h2>'+name+'</h2><img src="sky.svg" alt="The horizon at twilight"><p>Compare the silhouettes along the horizon as you move between observations.</p><label>Brightness <input type="range" min="30" max="150" value="100"></label>'
+  section.querySelector('input').oninput=e=>section.querySelector('img').style.filter='brightness('+e.target.value+'%)'
+  document.querySelector('main').append(section)
+}
+onscroll=()=>document.querySelector('progress').value=scrollY/(document.body.scrollHeight-innerHeight)
+</script>

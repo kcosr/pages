@@ -2,7 +2,7 @@
 
 Pages is a planned self-hosted library for interactive reports, field guides and small browser tools. Give an agent an HTML file or a folder of web assets, then open the result from a stable link.
 
-**Project status** — The design and interactive mockup are ready to explore. The application is still in planning.
+Implementation is in progress. [Open your first page](docs/guide/start.md) · [Operator setup](docs/operators/postgres.md)
 
 ## How publishing will work
 

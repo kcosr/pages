@@ -1,0 +1,22 @@
+{
+  "owner": "ada",
+  "member": "sam",
+  "outsider": "jo",
+  "tenant": "37450b2f-eab7-4301-bfc4-cf82cedc11eb",
+  "projects": [
+    "Observatory",
+    "Research"
+  ],
+  "groups": {
+    "Astronomy": [
+      "ada",
+      "sam"
+    ],
+    "Editors": [
+      "sam"
+    ]
+  },
+  "private": "Night journal",
+  "shared": "The night sky",
+  "folder": "Field guides"
+}

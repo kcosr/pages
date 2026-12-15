@@ -127,3 +127,4 @@ mod tests {
 
 pub mod contracts;
 pub mod shell;
+pub mod postgres;
