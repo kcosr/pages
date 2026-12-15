@@ -328,12 +328,15 @@ Run from an empty installation and then a populated baseline restored to an isol
 
 **Completion requires all of the following**
 
-- [ ] The final application includes every user-facing workflow in 01–15. Every exposed control and tool invokes the real operation. No mock data, unimplemented screens or pending integration branches.
-- [ ] Installation, migration, clean build, database constraints, operation parity, authorization, search, browser interaction, signed Microsoft and real Broker checks pass at the same recorded revision. The live tenant exercise remains with the deployment agent under the agreement above.
-- [ ] The final integrated run records configuration profiles, exact dependency versions, results, screenshots, failures and resolved defects without credentials or private user data.
+Neon and Claude Fable signed off on the implementation at `9935ed1ef8f5`. See the [development results](docs/reference/acceptance.md) and [review history](IMPLEMENTATION.md). The guide walkthrough ran with automation and two accounts. Human guide acceptance is still open. Deployment requires a separate decision.
+
+- [x] The final application includes every user-facing workflow in 01–15. Every exposed control and tool invokes the real operation. No mock data, unimplemented screens or pending integration branches.
+- [x] Installation, migration, clean build, database constraints, operation parity, authorization, search, browser interaction, signed Microsoft and real Broker checks pass at the same recorded revision. The live tenant exercise remains with the deployment agent under the agreement above.
+- [x] The final integrated run records configuration profiles, exact dependency versions, results, screenshots, failures and resolved defects without credentials or private user data.
 - [ ] The concise README leads to a verified quick start and focused guides. Every user-facing workflow has a walkthrough with annotated screenshots for its visual steps, text instructions, expected results and recovery guidance. The [guide acceptance checks](design/documentation.md#acceptance) pass.
-- [ ] Operators have setup, upgrade, backup, restore, key rotation, access recovery and incident instructions. The CLI, HTTP, MCP and package reference matches the shipped contracts.
-- [ ] A fresh operator can reproduce installation and the acceptance story using the documented artifacts. The verified application is ready for an authorized deployment decision.
+  - The quick start, annotated captures, offline Help, GitHub rendering and automated reader checks passed. A human walkthrough and review of the [59 flagged figures](docs/reference/guide-review.md) remain unrecorded.
+- [x] Operators have setup, upgrade, backup, restore, key rotation, access recovery and incident instructions. The CLI, HTTP, MCP and package reference matches the shipped contracts.
+- [x] A fresh operator can reproduce installation and the acceptance story using the documented artifacts. The verified application is ready for an authorized deployment decision.
 
 ### Scope boundaries
 

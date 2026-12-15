@@ -143,6 +143,14 @@ Check the JSON-RPC `error` first, then `result.isError`. Domain failures carry `
 
 The [initialization lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) distinguishes protocol negotiation from HTTP header validation. An invalid initialize version receives JSON-RPC error `-32602` with the supported version. An unsupported version in the HTTP header returns 400. All current tools are idempotent for identical arguments, including the same operation UUID where applicable. Update and restore carry `destructiveHint` because an authorized publication replaces the live package. All tools have `openWorldHint` set to false.
 
+## Who reviews an agent's update?
+
+By default an agent can publish an eligible new personal page immediately. An update returns a proposal. Give the person who requested the change its `review_url`. They can [compare, preview and publish](../guide/review.md) it themselves if they have Manager or Owner access to that page. A Contributor needs a Manager or Owner to decide. Enabling teams does not require a second person to approve every change.
+
+The [agent publishing settings](../guide/accounts.md#decide-which-agent-submissions-need-review) apply to agent calls. In the browser, **Save draft** keeps the working copy private. **Request review** moves it to the human decision step once the author confirms. A solo owner can complete both steps.
+
+An authorized agent can check the status of a submitted proposal under the same account using its submission ID. Agents cannot open private working copies, read proposed files, run draft previews, or publish or reject a pending proposal. The `source` permission covers published revisions. For feedback before submitting, provide the source files directly to the agent.
+
 ## Interpret outcomes and retry safely
 
 - `published` records the revision that went live. Open `viewer_url`. Normal access checks apply.

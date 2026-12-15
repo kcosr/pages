@@ -8,6 +8,16 @@ The design baseline is `550f0cec4e94ec548f45dee1772c6e812fb628cf` on `main`. The
 
 Parallel work on the shared Rust service, management shell, SQL, tests and guides landed together. The numbered branches mark ordered verification points. A feature can appear before its own test milestone. The initial, unpublished snapshots `95a4300` and `4bdf36d` lacked files needed to build independently. Their integrated successor `12ea2ca` and the corrective changes remain in the history. Only the clean, retested tips below were selected for the stack.
 
+## Integrated run · 16
+
+**Development acceptance passed on 15 December 2026.** The clean build of `pages/16-acceptance` at `9935ed1ef8f558b2913aa8f49aec431187a90ab9` descends from `547feec0295ed806e771876b35abdc8f6c240e25`. On PostgreSQL 16.16 with migrations 001–006, `RUST_TEST_THREADS=4 scripts/verify --release` ran from 08:32:39 to 08:41:17 UTC. [The release report](docs/reference/acceptance.md) identifies the source, test profiles, dependency versions, executable, embedded assets, migrations and performance results. The later handoff commit contains documentation only.
+
+The suite passed 126 regular Rust tests, 7 web unit tests and 22 Playwright tests, then exercised the optimized service, all illustrated tasks, the real managed route and the performance and recovery workload. The executable reported 88 registered operations. All 17 tools matched the reviewed schemas for route, method, scope, minimum role and credential class. We compared the report's hashes with the tested files and web bundle manifest.
+
+With 50,000 titles, Chromium showed folder rows in 82.6 ms at p95. Selective and broad search took 32.8 and 239.7 ms at p95 after debounce. Other [shared-host runs](docs/reference/performance.md) varied. Measure again on the target network.
+
+An independent clone from private GitHub passed `git fsck --full`, `npm ci --prefix web` and `npm run guide:check --prefix web`. GitHub rendered the README image and all 103 expected chapter figures with alt text. The release test checked 252 markers. [The visual comparison](docs/reference/guide-review.md) flags all 59 changed figures for human inspection. The [reader exercise](web/test/reader.mjs) ran against the bundled guide with two accounts and a narrow screen. See the [deployment boundary](#acceptance-and-deployment-boundary) before a production decision.
+
 ## Reproducible milestone evidence
 
 Each row passed on 15 December 2026 in an independent `git clone --no-hardlinks`. The working tree was clean before and after each detached checkout. The PostgreSQL deployment target and test version here are **16.16**. The release schema is **001–006** throughout. The database rehearsal applies a synthetic 007 to populated data, checks it and restores the stopped baseline. There is no prior shipped release.
@@ -48,7 +58,7 @@ Neon and Claude Fable reviewed each scope, then revisited the corrections with t
 
 **Microsoft tenant decision, 15 December 2026.** Kevin confirmed that no live test tenant is available. The deployment agent on the destination machine owns consent, Conditional Access and both live membership modes for 11 and 16. Verify two real users, a nested group, removal, account disable, a restricted link, an unattended agent and local administrator recovery with [the Entra procedure](docs/operators/entra.md) and [the guarded tenant exercise](tests/microsoft/tenant.mjs). The local tests use signed OIDC and controlled Graph responses.
 
-The implementation and pilot runs use loopback services and fresh databases. The destination host's proxy, tenant, capacity, managed failover and backup service require separate operational checks. The [measurement report](docs/reference/performance.md) includes the observed browser latency variation and fixes tested on this shared host.
+The implementation and pilot runs use loopback services and fresh databases. The destination host's proxy, tenant, capacity, managed failover and backup service require separate operational checks. The [measurement report](docs/reference/performance.md) includes the observed browser latency variation and fixes tested on this shared host. Arrange a dedicated security review before offering the service outside a trusted pilot. The browser walkthrough and visual inspection were performed by automation and agents. A human guide walkthrough and Apple Safari verification remain unconfirmed.
 
 ## Dependency review
 
@@ -78,3 +88,11 @@ The first integrated run at `b15de68e579d95188afb06791973e3c4f059f76b` passed `R
 - [The UI kit evaluation](design/reuse.md#management-ui) records the choice of native dialogs and custom controls. The review also caught a confirmation hidden behind the search dialog on narrow screens. A browser regression checks that a single visible message appears inside the current dialog and returns focus on dismissal.
 
 After these changes, the release capture ran again for accounts, Broker, teams, sharing, search, recovery and Microsoft. Two agents inspected the 66 recaptured figures in groups of 27 and 39. The token example now separates rotation from retiring an unused credential. The additional three figures bring the guide to 103. `npm run guide:check --prefix web` passed.
+
+The integrated run at `cfb2da0cc8458c55794db835ee0cdb06b9ded048` passed at 08:28:52 UTC. Comparing the publishing screenshots revealed that a duplicate save notice could move the review buttons. The editor now announces the save once in its persistent status. The browser test checks this when opening review immediately. The three publishing figures were recaptured and inspected. [The agent reference](docs/reference/agents.md#who-reviews-an-agents-update) explains who can make a decision and where a working draft stays private.
+
+An additional check ran `pages config check` with temporary synthetic settings for loopback HTTP, HTTPS and HTTPS with a private Broker listener. All 28 combinations of [direct and file-based credentials](docs/operators/installation.md#server-credentials) were accepted. All 30 negative cases were rejected, covering missing values, duplicate sources, files with overly broad permissions and attempted TOML interpolation. No test secret appeared in command output.
+
+### Final audit
+
+Neon and Claude Fable signed off on implementation milestones 01–16 at `9935ed1ef8f558b2913aa8f49aec431187a90ab9` after reviewing the code and verification evidence. The local rebuild matched the independent clone's executable and web bundle hashes. Neither reviewer identified a remaining development defect. Fable requested a separate human decision on the illustrated guide. The [plan](PLAN.md#final-acceptance-on-the-same-build) keeps that check open, with the [flagged comparisons](docs/reference/guide-review.md) available for inspection.
