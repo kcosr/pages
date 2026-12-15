@@ -26,5 +26,8 @@ case "${1:-}" in
     run_tests --lib postgres
     run_tests --test instances
     ;;
+  03)
+    run_tests --test identity --test live
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
