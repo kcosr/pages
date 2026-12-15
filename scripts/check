@@ -56,5 +56,9 @@ case "${1:-}" in
     run_tests --test mcp_contract --test mcp_live
     browser_scenario journey
     ;;
+  09)
+    run_tests --test people --test audit
+    npm run guide:capture --prefix web -- --check teams
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
