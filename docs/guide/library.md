@@ -64,6 +64,8 @@ If someone publishes while you are reading, Pages may offer **Reload** or **Open
 
 *In this example, the meeting time changed from 8 pm to 9 pm. Copy the note (1) before choosing Reload (2). The new time appears and the note field resets.*
 
+If a page disappears after a withdrawal, open its saved address. Contributors, Managers and Owners can still open **Revision history** and preview earlier versions that remain available. A Manager or Owner can choose **Restore** to prepare a replacement draft.
+
 ## Make and rename subfolders
 
 1. Open **Field guides** and choose **New folder**. Check the line that says **Inside Field guides**.
@@ -105,3 +107,5 @@ A move inside one project preserves direct grants. Moving across projects requir
 *Open Observing logs. Night maps (1) now appears inside it.*
 
 If you lose track of an item, [search the library](search.md). If someone moved it to Trash, ask the owner to [restore it](recovery.md).
+
+For a rejected page that has never been published, open **Drafts**, choose **Closed** and select the rejected proposal. The owner can choose **Move to Trash** once there are no working drafts or pending proposals for that page. Restoring it returns the proposal to **Closed** and leaves its name available for a new page.

@@ -1,15 +1,51 @@
-.tabs { gap:4px; border-bottom:1px solid var(--line); padding-bottom:12px }
-.tabs button { font-size:13px }
-.role-row { min-height:52px; border-bottom:1px solid var(--line); padding:8px 0 }
-.role-row .tag { margin-left:8px }
-.members,.results { max-height:190px; overflow:auto }
-.results { gap:2px }
-.members .row { padding:3px 0 }
-.results button { justify-content:flex-start }
-.audit { border-bottom:1px solid var(--line); padding:10px 0; font-size:13px; overflow-wrap:anywhere }
-.audit small { margin:10px 0 }
-.narrow>.block:first-of-type { padding-top:4px }
-@media(max-width:550px) {
-  .columns { grid-template-columns:minmax(0,1fr) }
-  .role-row .tag { display:block; margin:4px 0 }
+.tabs {
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+.tabs button {
+  font-size: 13px;
+}
+.role-row {
+  min-height: 52px;
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+.role-row .tag {
+  margin-left: 8px;
+}
+.members,
+.results {
+  max-height: 190px;
+  overflow: auto;
+}
+.results {
+  gap: 2px;
+}
+.members .row {
+  padding: 3px 0;
+}
+.results button {
+  justify-content: flex-start;
+}
+.audit {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.audit small {
+  margin: 10px 0;
+}
+.narrow > .block:first-of-type {
+  padding-top: 4px;
+}
+@media (max-width: 550px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .role-row .tag {
+    display: block;
+    margin: 4px 0;
+  }
 }

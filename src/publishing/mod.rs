@@ -9,15 +9,17 @@ mod submit;
 mod uploads;
 
 use crate::{Actor, App, Error, Result, Role, library, parse};
-pub use index::{backfill, refresh_index, remove_text};
+pub use index::{backfill, rebuild, remove_text};
 pub use package::{
     CHUNK_SIZE, FILE_COUNT, FILE_LIMIT, INLINE_LIMIT, PACKAGE_LIMIT, media_type, validate_path,
 };
 pub use preparation::{Prepared, prepare};
 use serde_json::Value;
 use sqlx::PgConnection;
+pub(crate) use submit::RETAINED_LIMIT;
 pub use submit::ensure_capacity;
 pub use uploads::upload_stream;
+pub(crate) use uploads::{MAX_HANDLES, MAX_OUTSTANDING};
 use uuid::Uuid;
 
 pub async fn run(

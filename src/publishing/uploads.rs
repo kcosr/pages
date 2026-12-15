@@ -12,8 +12,8 @@ use futures_util::StreamExt;
 use serde_json::json;
 use tokio::time::{Duration, Instant, timeout};
 
-const MAX_OUTSTANDING: i64 = 256 * 1024 * 1024;
-const MAX_HANDLES: i64 = 16;
+pub(crate) const MAX_OUTSTANDING: i64 = 256 * 1024 * 1024;
+pub(crate) const MAX_HANDLES: i64 = 16;
 const BATCH: usize = 16 * CHUNK_SIZE;
 
 #[derive(sqlx::FromRow)]

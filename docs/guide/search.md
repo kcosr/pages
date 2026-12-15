@@ -12,17 +12,20 @@ Use **Filter titles** to jump to a page in the sidebar. Use **Search** in the to
 
 *The sidebar field (1) finds the guide (2). Toolbar Search (3) offers more filters.*
 
+If the sidebar has more matches than it can display, select **Show all results**. It opens the full search with your query.
+
 ## Search one folder or the whole library
 
 Open **Field guides** in the main pane and select **Search**. When you start from an open page, search appears in a dialog over the page. Close the dialog or press Escape to resume reading without resetting the page.
 
 1. Type `Webb` in **Search the library**. Results update as you type.
 2. Set **Search in** to **This folder and subfolders** and **Type** to **Pages**. Choose **Entire library** to include all visible projects and individual shares, or select a project by name. Use **Folders** to skip pages.
-3. Check the path if titles repeat. Select the title or tab to it and press Enter. Browser Back returns to the results with the filters you used.
+3. Check the path if titles repeat. Select a title, or use the Down and Up arrow keys to move through the list and press Enter. Pressing Enter in the search field opens the first result. Browser Back returns to your filters.
+4. To repeat this search later, choose **Copy search link**. The link includes your words and filters. Anyone you send it to can read those words. Each person sees only results they can already access.
 
-![Search limited to pages within Field guides, with a match and its path.](images/search/results.png)
+![Search limited to pages within Field guides, with a match, its path and the Copy search link button.](images/search/results.png)
 
-*Check your words (1), location and type (2), then open the matching row (3).*
+*Check your words (1), location and type (2), then open the matching row (3) or copy a link to this search (4).*
 
 Try two or three starting letters if you remember the beginning of a name. For a word inside the title, try at least three letters. Exact titles and prefixes appear before looser matches. Choose **Show more** if there are more results.
 
@@ -50,5 +53,6 @@ Select **Include page text** and look for a short excerpt under **Through Webbâ€
 
 - Clear the sidebar filter, choose **Entire library** and reset **Type** to **Pages and folders**.
 - Try a word from the published HTML. Text drawn in an image or added by a script may be absent from the index.
+- For a page just restored from Trash, search by title first. The background indexer may still be processing its text.
 - Check **Drafts** for unpublished changes or ask the owner to [check Trash](recovery.md).
 - A view-only link opens the shared page directly. Use the original link or ask the owner for [library access](sharing.md) to find it in search.

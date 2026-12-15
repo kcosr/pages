@@ -69,6 +69,153 @@ async fn item_access(app: &App, actor: &Actor, n: u128) -> Role {
 }
 
 #[tokio::test]
+async fn picker_needs_a_display_name_query_and_never_matches_private_login() {
+    let (pg, app) = setup().await;
+    let sam = person(2, true);
+    for invalid in [
+        json!({}),
+        json!({"q":"  "}),
+        json!({"q":"  a  "}),
+        json!({"q":"ab\n"}),
+        json!({"q":"a".repeat(201)}),
+    ] {
+        assert!(run(&app, &sam, "principals", invalid).await.is_err());
+    }
+    sqlx::query("UPDATE principals SET display_name='Stargazer' WHERE id=$1")
+        .bind(id(1))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&app, &sam, "principals", json!({"q":"ada"})).await["items"],
+        json!([])
+    );
+    assert_eq!(
+        call(&app, &sam, "principals", json!({"q":"  GaZ  "})).await["items"],
+        json!([{"id":id(1),"display_name":"Stargazer","kind":"user"}])
+    );
+}
+
+#[tokio::test]
+async fn disabled_grants_allow_only_retention_or_removal_across_both_targets() {
+    let (pg, app) = setup().await;
+    let ada = person(1, true);
+    sqlx::query("UPDATE principals SET disabled_at=now() WHERE id=$1")
+        .bind(id(3))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let page = call(&app, &ada, "grants", json!({"item_id":id(9)})).await;
+    assert!(
+        page["inherited"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["via"] == "folder" && g["source_name"] == "Guides" && g["disabled"] == true)
+    );
+    assert_eq!(item_access(&app, &person(2, true), 9).await, Role::None);
+    for (read, write, params, role) in [
+        (
+            "members",
+            "set_members",
+            json!({"project_id":id(7)}),
+            "viewer",
+        ),
+        ("grants", "set_grants", json!({"item_id":id(8)}), "manager"),
+    ] {
+        let initial = call(&app, &ada, read, params.clone()).await;
+        assert_eq!(initial["grants"][0]["disabled"], true);
+        let mut request = params;
+        request["access_version"] = initial["access_version"].clone();
+        let keep = json!({"principal_id":id(3),"role":role});
+        let add = json!({"principal_id":id(2),"role":"viewer"});
+        request["grants"] = json!([keep, add]);
+        let saved = call(&app, &ada, write, request.clone()).await;
+        assert_eq!(saved["grants"].as_array().unwrap().len(), 2);
+        assert!(
+            saved["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["principal_id"] == json!(id(3))
+                    && g["role"] == role
+                    && g["disabled"] == true)
+        );
+        request["access_version"] = saved["access_version"].clone();
+        request["grants"][0]["role"] = json!("contributor");
+        assert!(run(&app, &ada, write, request.clone()).await.is_err());
+        request["grants"] = json!([add]);
+        let removed = call(&app, &ada, write, request.clone()).await;
+        assert_eq!(removed["grants"].as_array().unwrap().len(), 1);
+        assert_eq!(removed["grants"][0]["disabled"], false);
+        request["access_version"] = removed["access_version"].clone();
+        request["grants"] = json!([keep, add]);
+        assert!(run(&app, &ada, write, request).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn transfer_review_binds_tree_impact_to_fresh_browser_session() {
+    let (pg, app) = setup().await;
+    let ada = person(1, true);
+    let stale = Actor {
+        login_at: Utc::now() - chrono::Duration::minutes(6),
+        ..ada.clone()
+    };
+    let mut request = json!({"project_id":id(7),"owner_id":id(2),"access_version":1});
+    assert_eq!(
+        run(&app, &stale, "transfer_preview", request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "reauthenticate"
+    );
+    let preview = call(&app, &ada, "transfer_preview", request.clone()).await;
+    assert_eq!(preview["remaining_role"], Value::Null);
+    assert_eq!(preview["project_members"], 1);
+    assert_eq!(preview["new_owner_id"], json!(id(2)));
+    request["confirmation"] = preview["confirmation"].clone();
+    assert_eq!(
+        run(&app, &stale, "transfer_owner", request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "reauthenticate"
+    );
+    let other = Actor {
+        credential_id: Uuid::new_v4(),
+        ..ada.clone()
+    };
+    assert_eq!(
+        run(&app, &other, "transfer_owner", request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "preview_stale"
+    );
+    sqlx::query("UPDATE projects SET tree_version=tree_version+1 WHERE id=$1")
+        .bind(id(7))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(
+        run(&app, &ada, "transfer_owner", request)
+            .await
+            .unwrap_err()
+            .code,
+        "preview_stale"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, Uuid>("SELECT owner_id FROM projects WHERE id=$1")
+            .bind(id(7))
+            .fetch_one(&pg.runtime)
+            .await
+            .unwrap(),
+        ada.user_id
+    );
+}
+
+#[tokio::test]
 async fn shared_owner_project_members_and_versioned_changes() {
     let (_pg, app) = setup().await;
     let ada = person(1, true);
@@ -143,7 +290,17 @@ async fn shared_owner_project_members_and_versioned_changes() {
     )
     .await;
     assert_eq!(renamed["name"], "Sky");
-    let transfer = json!({"project_id":project["id"],"access_version":4,"owner_id":id(2)});
+    let mut transfer = json!({"project_id":project["id"],"access_version":4,"owner_id":id(2)});
+    assert!(
+        run(&app, &ada, "transfer_owner", transfer.clone())
+            .await
+            .is_err()
+    );
+    let preview = call(&app, &ada, "transfer_preview", transfer.clone()).await;
+    assert_eq!(preview["project"]["access_version"], 4);
+    assert_eq!(preview["new_owner_name"], "Sam");
+    assert_eq!(preview["project_members"], 2);
+    transfer["confirmation"] = preview["confirmation"].clone();
     let response = call(&app, &ada, "transfer_owner", transfer).await;
     assert_eq!(response["owner_id"], json!(id(2)));
     assert_eq!(response["previous_owner_id"], json!(id(1)));
@@ -192,6 +349,18 @@ async fn direct_grants_never_downgrade_inherited_roles_or_create_project_members
     call(&app, &ada, "set_grants", set.clone()).await;
     let read = call(&app, &ada, "grants", json!({"item_id":id(9)})).await;
     assert_eq!(read["grants"][0]["display_name"], "Sam");
+    assert!(
+        read["inherited"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["via"] == "folder"
+                && g["source_id"] == json!(id(8))
+                && g["principal_id"] == json!(id(3))
+                && g["kind"] == "group"
+                && g["role"] == "manager")
+    );
+    assert_eq!(read["inherited"].as_array().unwrap().len(), 2);
     assert_eq!(item_access(&app, &sam, 9).await, Role::Manager);
     assert_eq!(
         run(&app, &ada, "set_grants", set).await.unwrap_err().code,
@@ -233,6 +402,80 @@ fn link(version: i64, restricted: bool) -> Value {
 }
 
 #[tokio::test]
+async fn group_review_binds_hidden_roster_and_requires_explicit_content_and_expiry() {
+    let (pg, app) = setup().await;
+    let owner = Actor {
+        admin: false,
+        ..person(1, true)
+    };
+    let mut request = link(1, true);
+    request["recipient_ids"] = json!([id(3)]);
+    for key in ["snapshot_no", "expires_at", "recipient_ids"] {
+        let mut incomplete = request.clone();
+        incomplete.as_object_mut().unwrap().remove(key);
+        assert!(run(&app, &owner, "link_preview", incomplete).await.is_err());
+    }
+    let preview = call(&app, &owner, "link_preview", request.clone()).await;
+    assert_eq!(preview["person_count"], 1);
+    assert_eq!(
+        preview["recipients"],
+        json!([{"id":id(3),"kind":"group","display_name":"Astronomy","member_count":1}])
+    );
+    assert!(!preview.to_string().contains("Sam"));
+    assert!(!preview.to_string().contains(&id(2).to_string()));
+    assert_eq!(
+        run(&app, &owner, "create_link", request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "preview_stale"
+    );
+    request["confirmation"] = preview["confirmation"].clone();
+    for (key, value) in [
+        ("snapshot_no", json!(1)),
+        ("expires_at", json!(Utc::now() + chrono::Duration::days(30))),
+        ("recipient_ids", json!([id(2)])),
+    ] {
+        let mut changed = request.clone();
+        changed[key] = value;
+        assert_eq!(
+            run(&app, &owner, "create_link", changed)
+                .await
+                .unwrap_err()
+                .code,
+            "preview_stale"
+        );
+    }
+    // Simulate a directory refresh that replaced the eligible member but preserved the total.
+    sqlx::query("DELETE FROM local_members WHERE group_id=$1")
+        .bind(id(3))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO local_members(group_id,user_id) VALUES ($1,$2)")
+        .bind(id(3))
+        .bind(id(1))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(
+        run(&app, &owner, "create_link", request)
+            .await
+            .unwrap_err()
+            .code,
+        "preview_stale"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM share_links WHERE page_id=$1")
+            .bind(id(10))
+            .fetch_one(&pg.runtime)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn link_management_is_independent_of_browsing_and_discloses_a_secret_once() {
     let (pg, app) = setup().await;
     let ada = person(1, true);
@@ -253,12 +496,26 @@ async fn link_management_is_independent_of_browsing_and_discloses_a_secret_once(
         let mut request = link(1, true);
         request[k] = v;
         assert!(
+            run(&app, &ada, "link_preview", request.clone())
+                .await
+                .is_err(),
+            "{k}"
+        );
+        assert!(
             run(&app, &ada, "create_link", request).await.is_err(),
             "{k}"
         );
     }
     let mut request = link(1, true);
     request["snapshot_no"] = json!(1);
+    let preview = call(&app, &ada, "link_preview", request.clone()).await;
+    assert_eq!(preview["person_count"], 1);
+    assert_eq!(
+        preview["recipients"][0]["members"][0]["display_name"],
+        "Sam"
+    );
+    assert!(preview.get("url").is_none());
+    request["confirmation"] = preview["confirmation"].clone();
     let result = call(&app, &ada, "create_link", request).await;
     assert_eq!(result["access_version"], 2);
     let url = result["url"].as_str().unwrap();
@@ -317,7 +574,10 @@ async fn link_management_is_independent_of_browsing_and_discloses_a_secret_once(
     let mut mixed = link(3, true);
     mixed["restricted"] = json!(false);
     assert!(run(&app, &ada, "create_link", mixed).await.is_err());
-    let public = call(&app, &ada, "create_link", link(3, false)).await;
+    let mut input = link(3, false);
+    input["confirmation"] =
+        call(&app, &ada, "link_preview", input.clone()).await["confirmation"].clone();
+    let public = call(&app, &ada, "create_link", input).await;
     assert_eq!(public["access_version"], 4);
     let list = call(&app, &ada, "links", json!({"page_id":id(10)})).await;
     assert_eq!(list["items"][0]["restricted"], false);
@@ -407,6 +667,8 @@ async fn single_user_public_links_are_opt_in_and_never_revived() {
             .code,
         "not_found"
     );
+    request["confirmation"] =
+        call(&app, &actor, "link_preview", request.clone()).await["confirmation"].clone();
     let issued = call(&app, &actor, "create_link", request).await;
     assert!(issued["url"].as_str().unwrap().contains("/s#"));
     public_setting(&app, &actor, 2, false).await;
@@ -434,6 +696,10 @@ async fn committed_receipts_redact_link_secrets_and_redeemed_tickets_require_cur
     let op = Uuid::new_v4();
     let mut request = link(1, true);
     request["recipient_ids"] = json!([id(3)]);
+    let review = pages::execute(&app, &owner, "link_preview", request.clone())
+        .await
+        .unwrap();
+    request["confirmation"] = review["confirmation"].clone();
     request["operation_id"] = json!(op);
     let first = pages::execute(&app, &owner, "create_link", request.clone())
         .await

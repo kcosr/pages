@@ -8,41 +8,73 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 
+// A sibling can be created, shared or published during a review. Bind only
+// the destination, grants, live links and policy relevant to this release.
+// Hash identifiers so an item-only reviewer cannot learn hidden ancestors,
+// individual group or link recipients, or project identifiers.
 async fn review_context(
     db: &mut PgConnection,
     actor: &Actor,
     draft: &Draft,
-) -> Result<(Value, Value)> {
-    let site=sqlx::query("SELECT i.version,p.tree_version,p.access_version,p.owner_id,
-          t.access_version AS site_version,t.policy_version FROM items i JOIN projects p ON p.id=i.project_id
-          CROSS JOIN site t WHERE i.id=$1 AND p.id=$2 AND i.trash_id IS NULL")
-        .bind(draft.page_id).bind(draft.project_id).fetch_one(&mut *db).await?;
-    let owner: Uuid = site.try_get("owner_id")?;
-    let grants:Vec<Value>=sqlx::query_scalar("WITH RECURSIVE path AS (
-         SELECT id,parent_id FROM items WHERE id=$1 UNION SELECT i.id,i.parent_id FROM items i JOIN path ON path.parent_id=i.id),
-         grants AS (
-          SELECT principal_id,role FROM project_members WHERE project_id=$2 UNION
-          SELECT principal_id,role FROM item_grants g JOIN path ON g.item_id=path.id)
-         SELECT jsonb_build_object('name',p.display_name,'role',g.role) FROM grants g
-         JOIN principals p ON p.id=g.principal_id ORDER BY p.id,g.role")
-        .bind(draft.page_id).bind(draft.project_id).fetch_all(&mut *db).await?;
-    let links:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM share_links WHERE page_id=$1 AND snapshot_no IS NULL
-        AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>statement_timestamp()) ORDER BY id")
-        .bind(draft.page_id).fetch_all(&mut *db).await?;
-    let shared = submit::shared_audience(db, actor.user_id, draft.page_id).await?;
-    let audience = json!({"shared":shared,"live_links":links.len(),"grant_count":grants.len(),
-        "grants":if owner==actor.user_id {grants}else{Vec::new()}});
+) -> Result<(Value, Value, bool)> {
+    let context = sqlx::query(
+        "WITH RECURSIVE path AS (
+            SELECT id,parent_id,title FROM items WHERE id=$1
+            UNION SELECT i.id,i.parent_id,i.title FROM items i JOIN path ON path.parent_id=i.id
+         ), grants AS (
+            SELECT principal_id,role FROM project_members WHERE project_id=$2
+            UNION SELECT principal_id,role FROM item_grants g JOIN path ON g.item_id=path.id
+         ), links AS (
+            SELECT l.id,l.restricted,l.expires_at FROM share_links l
+            WHERE page_id=$1 AND snapshot_no IS NULL AND revoked_at IS NULL
+              AND (expires_at IS NULL OR expires_at>statement_timestamp())
+         ), audience AS (
+            SELECT principal_id FROM grants
+            UNION SELECT r.principal_id FROM link_recipients r JOIN links l ON l.id=r.link_id
+         )
+         SELECT i.version,pr.owner_id,t.policy_version,
+            jsonb_build_object(
+              'project',pr.id,'owner',pr.owner_id,'shared',pr.shared,
+              'path',(SELECT jsonb_agg(jsonb_build_array(id,parent_id,title) ORDER BY id) FROM path),
+              'principals',(SELECT jsonb_agg(jsonb_build_array(p.id,p.version,p.disabled_at,g.version,
+                             CASE WHEN g.source='entra' THEN t.directory_version END) ORDER BY p.id)
+                            FROM audience a JOIN principals p ON p.id=a.principal_id
+                            LEFT JOIN groups g ON g.id=p.id),
+              'grants',(SELECT jsonb_agg(jsonb_build_array(principal_id,role) ORDER BY principal_id,role) FROM grants),
+              'links',(SELECT jsonb_agg(jsonb_build_array(l.id,l.restricted,l.expires_at,
+                       CASE WHEN l.restricted THEN t.multi_user ELSE t.public_links END,
+                       (SELECT jsonb_agg(r.principal_id ORDER BY r.principal_id)
+                        FROM link_recipients r WHERE r.link_id=l.id)) ORDER BY l.id) FROM links l)
+            ) AS audience,
+            (SELECT count(*) FROM links) AS n_links,
+            (SELECT count(*) FROM grants) AS n_grants,
+            ARRAY(SELECT jsonb_build_object('name',p.display_name,'role',g.role)
+                  FROM grants g JOIN principals p ON p.id=g.principal_id
+                  WHERE pr.owner_id=$3 ORDER BY p.id,g.role) AS visible_grants,
+            (pr.shared OR pr.owner_id<>$3 OR EXISTS(SELECT FROM grants WHERE principal_id<>$3)
+                 OR EXISTS(SELECT FROM links)) AS shared
+         FROM items i JOIN projects pr ON pr.id=i.project_id CROSS JOIN site t
+         WHERE i.id=$1 AND pr.id=$2 AND i.trash_id IS NULL",
+    )
+    .bind(draft.page_id)
+    .bind(draft.project_id)
+    .bind(actor.user_id)
+    .fetch_one(db)
+    .await?;
+    let owner = context.try_get::<Uuid, _>("owner_id")? == actor.user_id;
+    let audience = json!({"shared":context.try_get::<bool,_>("shared")?,
+        "live_links":context.try_get::<i64,_>("n_links")?,"grant_count":context.try_get::<i64,_>("n_grants")?,
+        "grants":context.try_get::<Vec<Value>,_>("visible_grants")?});
     let conditions = json!({
         "page_id":draft.page_id,"submission_id":draft.submission_id,"manifest_hash":draft.manifest_hash,
         "base_revision":draft.base_revision,"live_revision":draft.live_revision,
-        "item_version":site.try_get::<i64,_>("version")?,"tree_version":site.try_get::<i64,_>("tree_version")?,
-        "project_access_version":site.try_get::<i64,_>("access_version")?,
-        "site_access_version":site.try_get::<i64,_>("site_version")?,
-        "policy_version":site.try_get::<i64,_>("policy_version")?,
-        "active_links":hex::encode(digest(&serde_json::to_vec(&links)?)),
-        "author_authorized":draft.author_authorized,"blocked":draft.blocked,"withdrawn":draft.withdrawn
+        "item_version":context.try_get::<i64,_>("version")?,
+        "policy_version":context.try_get::<i64,_>("policy_version")?,
+        "audience_hash":hex::encode(digest(&serde_json::to_vec(&context.try_get::<Value,_>("audience")?)?)),
+        "author_authorized":draft.author_authorized,"blocked":draft.blocked,"withdrawn":draft.withdrawn,
+        "live_withdrawn":draft.live_withdrawn
     });
-    Ok((conditions, audience))
+    Ok((conditions, audience, owner))
 }
 
 async fn comparison(db: &mut PgConnection, draft: &Draft) -> Result<Vec<Value>> {
@@ -95,9 +127,15 @@ async fn comparison(db: &mut PgConnection, draft: &Draft) -> Result<Vec<Value>> 
                 ("new_sample", "new_text", size),
             ] {
                 if let Some(bytes) = row.try_get::<Option<&[u8]>, _>(sample)? {
-                    let n = budget.min(bytes.len());
+                    let mut n = budget.min(bytes.len());
+                    // The byte budget can split a UTF-8 scalar. Never invent
+                    // a replacement character in a source comparison.
+                    if let Err(error) = std::str::from_utf8(&bytes[..n]) {
+                        n = error.valid_up_to();
+                    }
                     if n > 0 || bytes.is_empty() {
-                        file[key] = json!(String::from_utf8_lossy(&bytes[..n]));
+                        file[key] =
+                            json!(std::str::from_utf8(&bytes[..n]).map_err(|_| Error::internal())?);
                     }
                     if n < len.unwrap_or(0) as usize {
                         file["truncated"] = json!(true);
@@ -118,7 +156,15 @@ pub(super) async fn review(
     value: &mut Value,
     prepared: Option<Prepared>,
 ) -> Result<()> {
-    let (conditions, audience) = review_context(db, actor, draft).await?;
+    let (conditions, audience, owner) = review_context(db, actor, draft).await?;
+    value["can_trash"] = json!(
+        owner
+            && draft.status == "rejected"
+            && draft.live_revision.is_none()
+            && crate::library::rejected_only(db, draft.page_id).await?
+    );
+    value["expected_version"] = conditions["item_version"].clone();
+    value["live_withdrawn"] = json!(draft.live_withdrawn);
     value["preconditions"] = conditions;
     value["audience"] = audience;
     value["files"] = json!(comparison(db, draft).await?);
@@ -204,11 +250,28 @@ async fn decide(
     if !draft.can_review {
         return Err(Error::forbidden());
     }
-    if draft.status != "pending"
-        || draft.live_revision != draft.base_revision
-        || review_context(db, actor, &draft).await?.0 != request.preconditions
-    {
+    if draft.status != "pending" {
         return Err(stale());
+    }
+    // Only publication releases content to readers. A reviewer with current
+    // authority can decline the exact proposal even if its audience changed.
+    if publish {
+        if draft.live_revision != draft.base_revision
+            || review_context(db, actor, &draft).await?.0 != request.preconditions
+        {
+            return Err(stale());
+        }
+    } else {
+        for (field, expected) in [
+            ("page_id", json!(draft.page_id)),
+            ("submission_id", json!(draft.submission_id)),
+            ("manifest_hash", json!(draft.manifest_hash)),
+            ("base_revision", json!(draft.base_revision)),
+        ] {
+            if request.preconditions.get(field) != Some(&expected) {
+                return Err(stale());
+            }
+        }
     }
     if request
         .note
@@ -275,7 +338,8 @@ struct Submit {
     supersedes_pending_id: Option<Uuid>,
 }
 
-/// Replace only a selected submission by this author against the same live base.
+/// A working copy may be explicitly rebased onto a newer locked head.
+/// Superseding a pending proposal requires the same live base.
 pub(super) async fn close_own(
     db: &mut PgConnection,
     actor: &Actor,
@@ -288,7 +352,8 @@ pub(super) async fn close_own(
     let changes = sqlx::query(
         "UPDATE submissions s SET state='superseded',decided_at=clock_timestamp(),decided_by=$2
         FROM credentials c WHERE s.id=$1 AND s.submitted_by=c.id AND c.user_id=$3 AND s.page_id=$4
-           AND s.base_no IS NOT DISTINCT FROM $5 AND s.state=$6::text::decision",
+           AND ($6::text='working' OR s.base_no IS NOT DISTINCT FROM $5)
+           AND s.state=$6::text::decision",
     )
     .bind(submission)
     .bind(actor.credential_id)

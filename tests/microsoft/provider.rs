@@ -90,6 +90,15 @@ pub struct Scenario {
     pub challenge: String,
     pub claims: Value,
     pub graph_groups: Vec<Uuid>,
+    pub memberships: HashMap<Uuid, Vec<Uuid>>,
+    pub parents: HashMap<Uuid, Uuid>,
+    pub disabled: Option<Uuid>,
+    pub missing: Option<Uuid>,
+    pub hold_read: Option<(
+        Uuid,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
     pub graph_calls: usize,
     pub token_grants: Vec<String>,
     pub exchanges: usize,
@@ -183,6 +192,22 @@ async fn serve(State(peer): State<Peer>, request: Request) -> Response {
         .is_some_and(|v| v == "Bearer fixture");
     let body = to_bytes(request.into_body(), 32768).await.unwrap();
     let reg = peer.reg;
+    let hold = {
+        let mut scenario = peer.control.lock().unwrap();
+        if scenario
+            .hold_read
+            .as_ref()
+            .is_some_and(|(id, _, _)| path == format!("/v1.0/users/{id}"))
+        {
+            scenario.hold_read.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, started, finish)) = hold {
+        started.send(()).unwrap();
+        finish.await.unwrap();
+    }
     let mut mock = peer.control.lock().unwrap();
     if path.ends_with("/.well-known/openid-configuration") {
         return Json(json!({"issuer":reg.issuer(),"authorization_endpoint":reg.authorize(),
@@ -258,7 +283,16 @@ async fn serve(State(peer): State<Peer>, request: Request) -> Response {
         if mock.fail_batch == mock.graph_batches {
             return Json(json!({"value":[Uuid::new_v4()]})).into_response();
         }
-        return Json(json!({"value":mock.graph_groups.iter().filter(|v|groups.contains(&json!(v))).collect::<Vec<_>>() })).into_response();
+        let oid: Uuid = path.split('/').nth(3).unwrap().parse().unwrap();
+        let direct = mock.memberships.get(&oid).unwrap_or(&mock.graph_groups);
+        let all = direct
+            .iter()
+            .copied()
+            .chain(direct.iter().filter_map(|id| mock.parents.get(id).copied()));
+        return Json(
+            json!({"value":all.filter(|v|groups.contains(&json!(v))).collect::<Vec<_>>() }),
+        )
+        .into_response();
     }
     if mock.fail_user > 0 {
         let code = axum::http::StatusCode::from_u16(mock.fail_user).unwrap();
@@ -269,7 +303,15 @@ async fn serve(State(peer): State<Peer>, request: Request) -> Response {
         )
             .into_response();
     }
-    Json(json!({"id":item,"accountEnabled":mock.active,"displayName":"From Graph"})).into_response()
+    let oid: Uuid = item.parse().unwrap();
+    if mock.missing == Some(oid) {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(json!({"error":{"code":"Request_ResourceNotFound"}})),
+        )
+            .into_response();
+    }
+    Json(json!({"id":item,"accountEnabled":mock.active && mock.disabled!=Some(oid),"displayName":"From Graph"})).into_response()
 }
 
 pub async fn fixture() -> (Registration, Provider, Mock) {
@@ -284,6 +326,11 @@ pub async fn fixture() -> (Registration, Provider, Mock) {
         challenge: B64.encode(crate::digest(b"verifier")),
         claims: json!({}),
         graph_groups: vec![],
+        memberships: HashMap::new(),
+        parents: HashMap::new(),
+        disabled: None,
+        missing: None,
+        hold_read: None,
         graph_calls: 0,
         token_grants: vec![],
         exchanges: 0,

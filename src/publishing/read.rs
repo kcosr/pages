@@ -26,7 +26,7 @@ pub(super) struct Draft {
     pub withdrawn: bool,
     pub can_review: bool,
     pub author_authorized: bool,
-    live_withdrawn: bool,
+    pub live_withdrawn: bool,
     project_visible: bool,
     parent_id: Option<Uuid>,
     title: String,

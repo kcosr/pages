@@ -1,8 +1,8 @@
 import {strict as assert} from 'node:assert'
 import {randomUUID} from 'node:crypto'
 
-export async function capture({page,figure,api,guide,origin}) {
-  const viewport={width:1080,height:788}
+export async function capture({page,figure,api,guide,origin,agent,project}) {
+  const viewport={width:1080,height:880}
   await page.setViewportSize(viewport)
   const settings=await api('/admin/settings')
   const publicSetting = async enabled=>{
@@ -14,7 +14,7 @@ export async function capture({page,figure,api,guide,origin}) {
   const group='Sky readers'
   const password=randomUUID()
   const reader=await api('/admin/users',{display_name:display,local_login:user,password,administrator:false})
-  await api('/admin/groups',{display_name:group,member_ids:[reader.id]})
+  const sky=await api('/admin/groups',{display_name:group,member_ids:[reader.id]})
   if (!settings.public_links) await publicSetting(true)
   const button=(name,scope=page)=>scope.getByRole('button',{name,exact:typeof name==='string'})
   const dialog=page.getByRole('dialog')
@@ -93,9 +93,14 @@ export async function capture({page,figure,api,guide,origin}) {
   await pick(group)
   const audience=dialog.getByLabel('Who can use the link')
   const content=dialog.getByLabel('Content',{exact:false})
-  const expires=dialog.getByLabel('Expiry',{exact:false})
+  const expires=dialog.getByLabel('Expiry (local time)',{exact:true})
+  await content.selectOption('live')
+  await dialog.getByLabel('No expiry',{exact:true}).check()
   await dialog.getByText(group+' · group').waitFor()
-  await shot('restricted',audience,content,button('Create link'))
+  await shot('restricted',audience,content,dialog.getByLabel('No expiry').locator('..'),button('Review link'))
+  await button('Review link').click()
+  await dialog.getByText('Mira Chen',{exact:true}).waitFor()
+  await shot('audience',dialog.getByText(/Only selected recipients/).locator('..'),dialog.getByText(/Live ·/),dialog.getByText(/No expiry ·/),button('Create link'))
   await button('Create link').click()
   const restricted=await newReader()
   await useLink(restricted)
@@ -123,7 +128,9 @@ export async function capture({page,figure,api,guide,origin}) {
   const live=dialog.locator('.row').filter({hasText:'Restricted · Live'}).last()
   await live.waitFor()
   await shot('public',dialog.locator('p.notice'),content.locator('..').locator('..'),expires)
-  page.once('dialog',d=>d.accept())
+  await button('Review link').click()
+  await dialog.getByRole('heading',{name:'Review link'}).waitFor()
+  await shot('public-review',dialog.locator('p.notice'),dialog.getByText(/Snapshot · v1/),button('Create link'))
   await button('Create link').click()
   const guest=await newReader()
   await useLink(guest)
@@ -143,4 +150,22 @@ export async function capture({page,figure,api,guide,origin}) {
   await revoke(live)
   await shot('revoked',snapshot,live)
   if (!settings.public_links) await publicSetting(false)
+
+  // Isolate the folder grant and disabled group from all other walkthroughs.
+  const former=await api('/admin/groups',{display_name:'Former observers',member_ids:[]})
+  const observations=await agent('/folders',{project_id:project,title:'Observation diary'})
+  const targets=await agent('/pages',{project_id:project,parent_id:observations.id,title:'Tonight’s targets',
+    files:[{path:'index.html',text:'<main>Tonight’s targets</main>'}]})
+  const grant=async (id,principal_id)=>{
+    const path='/items/'+id+'/grants'
+    const {access_version}=await api(path)
+    await api(path,{access_version,grants:[{principal_id,role:'viewer'}]},'PUT')
+  }
+  await grant(observations.id,sky.id)
+  await grant(targets.page_id,former.id)
+  await api('/admin/groups/'+former.id,{version:former.version,disabled:true},'PATCH')
+  await page.goto('/p/'+targets.page_id)
+  await button('Share').click()
+  await dialog.getByText('Disabled',{exact:true}).waitFor()
+  await shot('inherited',dialog.locator('.role-row'),dialog.getByText('Folder · Observation diary').locator('../..'))
 }

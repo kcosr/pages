@@ -55,11 +55,23 @@ CREATE TABLE page_text (
     page_id uuid PRIMARY KEY,
     revision_no bigint NOT NULL,
     body text NOT NULL CHECK (octet_length(body) <= 262144),
-    document tsvector GENERATED ALWAYS AS (to_tsvector('simple', body)) STORED,
+    folded text NOT NULL CHECK (octet_length(folded) <= 786432),
+    document tsvector GENERATED ALWAYS AS (to_tsvector('simple', folded)) STORED,
     FOREIGN KEY (page_id, revision_no) REFERENCES page_heads (page_id, live_no)
         DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX published_words ON page_text USING gin (document);
+CREATE TABLE page_text_errors (
+    page_id uuid PRIMARY KEY,
+    revision_no bigint NOT NULL CHECK (revision_no > 0),
+    generation bigint NOT NULL CHECK (generation > 0),
+    attempts integer NOT NULL CHECK (attempts BETWEEN 1 AND 20),
+    last_attempt_at timestamptz NOT NULL,
+    retry_at timestamptz NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('extraction','write')),
+    FOREIGN KEY (page_id,revision_no) REFERENCES publications (page_id,revision_no) ON DELETE CASCADE
+);
+CREATE INDEX page_text_retries ON page_text_errors (retry_at);
 
 -- Temporary transport state. The client sends bytes in the canonical manifest order.
 CREATE UNLOGGED TABLE uploads (
@@ -167,3 +179,13 @@ CREATE TABLE audit_events (
 );
 CREATE INDEX audit_item ON audit_events (item_id, occurred_at DESC);
 CREATE INDEX audit_operation ON audit_events (operation_id) WHERE operation_id IS NOT NULL;
+CREATE INDEX audit_project ON audit_events (project_id,id DESC) WHERE project_id IS NOT NULL;
+
+-- A group edit has one audit record, even when many projects use the group.
+-- Capture its audience at the time of the edit. New grants cannot expose
+-- historical membership changes that concerned only other projects.
+CREATE TABLE audit_project_impact (
+    project_id uuid NOT NULL REFERENCES projects,
+    event_id bigint NOT NULL REFERENCES audit_events,
+    PRIMARY KEY(project_id,event_id)
+);

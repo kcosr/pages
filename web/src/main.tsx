@@ -14,7 +14,11 @@ const help = /^\/help(?:\/|$)/.test(location.pathname)
 function readLink() {
   if (!link) {
     if (new URLSearchParams(location.search).has('auth_error')) {
-      try {sessionStorage.removeItem('linkForLogin')} catch { /* Storage is unavailable. */ }
+      try {
+        sessionStorage.removeItem('linkForLogin')
+      } catch {
+        /* Storage is unavailable. */
+      }
     }
     return ''
   }
@@ -25,10 +29,12 @@ function readLink() {
     const stored = sessionStorage.getItem('linkForLogin')
     sessionStorage.removeItem('linkForLogin')
     if (stored) {
-      const {secret,until}=JSON.parse(stored)
-      if (typeof secret==='string' && Date.now()<until) pending=secret
+      const { secret, until } = JSON.parse(stored)
+      if (typeof secret === 'string' && Date.now() < until) pending = secret
     }
-  } catch { /* Basic viewing also works with storage disabled. */ }
+  } catch {
+    /* Basic viewing also works with storage disabled. */
+  }
   return fragment || pending
 }
 const secret = readLink()
@@ -43,10 +49,12 @@ function App() {
   useEffect(() => {
     const expire = () => accept(null)
     function check() {
-      get<Session>('/session').then(accept).catch(cause => {
-        if (cause instanceof Failure && (cause.status === 401 || cause.status === 403)) expire()
-        else setError(cause)
-      })
+      get<Session>('/session')
+        .then(accept)
+        .catch((cause) => {
+          if (cause instanceof Failure && (cause.status === 401 || cause.status === 403)) expire()
+          else setError(cause)
+        })
     }
     check()
     window.addEventListener('pages:expired', expire)
@@ -56,11 +64,19 @@ function App() {
       window.removeEventListener('focus', check)
     }
   }, [])
-  if (error && session===undefined) return <ErrorNotice error={error} retry={() => location.reload()}/>
+  if (error && session === undefined) return <ErrorNotice error={error} retry={() => location.reload()} />
   if (session === undefined) return <Busy />
   if (link) return <LinkReader session={session} accept={accept} secret={secret} />
-  if (!session) return <SignIn accept={accept}/>
-  return <Shell key={session.user_id} session={session} accept={accept}/>
+  if (!session) return <SignIn accept={accept} />
+  return <Shell key={session.user_id} session={session} accept={accept} />
 }
 
-createRoot(document.getElementById('root')!).render(help ? <Suspense fallback={<Busy />}><Help/></Suspense> : <App/>)
+createRoot(document.getElementById('root')!).render(
+  help ? (
+    <Suspense fallback={<Busy />}>
+      <Help />
+    </Suspense>
+  ) : (
+    <App />
+  ),
+)

@@ -300,13 +300,15 @@ def scoped_stdio(client, profile, projects):
             proc.wait()
 
 
-def pages(client, profile, binary, *args, succeeds=True, timeout=90):
+def pages(client, profile, binary, *args, succeeds=True, timeout=90, expected_code=None):
     result = subprocess.run(
         [binary, *args, "--json", "--via", "broker", "--broker-config", profile],
         env=client.env, cwd=client.root, capture_output=True, timeout=timeout, check=False,
     )
     if not succeeds:
         assert result.returncode, "Expected managed call to be refused"
+        if expected_code is not None:
+            assert result.returncode == expected_code, (args[0], result.returncode)
         return None
     if result.returncode:
         error = json.loads(result.stderr.splitlines()[-1])
@@ -365,14 +367,14 @@ def exercise(binaries, binary, fixture):
             measure(client, first, binary, fixture["project_id"])
         content = client.root / "report"
         content.mkdir()
-        (content / "index.html").write_text("<h1>Ready</h1>")
+        (content / "index.html").write_text("<h1>Andromedafield</h1>")
         (content / "chart.svg").write_text("<svg>" + " " * 180000 + "</svg>")
         created = pages(client, first, binary, "publish", content, "--name", "Broker report")
         assert created["status"] == "published" and created["published_revision"] == 1
         page = created["page_id"]
         pages(client, second, binary, "get", "--page", page, succeeds=False)
 
-        (content / "index.html").write_text("<h1>Needs review</h1>")
+        (content / "index.html").write_text("<h1>Novaspectrum</h1>")
         args = ["publish", content, "--page", page, "--expected-revision", "1",
                 "--operation-id", str(uuid.uuid4())]
         update = pages(client, first, binary, *args)
@@ -380,6 +382,32 @@ def exercise(binaries, binary, fixture):
         receipt = pages(client, first, binary, "receipt", "--operation", update["operation_id"])
         assert receipt == update
         assert pages(client, first, binary, "status", "--submission", receipt["submission_id"])["status"] == "pending"
+        pages(client, second, binary, "status", "--submission", receipt["submission_id"], succeeds=False)
+        pages(client, second, binary, "receipt", "--operation", update["operation_id"], succeeds=False)
+
+        def hits(profile, term, include=False):
+            options = ["--include-text"] if include else []
+            rows = pages(client, profile, binary, "search", term, *options)
+            return [item["id"] for item in rows["items"]]
+
+        assert hits(first, "Andromedafield", True) == [page]
+        assert not hits(first, "Novaspectrum", True)
+        assert not hits(second, "Andromedafield", True)
+        assert not hits(second, "Broker report")
+        print(json.dumps({"page_id": page, "submission_id": update["submission_id"]}), flush=True)
+        assert sys.stdin.readline() == "ready\n"
+        final = pages(client, first, binary, "status", "--submission", receipt["submission_id"])
+        assert final["status"] == "published" and final["published_revision"] == 2
+        assert not hits(first, "Andromedafield", True)
+        assert hits(first, "Novaspectrum", True) == [page]
+        assert hits(second, "Broker report") == [page]
+        assert hits(second, "Novaspectrum", True) == [page]
+        assert not hits(second, "Novaspectrum")
+        print("remove", flush=True)
+        assert sys.stdin.readline() == "ready\n"
+        assert not hits(second, "Broker report")
+        assert not hits(second, "Novaspectrum", True)
+        pages(client, second, binary, "get", "--page", page, succeeds=False)
         print("rotate", flush=True)
         assert sys.stdin.readline() == "ready\n"
         pages(client, first, binary, "projects", succeeds=False)
@@ -387,7 +415,7 @@ def exercise(binaries, binary, fixture):
         recovered = pages(client, first, binary, "receipt", "--operation", update["operation_id"])
         assert recovered == update
         assert pages(client, first, binary, *args) == update
-        pages(client, first, binary, *args, "--message", "Repurposed operation", succeeds=False)
+        pages(client, first, binary, *args, "--message", "Repurposed operation", succeeds=False, expected_code=4)
         print("upgrade", flush=True)
         assert sys.stdin.readline() == "ready\n"
         refreshed = client.refresh()

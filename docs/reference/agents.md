@@ -122,7 +122,9 @@ Review the returned schemas and `readOnlyHint` for the current bearer. To submit
 }
 ```
 
-Check the JSON-RPC `error` first, then `result.isError`. Domain failures carry `result.structuredContent.error` with `code`, `message`, `retryable` and `request_id`. Successful [tool results](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) have a short human-readable message and the full object in `result.structuredContent`. Use this object for automation.
+Check the JSON-RPC `error` first, then `result.isError`. Domain failures carry `result.structuredContent.error` with `code`, `message`, `status`, `retryable` and `request_id`. The status is the equivalent HTTP API status, even when MCP returns HTTP 200. Successful [tool results](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) have a short human-readable message and the full object in `result.structuredContent`. Use this object for automation.
+
+The [initialization lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) distinguishes protocol negotiation from HTTP header validation. An invalid initialize version receives JSON-RPC error `-32602` with the supported version. An unsupported version in the HTTP header returns 400. All current tools are idempotent for identical arguments, including the same operation UUID where applicable. Update and restore carry `destructiveHint` because an authorized publication replaces the live package. All tools have `openWorldHint` set to false.
 
 ## Interpret outcomes and retry safely
 

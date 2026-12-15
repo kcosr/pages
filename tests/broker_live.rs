@@ -64,7 +64,7 @@ async fn real_broker_import_uses_personal_credentials_and_preserves_review() {
         &["browse", "source", "submit"],
     )
     .await;
-    sqlx::query("UPDATE site SET direct_agents=false")
+    sqlx::query("UPDATE site SET direct_agents=false, index_text=true")
         .execute(&site.pg.owner)
         .await
         .unwrap();
@@ -76,6 +76,33 @@ async fn real_broker_import_uses_personal_credentials_and_preserves_review() {
         .await
         .unwrap();
     assert_eq!(denied.status(), 401);
+    let create = json!({"operation_id":Uuid::new_v4(), "title":"Blocked", "project_id":PROJECT,
+        "files":[{"path":"index.html","text":"<p>Blocked</p>"}]});
+    for token in [&site.direct, &site.first, &site.discovery] {
+        let rest = site
+            .client
+            .post(format!("{}/api/v1/pages", site.public))
+            .bearer_auth(token)
+            .json(&create)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rest.status(), 401);
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_page","arguments":create}});
+        assert_eq!(
+            site.rpc(&site.public, token, call)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    let blocked: i64 = sqlx::query_scalar("SELECT count(*) FROM items WHERE title='Blocked'")
+        .fetch_one(&site.pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(blocked, 0);
     let input = json!({"endpoint":format!("{}/mcp",site.managed),"first":site.first,"second":site.second,"replacement":replacement,
                   "discovery":site.discovery,"project_id":PROJECT,"second_project_id":site.second_project});
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/broker_fixture.py");
@@ -98,6 +125,20 @@ async fn real_broker_import_uses_personal_credentials_and_preserves_review() {
         .write_all(format!("{input}\n").as_bytes())
         .await
         .unwrap();
+    let proposal: Value =
+        serde_json::from_str(&messages.next_line().await.unwrap().expect("pending update"))
+            .unwrap();
+    let expected: Uuid = pages::parse(&proposal["submission_id"]).unwrap();
+    site.publish_as_owner(expected).await;
+    site.share_with_group(&site.second, pages::parse(&proposal["page_id"]).unwrap())
+        .await;
+    stream.write_all(b"ready\n").await.unwrap();
+    assert_eq!(
+        messages.next_line().await.unwrap().as_deref(),
+        Some("remove")
+    );
+    site.remove_group_membership().await;
+    stream.write_all(b"ready\n").await.unwrap();
     assert_eq!(
         messages.next_line().await.unwrap().as_deref(),
         Some("rotate")
@@ -121,11 +162,12 @@ async fn real_broker_import_uses_personal_credentials_and_preserves_review() {
     assert!(child.wait().await.unwrap().success());
     let receipt: Value = serde_json::from_str(&result.unwrap()).unwrap();
     let submission: Uuid = pages::parse(&receipt["submission_id"]).unwrap();
+    assert_eq!(submission, expected);
     let (author,state,no):(Uuid,String,i64)=sqlx::query_as("SELECT c.user_id,s.state::text,h.live_no
           FROM submissions s JOIN credentials c ON s.submitted_by=c.id JOIN page_heads h ON s.page_id=h.page_id
           WHERE s.id=$1 AND c.ingress='broker'").bind(submission).fetch_one(&site.pg.runtime).await.unwrap();
     assert_eq!(
         (author, state.as_str(), no),
-        (Uuid::from_u128(1), "pending", 1)
+        (Uuid::from_u128(1), "published", 2)
     );
 }

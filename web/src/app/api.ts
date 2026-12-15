@@ -5,7 +5,7 @@ export type Session = {
   multi_user: boolean
   csrf_token: string
   project_id: string | null
-  microsoft?: {source:string|null,observed_at:string|null,valid_until:string|null} | null
+  microsoft?: { source: string | null; observed_at: string | null; valid_until: string | null } | null
   public_links: boolean
   index_text: boolean
   allow_empty_trash: boolean
@@ -13,8 +13,8 @@ export type Session = {
   local_login: string | null
 }
 
-export type List<T> = {items: T[], next_cursor: string | null}
-type ErrorBody = {code: string, message: string, request_id?: string, retryable?: boolean}
+export type List<T> = { items: T[]; next_cursor: string | null }
+type ErrorBody = { code: string; message: string; request_id?: string; retryable?: boolean }
 export class Failure extends Error {
   status: number
   code: string
@@ -28,7 +28,9 @@ export class Failure extends Error {
 }
 
 let session: Session | null = null
-export function setCurrent(value: Session | null) { session = value }
+export function setCurrent(value: Session | null) {
+  session = value
+}
 
 export function query(path: string, params: Record<string, string | number | null | boolean | undefined>) {
   const search = new URLSearchParams()
@@ -43,12 +45,20 @@ export function query(path: string, params: Record<string, string | number | nul
 // when the session changes while they are in flight.
 async function request<T>(path: string, method: string, body?: object, signal?: AbortSignal): Promise<T> {
   const initial = session
-  const headers = new Headers({Accept: 'application/json'})
+  const headers = new Headers({ Accept: 'application/json' })
   if (body) headers.set('Content-Type', body instanceof Blob ? 'application/octet-stream' : 'application/json')
   if (method !== 'GET' && initial) headers.set('X-CSRF-Token', initial.csrf_token)
   const res = await fetch('/api/v1' + path, {
-    method, headers, signal, mode: 'same-origin', credentials: 'same-origin',
-    referrerPolicy: 'no-referrer', redirect: 'error', cache: 'no-store',
+    // The URL is fixed to this origin and redirects are forbidden. CORS mode
+    // keeps Origin on unsafe requests when no-referrer is set (WebKit/Firefox).
+    method,
+    headers,
+    signal,
+    mode: 'cors',
+    credentials: 'same-origin',
+    referrerPolicy: 'no-referrer',
+    redirect: 'error',
+    cache: 'no-store',
     body: body instanceof Blob ? body : body ? JSON.stringify(body) : undefined,
   })
   const data = res.status === 204 ? null : await res.json().catch(() => null)
@@ -57,7 +67,10 @@ async function request<T>(path: string, method: string, body?: object, signal?: 
     if (res.status === 401 && initial && path !== '/session' && !path.startsWith('/links/')) {
       window.dispatchEvent(new Event('pages:expired'))
     }
-    throw new Failure(res.status, data?.error ?? {code: 'unavailable', message: 'Pages could not complete the request. Please try again.'})
+    throw new Failure(
+      res.status,
+      data?.error ?? { code: 'unavailable', message: 'Pages could not complete the request. Please try again.' },
+    )
   }
   if (data === null && res.status !== 204) throw new Error('The server returned an unreadable result.')
   return data as T
@@ -71,7 +84,11 @@ export const upload = (id: string, bytes: Blob) => request('/uploads/' + id + '/
 
 // Use the identical operation ID on a lost response. Never retry a known
 // business error, particularly a stale review or access change.
-export async function mutate<T = unknown>(path: string, fields: object = {}, method: 'POST' | 'PUT' | 'PATCH' = 'POST'): Promise<T> {
+export async function mutate<T = unknown>(
+  path: string,
+  fields: object = {},
+  method: 'POST' | 'PUT' | 'PATCH' = 'POST',
+): Promise<T> {
   const body = { operation_id: crypto.randomUUID(), ...fields }
   try {
     return await request<T>(path, method, body)
@@ -86,4 +103,4 @@ export async function mutate<T = unknown>(path: string, fields: object = {}, met
   }
 }
 
-export const microsoftStart = (path = location.pathname) => query('/auth/microsoft/start', {return_to: path})
+export const microsoftStart = (path = location.pathname) => query('/auth/microsoft/start', { return_to: path })

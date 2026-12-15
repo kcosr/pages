@@ -25,7 +25,7 @@ export async function capture({page, figure, api, agent, guide}) {
   await proposal.click()
   const summary = page.locator('summary').filter({hasText:'data.json'})
   await summary.click()
-  await page.locator('.compare pre').filter({hasText: '"exposure":20'}).waitFor()
+  await page.locator('pre.diff').filter({hasText: '"exposure":20'}).waitFor()
   await page.setViewportSize({width: 1180, height: 1000})
   await figure(page,'review/compare',[
     page.locator('.review small').filter({hasText:'Based on v'}).locator('..'),
@@ -67,8 +67,7 @@ export async function capture({page, figure, api, agent, guide}) {
   await figure(page,'review/history',[current.locator('.row').first(),earlier.getByRole('button',{name:'Compare'})],['left','bottom'])
   await earlier.getByRole('button',{name:'Compare'}).click()
   await button('changed · data.json').click()
-  await dialog.locator('summary').filter({hasText:'data.json'}).click()
-  await dialog.locator('.compare pre').filter({hasText:'"exposure":20'}).waitFor()
+  await dialog.locator('pre.diff').filter({hasText:'"exposure":20'}).waitFor()
   await button('Back to history').click()
   await earlier.getByRole('button',{name:'Withdraw'}).click()
   await dialog.getByRole('textbox').fill('This package contains private notes.')
@@ -84,4 +83,19 @@ export async function capture({page, figure, api, agent, guide}) {
   await button('Closed').click()
   await page.locator('.proposal').filter({hasText:'Restore v'+live_no}).filter({hasText:'rejected'}).waitFor()
   assert.equal((await api(base)).live_no, live_no + 1)
+
+  // Check that the full-source controls read the correct immutable packages.
+  const notes = Array.from({length: 180}, (_,i) => ({photo:i + 1, exposure:20}))
+  const text = JSON.stringify({exposure:20, notes, total:3600},null,2)
+  await agent(base + '/submissions', {
+    files:files.map(f => f.path==='data.json' ? {path:f.path,text}:f),
+    expected_revision:live_no+1, message:'Include the full observing log.',draft_only:true
+  })
+  await button('Pending review').click()
+  await page.locator('.proposal').filter({hasText:'Include the full observing log.'}).click()
+  await summary.filter({hasText:'Partial preview'}).click()
+  await button('Read full current file').click()
+  await page.getByLabel('Full current file').filter({hasText:'"exposure":20'}).waitFor()
+  await button('Read full proposed file').click()
+  assert.equal(await page.getByLabel('Full proposed file').textContent(),text)
 }

@@ -229,8 +229,8 @@ pub(super) async fn rename(db: &mut PgConnection, actor: &Actor, input: Rename) 
     )
 }
 
-/// Compare reusable grant identities and their strongest role, so a membership
-/// change later cannot unexpectedly widen the result of a manager's move.
+/// Compare the strongest grant per enabled principal, including active groups
+/// independently of whether they currently contain a member.
 async fn inherited(
     db: &mut PgConnection,
     project: Uuid,
@@ -248,7 +248,8 @@ async fn inherited(
         )
         SELECT jsonb_build_object('principal_id',p.id,'display_name',p.display_name,
           'kind',p.kind,'role',g.role,'via',g.via,'disabled',p.disabled_at IS NOT NULL)
-        FROM grants g JOIN principals p ON p.id=g.principal_id ORDER BY p.id,g.via",
+        FROM grants g JOIN principals p ON p.id=g.principal_id
+        WHERE p.disabled_at IS NULL ORDER BY p.id,g.via",
     ).bind(project).bind(parent).fetch_all(db).await?)
 }
 
@@ -402,10 +403,15 @@ impl Request {
     }
 
     async fn authorize(&self, db: &mut PgConnection, actor: &Actor, root: &Node) -> Result<bool> {
-        if root.trash_id != self.batch || !root.listed {
+        if root.trash_id != self.batch {
             return Err(Error::missing());
         }
         let owner = role(db, actor, self.source, None).await? == Role::Owner;
+        if !root.listed
+            && (!owner || self.action == Action::Move || !super::rejected_only(db, root.id).await?)
+        {
+            return Err(Error::missing());
+        }
         if self.action == Action::Move {
             require(db, actor, self.source, Some(root.id), Role::Manager).await?;
             require(db, actor, self.source, root.parent_id, Role::Manager).await?;
@@ -481,7 +487,7 @@ pub(super) async fn change(
     let ids = req.selection(db, &root).await?;
     let title = req.title.as_ref().unwrap_or(&root.title);
     let key = title_key(title)?;
-    if req.action != Action::Trash {
+    if req.action != Action::Trash && root.listed {
         ensure_title(db, req.destination, req.parent, req.id, &key).await?;
     }
     let before = if req.action == Action::Restore {
@@ -554,7 +560,7 @@ pub(super) async fn change(
             .ok_or_else(Error::internal)?
             .remove("drafts");
         if let Some(items) = info["items"].as_array_mut() {
-            items.retain(|item| item["listed"] == true);
+            items.retain(|item| item["listed"] == true || item["id"] == json!(root.id));
             for item in items.iter_mut() {
                 *item = json!({"id":item["id"],"title":item["title"],"kind":item["kind"]});
             }
@@ -663,6 +669,10 @@ async fn send_to_trash(
         .bind(ids)
         .execute(&mut *db)
         .await?;
+    sqlx::query("DELETE FROM page_text_errors WHERE page_id=ANY($1)")
+        .bind(ids)
+        .execute(&mut *db)
+        .await?;
     sqlx::query("DELETE FROM recent_items WHERE item_id=ANY($1)")
         .bind(ids)
         .execute(db)
@@ -685,24 +695,19 @@ async fn restore(
         .bind(root)
         .execute(&mut *db)
         .await?;
-    let pages: Vec<Uuid> = sqlx::query_scalar(
-        "WITH restored AS (
-            UPDATE items SET trash_id=NULL,version=version+1,changed_at=now()
-            WHERE trash_id=$1 RETURNING id,kind,listed
-         )
-         SELECT id FROM restored WHERE kind='page' AND listed AND (SELECT index_text FROM site)
-         ORDER BY id",
+    // Title search becomes usable on commit. Missing page_text rows are
+    // picked up by the bounded backfill worker outside this project lock.
+    sqlx::query(
+        "UPDATE items SET trash_id=NULL,version=version+1,changed_at=now()
+         WHERE trash_id=$1",
     )
     .bind(batch)
-    .fetch_all(&mut *db)
+    .execute(&mut *db)
     .await?;
     sqlx::query("UPDATE trash_batches SET restored_at=now() WHERE id=$1")
         .bind(batch)
         .execute(&mut *db)
         .await?;
-    for id in pages {
-        crate::publishing::refresh_index(db, id).await?;
-    }
     Ok(())
 }
 

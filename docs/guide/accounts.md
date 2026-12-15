@@ -97,9 +97,17 @@ Scroll down to **Site settings**. These choices affect the whole installation.
 
 If prompted, choose **Sign in again**, return to the setting and repeat the action within five minutes. If another administrator changed the settings, reload and check the current choices before saving again.
 
+## Check storage and upload limits
+
+In **Account and tokens** open **Storage and uploads** to see the space used by each project you own. Revisions, private drafts and items in Trash count toward the limit, including unchanged files in each new package. Current upload reservations count separately. Finish an upload or wait for its reservation to expire before retrying.
+
+![Open storage panel with the owner’s project, active reservations and Refresh storage button.](images/accounts/storage.png)
+
+*Open the panel (1), compare reserved bytes and upload slots (2), then select Refresh storage (3) to check again.*
+
 ## Check recent activity
 
-Open **Settings** and select **Activity**. Expand a row to see its actor and available details. For example, after revoking the token, look for `revoke_token` at the corresponding time. Project details may be hidden if you are not the owner.
+Open **Settings** and select **Activity**. Expand a row to see its actor and available details. For example, after revoking the token, look for **revoke token** at the corresponding time. Project details may be hidden if you are not the owner.
 
 ![Activity tab with a recent token revocation row and Refresh activity highlighted.](images/accounts/activity.png)
 

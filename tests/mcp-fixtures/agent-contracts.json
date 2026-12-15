@@ -12,6 +12,7 @@
         "broker_agent"
       ],
       "description": "List accessible projects, including My pages. Continue with next_cursor.",
+      "destructive": false,
       "idempotency": "read",
       "input_schema": {
         "additionalProperties": false,
@@ -115,6 +116,7 @@
         "broker_agent"
       ],
       "description": "Browse a project root by project_id, a folder by parent_id, or direct shares with shared=true.",
+      "destructive": false,
       "idempotency": "read",
       "input_schema": {
         "additionalProperties": false,
@@ -284,6 +286,7 @@
         "broker_agent"
       ],
       "description": "Search authorized titles. Set include_text to search indexed published text when enabled.",
+      "destructive": false,
       "idempotency": "read",
       "input_schema": {
         "additionalProperties": false,
@@ -485,6 +488,7 @@
         "broker_agent"
       ],
       "description": "Read visible metadata and current revision by stable page ID.",
+      "destructive": false,
       "idempotency": "read",
       "input_schema": {
         "additionalProperties": false,
@@ -606,6 +610,7 @@
         "broker_agent"
       ],
       "description": "List publication history for this page.",
+      "destructive": false,
       "idempotency": "read",
       "input_schema": {
         "additionalProperties": false,
@@ -719,6 +724,7 @@
         "broker_agent"
       ],
       "description": "List a published manifest or read a file by path and byte offset at one revision.",
+      "destructive": false,
       "idempotency": "read",
       "input_schema": {
         "additionalProperties": false,
@@ -860,6 +866,7 @@
         "broker_agent"
       ],
       "description": "Reserve an upload using a sorted manifest of paths, sizes and lowercase SHA-256 digests.",
+      "destructive": false,
       "idempotency": "operation_id",
       "input_schema": {
         "additionalProperties": false,
@@ -986,6 +993,7 @@
         "broker_agent"
       ],
       "description": "Inspect this credential's upload and received chunk indexes.",
+      "destructive": false,
       "idempotency": "read",
       "input_schema": {
         "additionalProperties": false,
@@ -1059,6 +1067,7 @@
         "broker_agent"
       ],
       "description": "Write a zero-based chunk of concatenated manifest bytes as base64. Repeat only identical bytes.",
+      "destructive": false,
       "idempotency": "upload_id+index",
       "input_schema": {
         "additionalProperties": false,
@@ -1145,6 +1154,7 @@
         "broker_agent"
       ],
       "description": "Verify the staged package for a single submission.",
+      "destructive": false,
       "idempotency": "operation_id",
       "input_schema": {
         "additionalProperties": false,
@@ -1223,6 +1233,7 @@
         "broker_agent"
       ],
       "description": "Create a page from files or a sealed upload. Check status before reporting publication.",
+      "destructive": false,
       "idempotency": "operation_id",
       "input_schema": {
         "additionalProperties": false,
@@ -1479,6 +1490,7 @@
         "broker_agent"
       ],
       "description": "Submit a complete replacement. Pending drafts leave the live revision unchanged.",
+      "destructive": true,
       "idempotency": "operation_id",
       "input_schema": {
         "additionalProperties": false,
@@ -1730,6 +1742,7 @@
         "broker_agent"
       ],
       "description": "Propose an earlier publication as a new revision, subject to the current review policy.",
+      "destructive": true,
       "idempotency": "operation_id",
       "input_schema": {
         "additionalProperties": false,
@@ -1919,6 +1932,7 @@
         "broker_agent"
       ],
       "description": "Check current status of an authorized submission.",
+      "destructive": false,
       "idempotency": "read",
       "input_schema": {
         "additionalProperties": false,
@@ -2052,6 +2066,7 @@
         "broker_agent"
       ],
       "description": "Look up the original receipt by operation ID before retrying an uncertain write.",
+      "destructive": false,
       "idempotency": "read",
       "input_schema": {
         "additionalProperties": false,
@@ -2310,6 +2325,7 @@
         "broker_agent"
       ],
       "description": "Create one folder under an authorized project root or folder.",
+      "destructive": false,
       "idempotency": "operation_id",
       "input_schema": {
         "additionalProperties": false,

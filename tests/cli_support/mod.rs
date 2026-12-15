@@ -119,6 +119,65 @@ impl Site {
             .header("MCP-Protocol-Version", "2025-11-25")
             .json(&request)
     }
+
+    // Exercise the session-only decision with the synthetic browser identity
+    // from content.sql and an actual, freshly authorized review preview.
+    pub async fn publish_as_owner(&self, submission: Uuid) {
+        let url = format!("{}/api/v1/submissions/{submission}", self.public);
+        let review: Value = self
+            .client
+            .get(format!("{url}/review"))
+            .header("cookie", "__Host-pages=browser")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(review["can_publish"], true);
+        let decision =
+            json!({"operation_id":Uuid::new_v4(),"preconditions":review["preconditions"]});
+        let req = || {
+            self.client
+                .post(format!("{url}/publish"))
+                .header("origin", &self.public)
+                .json(&decision)
+        };
+        for token in [&self.first, &self.direct] {
+            let response = req().bearer_auth(token).send().await.unwrap();
+            assert!(matches!(response.status().as_u16(), 401 | 403));
+        }
+        req()
+            .header("cookie", "__Host-pages=browser")
+            .header("x-csrf-token", "csrf")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+
+    pub async fn share_with_group(&self, token: &str, page: Uuid) {
+        sqlx::query("INSERT INTO credential_projects(credential_id,project_id) SELECT id,$1 FROM credentials WHERE secret_hash=$2")
+            .bind(PROJECT).bind(digest(token.as_bytes())).execute(&self.pg.runtime).await.unwrap();
+        sqlx::query("INSERT INTO item_grants(item_id,principal_id,role) VALUES($1,$2,'viewer')")
+            .bind(page)
+            .bind(Uuid::from_u128(3))
+            .execute(&self.pg.runtime)
+            .await
+            .unwrap();
+    }
+
+    pub async fn remove_group_membership(&self) {
+        sqlx::query("DELETE FROM local_members WHERE group_id=$1 AND user_id=$2")
+            .bind(Uuid::from_u128(3))
+            .bind(Uuid::from_u128(2))
+            .execute(&self.pg.runtime)
+            .await
+            .unwrap();
+    }
     pub async fn mcp(&self, name: &str, input: Value) -> Value {
         let rpc = json!({"jsonrpc":"2.0","id":"call","method":"tools/call","params":{"name":name,"arguments":input}});
         let response = self

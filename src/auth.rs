@@ -290,6 +290,16 @@ impl Verified {
         })
     }
 }
+pub fn microsoft_sign_in_required(app: &App) -> Error {
+    Error::new(
+        403,
+        "microsoft_sign_in_required",
+        format!(
+            "Sign in to Pages with Microsoft again at {}/auth/microsoft/start",
+            app.config.management_origin
+        ),
+    )
+}
 pub async fn authenticate(
     app: &App,
     headers: &HeaderMap,
@@ -336,14 +346,12 @@ pub async fn authenticate(
         return Err(Error::unauthorized());
     }
     let touch = verified.touch;
-    let actor = verified.actor().map_err(|mut e| {
+    let actor = verified.actor().map_err(|e| {
         if e.code == "microsoft_sign_in_required" {
-            e.message = format!(
-                "Sign in to Pages with Microsoft again at {}/auth/microsoft/start",
-                app.config.management_origin
-            );
+            microsoft_sign_in_required(app)
+        } else {
+            e
         }
-        e
     })?;
     if touch {
         sqlx::query("UPDATE credentials SET last_used_at=statement_timestamp() WHERE id=$1 AND revoked_at IS NULL

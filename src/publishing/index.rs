@@ -9,8 +9,10 @@ use html5ever::{
         states::{Rawtext, Rcdata, ScriptData},
     },
 };
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Acquire, PgConnection, PgPool};
 use std::cell::RefCell;
+use unicode_casefold::UnicodeCaseFold;
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 const CAP: usize = 256 * 1024;
@@ -167,7 +169,27 @@ pub(super) fn extract<'a>(html: impl IntoIterator<Item = &'a [u8]>) -> String {
     data.into_inner().body
 }
 
+pub(super) struct Projection {
+    body: String,
+    folded: String,
+}
+
+pub(super) fn project<'a>(html: impl IntoIterator<Item = &'a [u8]>) -> Projection {
+    let body = extract(html);
+    let folded = body.nfc().case_fold().nfc().collect();
+    Projection { body, folded }
+}
+
+async fn clear_error(db: &mut PgConnection, page: Uuid) -> Result<()> {
+    sqlx::query("DELETE FROM page_text_errors WHERE page_id=$1")
+        .bind(page)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn remove_text(db: &mut PgConnection, page: Uuid) -> Result<()> {
+    clear_error(db, page).await?;
     sqlx::query("DELETE FROM page_text WHERE page_id=$1")
         .bind(page)
         .execute(db)
@@ -179,15 +201,17 @@ pub(super) async fn replace_text(
     db: &mut PgConnection,
     page: Uuid,
     revision: i64,
-    body: &str,
+    text: &Projection,
 ) -> Result<()> {
+    clear_error(db, page).await?;
     sqlx::query(
-        "INSERT INTO page_text(page_id,revision_no,body) VALUES($1,$2,$3)
-          ON CONFLICT(page_id) DO UPDATE SET revision_no=EXCLUDED.revision_no,body=EXCLUDED.body",
+        "INSERT INTO page_text(page_id,revision_no,body,folded) VALUES($1,$2,$3,$4)
+          ON CONFLICT(page_id) DO UPDATE SET revision_no=EXCLUDED.revision_no,body=EXCLUDED.body,folded=EXCLUDED.folded",
     )
     .bind(page)
     .bind(revision)
-    .bind(body)
+    .bind(&text.body)
+    .bind(&text.folded)
     .execute(db)
     .await?;
     Ok(())
@@ -200,51 +224,107 @@ const CURRENT: &str = "FROM items i JOIN page_heads h ON h.page_id=i.id
     WHERE i.trash_id IS NULL AND t.index_text AND NOT EXISTS
         (SELECT 1 FROM withdrawals w WHERE w.package_id=s.package_id)";
 
-async fn body(db: &mut PgConnection, package: Uuid) -> Result<String> {
+async fn body(db: &mut PgConnection, package: Uuid) -> Result<Projection> {
     let files:Vec<Vec<u8>>=sqlx::query_scalar("SELECT b.bytes FROM package_files f JOIN blobs b ON b.digest=f.digest
             WHERE f.package_id=$1 AND f.media_type='text/html' ORDER BY f.path='index.html' DESC,f.path COLLATE \"C\"")
         .bind(package).fetch_all(db).await?;
-    tokio::task::spawn_blocking(move || extract(files.iter().map(Vec::as_slice)))
+    tokio::task::spawn_blocking(move || project(files.iter().map(Vec::as_slice)))
         .await
         .map_err(|_| Error::internal())
 }
 
-/// Called under the project lock when a page is restored from Trash.
-pub async fn refresh_index(db: &mut PgConnection, page: Uuid) -> Result<()> {
-    let current: Option<(i64, Uuid)> = sqlx::query_as(&format!(
-        "SELECT h.live_no,s.package_id {CURRENT} AND i.id=$1"
-    ))
-    .bind(page)
-    .fetch_optional(&mut *db)
-    .await?;
-    if let Some((revision, package)) = current {
-        let text = body(db, package).await?;
-        replace_text(db, page, revision, &text).await
-    } else {
-        remove_text(db, page).await
+// A failed page must not starve all later pages. Record only a coarse
+// category and timing. Never persist untrusted text, snippets or SQL errors.
+async fn record_error(
+    db: &mut PgConnection,
+    page: Uuid,
+    revision: i64,
+    generation: i64,
+    reason: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO page_text_errors AS e(page_id,revision_no,generation,attempts,last_attempt_at,retry_at,reason)
+         VALUES($1,$2,$3,1,clock_timestamp(),clock_timestamp()+interval '1 minute',$4)
+         ON CONFLICT(page_id) DO UPDATE SET
+            revision_no=$2,generation=$3,last_attempt_at=clock_timestamp(),reason=$4,
+            attempts=CASE WHEN e.revision_no=$2 AND e.generation=$3 THEN least(20,e.attempts+1) ELSE 1 END,
+            retry_at=clock_timestamp()+interval '1 minute' *
+               CASE WHEN e.revision_no=$2 AND e.generation=$3 THEN least(60,1<<e.attempts) ELSE 1 END"
+    ).bind(page).bind(revision).bind(generation).bind(reason).execute(db).await?;
+    tracing::warn!(reason, "page text indexing deferred");
+    Ok(())
+}
+
+/// A scheduled pass yields immediately when another replica is indexing.
+pub async fn backfill(pool: &PgPool, limit: i64) -> Result<u64> {
+    Ok(batch(pool, limit).await?.unwrap_or_default())
+}
+
+/// The explicit admin command should drain the queue even if it meets an
+/// active background worker. Wait without retaining a database connection.
+pub async fn rebuild(pool: &PgPool) -> Result<()> {
+    loop {
+        match batch(pool, 32).await? {
+            Some(0) => return Ok(()),
+            Some(_) => tokio::task::yield_now().await,
+            None => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+        }
     }
 }
 
-/// Process a bounded batch. Extraction occurs outside the write locks. Confirm
-/// both the generation and the exact publication again before installing text.
-pub async fn backfill(pool: &PgPool, limit: i64) -> Result<u64> {
-    let rows: Vec<(Uuid, Uuid, Uuid, i64, i64)> = sqlx::query_as(&format!(
-        "SELECT i.id,i.project_id,s.package_id,h.live_no,t.index_generation {CURRENT}
-         AND NOT EXISTS(SELECT 1 FROM page_text x WHERE (x.page_id,x.revision_no)=(i.id,h.live_no))
-         ORDER BY i.id LIMIT $1"
-    ))
-    .bind(limit.clamp(1, 250))
-    .fetch_all(pool)
-    .await?;
-    for &(page, project, package, revision, generation) in &rows {
-        let text = body(&mut *pool.acquire().await?, package).await?;
+// Hold a transaction-scoped advisory lock from selection through installation
+// of *one* page. A cancellation, process failure or rollback releases the gate,
+// including on pooled connections. Site, project and head locks are acquired
+// only after extraction. Committing before the next file keeps them short.
+async fn batch(pool: &PgPool, limit: i64) -> Result<Option<u64>> {
+    let mut processed = 0;
+    let mut cursor: Option<Uuid> = None;
+    for _ in 0..limit.clamp(1, 250) {
         let mut tx = pool.begin().await?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(174468923, 2)")
+            .fetch_one(&mut *tx)
+            .await?;
+        if !acquired {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        let entry:Option<(Uuid,Uuid,Uuid,i64,i64)>=sqlx::query_as(&format!(
+            "SELECT i.id,i.project_id,s.package_id,h.live_no,t.index_generation {CURRENT}
+             AND ($1::uuid IS NULL OR i.id>$1)
+             AND NOT EXISTS(SELECT 1 FROM page_text x WHERE (x.page_id,x.revision_no)=(i.id,h.live_no))
+             AND NOT EXISTS(SELECT 1 FROM page_text_errors e WHERE e.page_id=i.id AND e.revision_no=h.live_no
+                 AND e.generation=t.index_generation AND e.retry_at>statement_timestamp())
+             ORDER BY i.id LIMIT 1"
+        ))
+        .bind(cursor)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((page, project, package, revision, generation)) = entry else {
+            tx.commit().await?;
+            break;
+        };
+        cursor = Some(page);
+        processed += 1;
+        // Use savepoints so a statement failure can be recorded without
+        // dropping the worker gate or committing a partial projection.
+        let mut reading = tx.begin().await?;
+        let text = match body(&mut reading, package).await {
+            Ok(text) => {
+                reading.commit().await?;
+                Some(text)
+            }
+            Err(_) => {
+                reading.rollback().await?;
+                None
+            }
+        };
         let enabled: bool =
             sqlx::query_scalar("SELECT index_text AND index_generation=$1 FROM site FOR SHARE")
                 .bind(generation)
                 .fetch_one(&mut *tx)
                 .await?;
         if !enabled {
+            tx.rollback().await?;
             break;
         }
         sqlx::query("SELECT id FROM projects WHERE id=$1 FOR SHARE")
@@ -266,11 +346,24 @@ pub async fn backfill(pool: &PgPool, limit: i64) -> Result<u64> {
         .fetch_one(&mut *tx)
         .await?;
         if ok {
-            replace_text(&mut tx, page, revision, &text).await?;
+            if let Some(text) = text {
+                let mut writing = tx.begin().await?;
+                if replace_text(&mut writing, page, revision, &text)
+                    .await
+                    .is_ok()
+                {
+                    writing.commit().await?;
+                } else {
+                    writing.rollback().await?;
+                    record_error(&mut tx, page, revision, generation, "write").await?;
+                }
+            } else {
+                record_error(&mut tx, page, revision, generation, "extraction").await?;
+            }
         }
         tx.commit().await?;
     }
-    Ok(rows.len() as u64)
+    Ok(Some(processed))
 }
 
 #[cfg(test)]

@@ -1,7 +1,12 @@
 //! Frame tickets are capabilities for one immutable target. Every asset read
 //! checks the originating authority in the same database snapshot as the bytes.
 use crate::{Actor, App, Error, Result, auth, digest, parse, publishing, secret};
-use axum::{body::Body, http::header, response::Response};
+use axum::{
+    body::Body,
+    extract::Request,
+    http::{HeaderMap, Method, StatusCode, header},
+    response::Response,
+};
 use chrono::{DateTime, Utc};
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
@@ -318,18 +323,91 @@ fn policy(app: &App, ticket: &str) -> String {
     )
 }
 
-/// The content listener accepts GET and HEAD only. It never acts on a cookie,
-/// browser origin, authorization header or a package's choice of MIME type.
-pub async fn asset(app: &App, raw_path: &str) -> Result<Response> {
+// Internally use half-open byte offsets. A negative start denotes a suffix.
+// Clamp large decimals above the maximum possible file size without overflow.
+const AFTER_FILE: i32 = publishing::FILE_LIMIT as i32 + 1;
+fn number(text: &str) -> Option<i32> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(
+        text.bytes()
+            .fold(0, |n, b| (n * 10 + i32::from(b - b'0')).min(AFTER_FILE)),
+    )
+}
+
+fn range(v: &str) -> Option<(i32, i32)> {
+    let (unit, raw) = v.split_once('=')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (a, b) = raw.trim().split_once('-')?;
+    if a.is_empty() {
+        let suffix = number(b)?;
+        return (suffix > 0).then_some((-suffix, AFTER_FILE));
+    }
+    let start = number(a)?;
+    let end = if b.is_empty() {
+        AFTER_FILE
+    } else {
+        number(b)? + 1
+    };
+    (end > start).then_some((start, end))
+}
+
+fn requested_range(headers: &HeaderMap) -> Option<(i32, i32)> {
+    // Tickets have no ETag or modification date. If-Range cannot match.
+    if headers.contains_key(header::IF_RANGE) {
+        return None;
+    }
+    let mut values = headers.get_all(header::RANGE).iter();
+    let first = values.next()?;
+    let parsed = first.to_str().ok().and_then(range);
+    // A malformed or multipart byte request is unsatisfiable. Defer the
+    // response until we know this caller is entitled to see the file size.
+    Some(parsed.filter(|_| values.next().is_none()).unwrap_or((0, 0)))
+}
+
+pub async fn respond(app: &App, req: Request) -> Result<Response> {
+    let (parts, _) = req.into_parts();
+    read_asset(
+        app,
+        parts.uri.path(),
+        &parts.headers,
+        parts.method == Method::HEAD,
+    )
+    .await
+}
+
+/// Keep the authorization and read in one snapshot. A HEAD request transfers
+/// only metadata from PostgreSQL, and a seek transfers just the selected bytes.
+async fn read_asset(
+    app: &App,
+    raw_path: &str,
+    headers: &HeaderMap,
+    head: bool,
+) -> Result<Response> {
     let (ticket, path) = split_path(raw_path)?;
-    let (mime, bytes): (String, Vec<u8>) = sqlx::query_as(&format!(
-        "{AUTHORIZED}
-         SELECT f.media_type,b.bytes FROM authorized
-         JOIN package_files f ON f.package_id=authorized.package_id
-         JOIN blobs b ON b.digest=f.digest WHERE f.path=$2"
+    let requested = requested_range(headers);
+    let (start, end) = requested.unwrap_or((0, AFTER_FILE));
+    let (mime, total, lo, hi, bytes): (String, i32, i32, i32, Vec<u8>) = sqlx::query_as(&format!(
+        "{AUTHORIZED}, target AS (
+             SELECT f.media_type,b.bytes,octet_length(b.bytes) AS total FROM authorized
+             JOIN package_files f ON f.package_id=authorized.package_id
+             JOIN blobs b ON b.digest=f.digest WHERE f.path=$2
+         ), bounds AS (
+             SELECT *,CASE WHEN $3::int<0 THEN greatest(0,total+$3) ELSE $3 END AS lo,
+                     least(total,$4::int) AS hi FROM target
+         )
+         SELECT media_type,total,lo,hi, CASE WHEN $5 OR hi<=lo THEN ''::bytea
+                  WHEN lo=0 AND hi=total THEN bytes
+                  ELSE substring(bytes FROM lo+1 FOR hi-lo) END FROM bounds"
     ))
     .bind(digest(ticket.as_bytes()))
     .bind(&path)
+    .bind(start)
+    .bind(end)
+    .bind(head)
     .fetch_one(&app.pool)
     .await?;
     if publishing::media_type(&path)? != mime {
@@ -342,9 +420,27 @@ pub async fn asset(app: &App, raw_path: &str) -> Result<Response> {
     } else {
         mime
     };
-    Response::builder()
+    let mut response = Response::builder()
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Accept-Ranges, Content-Range",
+        );
+    if requested.is_some() {
+        response = if hi <= lo {
+            response
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+        } else {
+            response.status(StatusCode::PARTIAL_CONTENT).header(
+                header::CONTENT_RANGE,
+                format!("bytes {lo}-{}/{total}", hi - 1),
+            )
+        };
+    }
+    response
         .header(header::CONTENT_TYPE, mime)
-        .header(header::CONTENT_LENGTH, bytes.len())
+        .header(header::CONTENT_LENGTH, (hi - lo).max(0))
         .header(header::CONTENT_SECURITY_POLICY, policy(app, ticket))
         .header(header::REFERRER_POLICY, "no-referrer")
         .header(header::CACHE_CONTROL, "private, no-store")

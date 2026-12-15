@@ -5,5 +5,5 @@ import react from '@vitejs/plugin-react'
 // same management and content origins, cookies and CSRF checks as production.
 export default defineConfig({
   plugins: [react()],
-  build: {assetsInlineLimit: 0},
+  build: { assetsInlineLimit: 0 },
 })

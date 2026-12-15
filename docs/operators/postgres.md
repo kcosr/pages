@@ -31,6 +31,27 @@ SET password_encryption = 'scram-sha-256';
 
 Keep each role free from additional grants or memberships. Apply a narrow client address allowlist in PostgreSQL, use SCRAM for password authentication, and require TLS for all TCP connections. Use the same writable endpoint on every instance. A stale replica cannot authorize a request.
 
+## Run test and production on the same host
+
+You can run two independent Pages installations on one host. Use **separate PostgreSQL clusters** when test and production need independent database credentials. Give each cluster its own port or socket directory, role setup, passwords, network access rules and backup policy. A shared host still shares operating system and storage resources.
+
+If both installations have the same trusted operators and database access boundary, you can instead create two databases in one cluster. Provision the fixed roles once. As the provisioning administrator, use these commands in place of the single `createdb` command above.
+
+```sh
+createdb --owner=pages_owner --encoding=UTF8 --template=template0 pages_test
+createdb --owner=pages_owner --encoding=UTF8 --template=template0 pages_prod
+psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+REVOKE ALL ON DATABASE pages_test, pages_prod FROM PUBLIC;
+GRANT CONNECT ON DATABASE pages_test, pages_prod TO pages_runtime;
+SQL
+```
+
+Configure both protected connection URLs for each service. The owner and runtime URL paths for test must both end in `/pages_test` before any query string. Use `/pages_prod` for production. For example, the test runtime URL might be `postgresql://pages_runtime@database.example.com:5432/pages_test?sslmode=verify-full&sslrootcert=/run/pages-test/ca.pem`.
+
+Run migration, verification and initial owner setup separately for each database. Before each operation confirm the target with `SELECT current_database(), current_user;` through a protected connection. Use separate application configuration directories, cursor and proxy keys, management and content host names, and listener ports. Browsers can send the same host cookie to multiple ports. Distinct management host names prevent test sign-ins from replacing production sessions.
+
+**Shared cluster roles have shared passwords.** The fixed `pages_runtime` login above can connect to both databases, and `pages_owner` owns both. Changing the URL path with those credentials can reach the other database. A compromise of one deployment could therefore expose both. Credential rotation affects both installations. Physical backup and restore cover the whole cluster. Use independent clusters if either environment must be isolated from the other.
+
 ## Connect and verify
 
 Store the two URLs separately. Examples below omit passwords. If using passwords, percent-encode the password component inside each protected URL. Keep the full URL out of command arguments, shell history and logs.
@@ -70,6 +91,25 @@ Verification checks the runtime identity, writable endpoint, PostgreSQL version,
 - Upload data lives in unlogged tables. Crash recovery or failover can clear incomplete uploads. Check the durable receipt first, then stage the original package again when needed. The committed files and their references are logged.
 - Empty Trash requires explicit installation enablement, a freshly authenticated owner and a short-lived confirmation for the exact batches. It removes content references and leaves audit evidence and redacted retry records. Physical storage reclamation is separate. In a short runtime transaction at `READ COMMITTED`, `SELECT pages.collect_blobs(100)` returns the number of deleted blobs. Bound each invocation to 1–1,000 candidates. The routine skips locked blobs, checks active upload manifests and retained packages twice and observes a one-hour grace period. Retained references protect bytes shared between projects. Normal PostgreSQL vacuuming makes space reusable.
 
+## Run multiple instances
+
+Point all instances at one writable database. Match the public origins, proxy keys, cursor key and package limits across instances. Use distinct loopback listener addresses on a shared host. Keep the owner URL and recovery keys with the operator. The service needs only its runtime database credential.
+
+Size the connection budget for the **maximum simultaneous** instance count. Two instances with pools of eight can use 16 connections. A replacement started before its predecessor drains raises that total to 24. Leave additional capacity for monitoring, migrations, recovery and PostgreSQL reserved slots. Review the actual pressure on the intended database using an authorized monitoring connection.
+
+```sql
+SELECT application_name, usename, state, wait_event_type, count(*) AS connections
+FROM pg_stat_activity
+WHERE datname = current_database() AND application_name = 'pages'
+GROUP BY application_name, usename, state, wait_event_type
+ORDER BY usename, state, wait_event_type;
+```
+
+1. Before adding each instance to the proxy, check `/live` and `/ready` on its private health listener. The former checks the process. The latter checks the writable primary and schema version. Startup performs the full catalog verification.
+2. Alternate requests without sticky sessions. Test a signed-in user, a paginated listing, a staged upload and an authorized frame. Revoke a test permission through one instance and check the same frame through another. Both should reject the revoked access.
+3. Remove a draining instance from the proxy before sending SIGTERM. Give active requests the service's 30-second drain window. Check operation receipts if any client lost its reply. Use the original operation ID and payload for a retry.
+4. If the database becomes unavailable or read-only, remove unready instances from routing. Check the primary and any failover activity before restoring traffic. Keep the same public origins and shared application keys. Repeat `pages db verify`, a signed-in read and a denied read against the recovered service. Review any writes whose outcomes are uncertain. Recheck staged uploads if the database restarted uncleanly.
+
 ## Upgrade, backup and rollback
 
 1. Drain all Pages instances. Stop workers and prevent automatic restarts. Record the current binary, PostgreSQL major version, extension version, configuration and role definitions. Run `pages db verify` with the existing binary.
@@ -87,12 +127,17 @@ Verification checks the runtime identity, writable endpoint, PostgreSQL version,
 
 ## Test the database layer
 
-The [PostgreSQL integration tests](../../tests/postgres.rs) start independent loopback clusters with private TLS roots and synthetic SCRAM credentials. Install PostgreSQL 16+ server tools including `initdb`, `postgres`, `pg_ctl`, `pg_trgm`, OpenSSL, and the Rust toolchain. Run as an ordinary user with a private writable temporary directory and loopback access. Set `PAGES_TEST_PG_BIN` to the absolute server tools directory when needed.
+The [PostgreSQL integration tests](../../tests/postgres.rs) start independent loopback clusters with private TLS roots and synthetic SCRAM credentials. Install PostgreSQL 16+ server tools including `initdb`, `postgres`, `pg_ctl`, `pg_trgm`, OpenSSL, `tar`, `kill` and the Rust toolchain. Run as an ordinary user with a private writable temporary directory and loopback access. Set `PAGES_TEST_PG_BIN` to the absolute server tools directory when needed.
 
 ```sh
 export PAGES_TEST_PG_BIN=/path/to/postgresql/bin
 cargo test --locked --test postgres
 cargo test --locked --lib postgres::
+cargo test --locked --test recovery
+cargo test --locked --test audit
+cargo test --locked --test instances
 ```
 
-The [test-only upgrade manifest](../../src/postgres/upgrade_test.rs) exercises the production migration runner against a populated database. The suite covers migration and CLI role separation, verified TLS and local sockets, the [relational checks](../../design/checks.sql), runtime denials, concurrent decisions, a lost commit reply, rollback after a synthetic forward migration, stopped physical restore, staged uploads, transfer, purging and concurrent blob collection. The restore test uses temporary synthetic data. Rehearse backup encryption, deployment-specific recovery and key rotation separately.
+The [test-only upgrade manifest](../../src/postgres/upgrade_test.rs) exercises the production migration runner against a populated database. The suite covers migration and CLI role separation, verified TLS and local sockets, the [relational checks](../../design/checks.sql), runtime denials, concurrent decisions, a lost commit reply, rollback after a synthetic forward migration, stopped physical restore, staged uploads, transfer, purging and concurrent blob collection.
+
+The [multi-instance rehearsal](../../tests/instances.rs) starts actual service processes with four database connections each. Its two-database test bootstraps `pages_test` and `pages_prod` through explicit URLs on one private cluster and verifies independent credentials, sessions and libraries. It verifies cross-instance access, review, retries, revocation, a database outage during a write, graceful shutdown and the loss of a worker during indexing. It takes an authenticated encrypted backup with the synthetic cluster stopped and restores it to a separate cluster with fresh TLS credentials. It invalidates the restored credentials, tickets and links, checks stored hashes and repeats signed-in reads and publication. The test supplies proxy headers on loopback and uses a temporary in-memory backup key. Rehearse the real proxy, managed failover, protected backup storage and operator key custody separately.

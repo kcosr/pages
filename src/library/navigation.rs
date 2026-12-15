@@ -181,6 +181,7 @@ struct ItemRow {
     project_id: Option<Uuid>,
     parent_id: Option<Uuid>,
     live_no: Option<i64>,
+    withdrawn: bool,
     path: Value,
     excerpt: Option<String>,
 }
@@ -188,12 +189,19 @@ struct ItemRow {
 impl ItemRow {
     fn view(&self, actor: &Actor, searching: bool) -> Value {
         let role = as_role(self.rank);
-        let allowed = actions(actor, role, as_role(self.parent_rank), &self.kind);
+        let mut allowed = actions(actor, role, as_role(self.parent_rank), &self.kind);
+        if self.withdrawn {
+            // The Owner can still withdraw other, unaffected packages in History.
+            allowed.retain(|action| !matches!(*action, "view" | "share"));
+        }
         let mut item = json!({
             "id":self.key.id,"title":self.title,"kind":self.kind,"version":self.version,
             "project_id":self.project_id,"parent_id":self.parent_id,"changed_at":self.changed_at,
             "live_no":self.live_no,"path":self.path,"role":role,"allowed_actions":allowed,
         });
+        if self.withdrawn {
+            item["live_withdrawn"] = json!(true);
+        }
         if searching {
             let reason = match self.key.tier {
                 1 => "exact",
@@ -212,6 +220,7 @@ impl ItemRow {
 
 pub(super) enum Source<'a> {
     One(Uuid),
+    BrowserPage(Uuid),
     Children(Uuid, Option<Uuid>),
     Shared,
     Recent,
@@ -221,7 +230,7 @@ pub(super) enum Source<'a> {
 impl Source<'_> {
     fn sql(&self) -> &'static str {
         match self {
-            Self::One(_) => "SELECT id,0,NULL::timestamptz FROM items WHERE id=$11",
+            Self::One(_) | Self::BrowserPage(_) => "SELECT id,0,NULL::timestamptz FROM items WHERE id=$11",
             Self::Recent => "SELECT item_id,0,opened_at FROM recent_items WHERE user_id=$1",
             Self::Shared => "SELECT i.id, CASE WHEN i.kind='folder' THEN 0 ELSE 1 END, NULL::timestamptz
                 FROM direct d JOIN items i ON i.id=d.item_id JOIN roots r ON r.id=i.project_id
@@ -242,7 +251,12 @@ async fn rows(
     limit: i64,
     start: Option<&Key>,
 ) -> Result<Vec<ItemRow>> {
-    let sql = include_str!("items.sql").replace("/* source */", source.sql());
+    let mut sql = include_str!("items.sql").replace("/* source */", source.sql());
+    // A contributor can open metadata at a known address to recover an older
+    // version. No listing, search or agent request takes this route.
+    if actor.session && matches!(source, Source::BrowserPage(_)) {
+        sql = sql.replace("/* browser history */ false", "true");
+    }
     let (term, folder) = match &source {
         Source::Search(s) => (s.term, s.folder),
         _ => ("", None),
@@ -259,7 +273,7 @@ async fn rows(
         .bind(start.map(|k| k.id))
         .bind(start.and_then(|k| k.at));
     let query = match source {
-        Source::One(id) => query.bind(id),
+        Source::One(id) | Source::BrowserPage(id) => query.bind(id),
         Source::Children(project, None) => query.bind(project),
         Source::Children(project, Some(folder)) => query.bind(project).bind(folder),
         Source::Shared | Source::Recent => query,
@@ -297,7 +311,12 @@ pub(super) async fn item(
     id: Uuid,
     kind: Option<&str>,
 ) -> Result<Value> {
-    rows(db, actor, Source::One(id), 1, None)
+    let source = if kind == Some("page") && actor.session {
+        Source::BrowserPage(id)
+    } else {
+        Source::One(id)
+    };
+    rows(db, actor, source, 1, None)
         .await?
         .pop()
         .filter(|r| kind.is_none_or(|k| k == r.kind))
@@ -339,7 +358,7 @@ pub async fn recent(db: &mut PgConnection, user: Uuid, id: Uuid) -> Result<()> {
 
 pub(super) async fn page(db: &mut PgConnection, actor: &Actor, id: Uuid) -> Result<Value> {
     let view = item(db, actor, id, Some("page")).await?;
-    if actor.session {
+    if actor.session && view["live_withdrawn"] != true {
         recent(db, actor.user_id, id).await?;
     }
     Ok(view)

@@ -14,7 +14,7 @@ If sign-in fails, start a fresh attempt. An unfinished sign-in expires after ten
 
 ## Set up group access as an administrator
 
-You need a multi-user installation. Your operator registers the application with Microsoft, sets up HTTPS and installs the certificate, private key and sign-in encryption key. Keep a working local administrator account available. The examples below show unsaved settings with sample IDs. The local callback address is hidden.
+You need a multi-user installation. Your operator registers the application with Microsoft, sets up HTTPS and installs the certificate, private key and sign-in encryption key. After enabling multiple users, the operator needs to restart every Pages instance with those credentials. If the setup screen still asks for keys, have the operator check each instance before continuing. Keep a working local administrator account available. The examples below show unsaved settings with sample IDs. The local callback address is hidden.
 
 Open **Management menu → Settings → Microsoft Entra**. On a keyboard, use Tab to move between controls and Space to toggle a checkbox.
 
@@ -33,7 +33,7 @@ Open **Management menu → Settings → Microsoft Entra**. On a keyboard, use Ta
 1. For automatic directory updates, have your operator obtain administrator consent for Graph and turn on **Use Microsoft Graph to refresh accounts and security groups**. Set **Refresh interval** to a value from `5m` to `24h`. The default is `1h`. Skip this step for sign-in groups.
 2. For either source, select **Add mapping**. Enter the group's display name and **Group object ID**. Use a security group with visible membership.
 3. Keep **Enabled** selected. Select **Allow sign-in** if this group should admit users. Leave **Create accounts on first sign-in for admitting groups** selected to let eligible people join automatically.
-4. Select **Test setup** and check the callback, then **Save Microsoft settings**. Test a real sign-in using a separate browser. With Graph enabled, enter a **Test user object ID** after saving and test again to see how many saved mappings match.
+4. Select **Test setup** and check the callback, then **Save Microsoft settings**. Wait for **Microsoft settings updated** and check the saved **Source**. Test a real sign-in using a separate browser. With Graph enabled, enter a **Test user object ID** after saving and test again to see how many saved mappings match.
 
 ![Microsoft Graph settings showing the hourly refresh interval, group object ID, admission checkboxes and Test setup button.](images/microsoft/graph-groups.png)
 *This group can admit people. Its members need a separate project, folder or page role to see shared material.*

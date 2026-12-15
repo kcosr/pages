@@ -1,24 +1,46 @@
-import { createRequire } from 'node:module'
-import { mkdir } from 'node:fs/promises'
-import { fileURLToPath } from 'node:url'
-import { resolve } from 'node:path'
+import {tasks,team} from './tasks.mjs'
+import { articleFigures, calloutCount, inspectPng, requireWeb, root } from './figures.mjs'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import { strict as assert } from 'node:assert'
 
-const root=fileURLToPath(new URL('../../',import.meta.url))
-const {chromium}=createRequire(resolve(root,'web/package.json'))('playwright')
+const {chromium,expect}=requireWeb('@playwright/test')
 const filter=process.env.PAGES_GUIDE_FILTER || process.argv[2]
 const origin=process.env.PAGES_GUIDE_ORIGIN
+const write=process.env.PAGES_CAPTURE==='1'
+const sensitive=[process.env.PAGES_FIXTURE_PASSWORD,process.env.PAGES_TOKEN]
+let pending
 assert(origin && /^http:\/\/localhost:\d+$/.test(origin),'Use the isolated local fixture server')
+
+// Reject unmasked fixture credentials, one-time tokens or usable sharing links
+// before taking a screenshot. Never include the detected value in an error.
+async function checkRedactions(page,name){
+  for(const frame of page.frames()){
+    const text=await frame.evaluate(()=>[
+      document.body?.innerText,
+      ...[...document.querySelectorAll('input:not([type=hidden],[type=password]),textarea')]
+        .filter(el=>el.checkVisibility({visibilityProperty:true})).map(el=>el.value)
+    ].join('\n'))
+    assert(!sensitive.some(value=>value && text.includes(value)) &&
+      !/(?:^|[^\w-])[\w-]{43}(?![\w-])|\/s#[\w-]{8,}/.test(text),'Mask credentials before capturing '+name)
+  }
+}
+
 export async function figure(page,name,targets,positions=[]) {
-  if(filter && name.split('/')[0]!==filter)return
+  const expected=pending.get(name)
+  assert(expected,'Unreferenced or duplicate capture '+name)
+  assert(targets.length>0,'No callout targets for '+name)
+  if(expected.count) assert.equal(targets.length,expected.count,'Caption and target count differ in '+name)
   await page.evaluate(async () => {
     await document.fonts.ready
     await Promise.all([...document.images].map(im=>im.decode()))
   })
+  await checkRedactions(page,name)
   const overlay=[]
   for (const target of targets){
     await target.waitFor({state:'visible'})
     assert.equal(await target.count(),1)
+    await expect(target).toBeInViewport({ratio:0.99})
     const rect=await target.boundingBox()
     const size=page.viewportSize()
     assert(rect && rect.x>=0 && rect.y>=0 && rect.x+rect.width<=size.width && rect.y+rect.height<=size.height,'Clipped callout '+target)
@@ -42,20 +64,31 @@ export async function figure(page,name,targets,positions=[]) {
       layer.append(box,badge)
     })
   },overlay)
-  const path=resolve(root,'docs/guide/images/'+name+'.png')
-  await mkdir(resolve(path,'..'),{recursive:true})
-  await page.screenshot({path,animations:'disabled',caret:'hide'})
-  await page.locator('#capture-calls').evaluate(el=>el.remove())
-  console.log(name,overlay.length,'annotations')
+  try {
+    const data=await page.screenshot({animations:'disabled',caret:'hide'})
+    const image=inspectPng(data,name)
+    assert.equal(calloutCount(image,name),targets.length,'Missing markers in '+name)
+    if(write){
+      await mkdir(dirname(expected.path),{recursive:true})
+      await writeFile(expected.path,data)
+    } else {
+      const saved=inspectPng(await readFile(expected.path),name)
+      assert.equal(calloutCount(saved,name),targets.length,'Saved callout count differs in '+name)
+      if(image.width!==saved.width || image.height!==saved.height || !image.data.equals(saved.data)){
+        console.warn('Review visual change in '+name)
+      }
+    }
+    pending.delete(name)
+    console.log(name,overlay.length,'annotations')
+  } finally {
+    await page.locator('#capture-calls').evaluate(el=>el.remove())
+  }
 }
-const {readFile,readdir}=await import('node:fs/promises')
 const project=process.env.PAGES_FIXTURE_PROJECT
-const solo=['start','accounts','library','search','publishing','review','editing','broker']
-const team=['sharing','teams','microsoft','recovery']
-const chapters=filter?[filter]:process.env.PAGES_UI_SCENARIO==='guide-team'?team:solo
+const chapters=filter?[filter]:Object.keys(tasks).filter(k=>team.has(k)===(process.env.PAGES_UI_SCENARIO==='guide-team'))
 const browser=await chromium.launch({args:['--no-sandbox']})
 async function scenario(chapter){
-  assert([...solo,...team].includes(chapter),'Unknown article')
+  assert(Object.hasOwn(tasks,chapter),'Unknown article')
   const page=await browser.newPage({baseURL:origin,viewport:chapter==='start'?{width:960,height:640}:{width:1280,height:840},locale:'en-US',timezoneId:'UTC',reducedMotion:'reduce'})
   page.setDefaultTimeout(8000)
   await page.goto('/')
@@ -70,6 +103,7 @@ async function scenario(chapter){
   await page.getByRole('button',{name:'Sign in',exact:true}).click()
   const session=await (await signed).json()
   assert(session.csrf_token,'No session')
+  sensitive.push(session.csrf_token)
   function request(machine){
     return async (path,data,method=data===undefined?'GET':'POST')=>{
       const headers={'Content-Type':'application/json',Origin:origin}
@@ -84,8 +118,9 @@ async function scenario(chapter){
     }
   }
   const api=request(false),agent=request(true)
-  const existing=(await agent('/items?project_id='+project)).items.find(i=>i.title==='Field guides')
-  const folder=existing?.id??(await agent('/folders',{project_id:project,title:'Field guides'})).id
+  const seed=JSON.parse(await readFile(resolve(root,'tests/fixtures/library.json'),'utf8'))
+  const existing=(await agent('/items?project_id='+project)).items.find(i=>i.title===seed.folder)
+  const folder=existing?.id??(await agent('/folders',{project_id:project,title:seed.folder})).id
   const files=[]
   const fixture=resolve(root,'tests/fixtures/field-guide')
   for(const path of await readdir(fixture))files.push({path,text:await readFile(resolve(fixture,path),'utf8')})
@@ -97,5 +132,11 @@ async function scenario(chapter){
   await capture({page,figure,api,agent,project,folder,guide,origin})
   await page.close()
 }
-try{for(const chapter of chapters)await scenario(chapter)}
+try{
+  for(const chapter of chapters){
+    pending=articleFigures(chapter)
+    await scenario(chapter)
+    assert.deepEqual([...pending.keys()],[],'Referenced figures missing from '+chapter+' capture')
+  }
+}
 finally{await browser.close()}

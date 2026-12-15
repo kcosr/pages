@@ -133,6 +133,17 @@ async fn isolated_installation() {
             .unwrap(),
     );
     ready(&mut host, &format!("http://{health}/ready")).await;
+    let measures: Value = reqwest::get(format!("http://{health}/metrics"))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(measures["database"]["retained_blob_bytes"], 0);
+    assert_eq!(measures["database"]["orphan_blob_bytes"], 0);
+    assert!(measures["pool"]["connections"].is_number());
     let mut defaults = reqwest::header::HeaderMap::new();
     let base = if tls {
         defaults.insert(
@@ -157,6 +168,11 @@ async fn isolated_installation() {
         .await
         .unwrap();
     assert_eq!(pre.status(), 403);
+    let id = pre.headers()["x-request-id"].to_str().unwrap().to_owned();
+    assert_eq!(
+        pre.json::<Value>().await.unwrap()["error"]["request_id"],
+        id
+    );
     let response = client
         .post(&url)
         .header("origin", &origin)
@@ -224,6 +240,7 @@ async fn isolated_installation() {
             "guide" | "guide-team" => "tests/guide/capture.mjs",
             "web" | "team" => "web/test/service.mjs",
             "browser" => "web/test/browser.mjs",
+            "journey" => "tests/guide/journey.mjs",
             _ => panic!("Unknown browser scenario"),
         };
         let mut command = Command::new("node");
@@ -243,9 +260,23 @@ async fn isolated_installation() {
             .env("PAGES_URL", &origin)
             .env("PAGES_TOKEN", token)
             .env("PAGES_UI_SCENARIO", &profile)
+            .env(
+                "PAGES_CAPTURE",
+                std::env::var_os("PAGES_CAPTURE").unwrap_or_default(),
+            )
             .env("PAGES_FIXTURE_TMP", dir)
             .env("PAGES_BINARY", env!("CARGO_BIN_EXE_pages"))
             .arg(script);
+        for name in [
+            "PLAYWRIGHT_BROWSERS_PATH",
+            "PAGES_BROWSER_ENGINES",
+            "PAGES_WEBKIT_EXECUTABLE",
+            "LD_LIBRARY_PATH",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
         if let Some(chapter) = std::env::var_os("PAGES_GUIDE_FILTER") {
             command.arg(chapter);
         }

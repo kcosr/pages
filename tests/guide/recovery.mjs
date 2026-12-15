@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 
-export async function capture({page,figure,api,agent,project,folder}) {
+export async function capture({page,figure,api,agent,project,folder,origin}) {
   const main = page.getByRole('main')
   const dialog = page.getByRole('dialog')
   const button = (name, scope = page) => scope.getByRole('button',{name,exact:true})
@@ -17,10 +17,11 @@ export async function capture({page,figure,api,agent,project,folder}) {
     await page.mouse.move(10,20)
     await figure(page,'recovery/'+name,targets)
   }
-  const user = (display_name,local_login) =>
-    api('/admin/users',{display_name,local_login,password:crypto.randomUUID(),administrator:false})
+  const user = (display_name,local_login,password=crypto.randomUUID()) =>
+    api('/admin/users',{display_name,local_login,password,administrator:false})
   const mira = await user('Mira Quinn','mquinn')
-  const ellis = await user('Ellis Park','epark')
+  const password=crypto.randomUUID()
+  const ellis = await user('Ellis Park','epark',password)
   const owner = (await api('/session')).user_id
   const team = await api('/projects',{name:'Lunar Survey',owner_id:owner})
   const grant = async (path,id,role) => {
@@ -43,8 +44,10 @@ export async function capture({page,figure,api,agent,project,folder}) {
   const share = async () => {
     for(const id of pages) {
       const {access_version} = await api(links(id))
-      await api(links(id),{access_version,recipient_ids:[ellis.id],restricted:true,
-        snapshot_no:null,expires_at:null})
+      const request = {access_version,recipient_ids:[ellis.id],restricted:true,
+        snapshot_no:null,expires_at:null}
+      const {confirmation} = await api('/pages/'+id+'/link-preview',request)
+      await api(links(id),{...request,confirmation})
     }
   }
   for(const id of pages) await grant('/items/'+id+'/grants',ellis.id,'viewer')
@@ -134,6 +137,32 @@ export async function capture({page,figure,api,agent,project,folder}) {
   }
 
   // 5. An independent operator decides on the recovery request.
+  // Seed the departing user's real private library under their own login.
+  // The requesting administrator has no access to these pages.
+  const observer = await page.context().browser().newContext({baseURL:origin})
+  try {
+    const post = async (path,data,extra={}) => {
+      const res=await observer.request.post('/api/v1'+path,{headers:{Origin:origin,...extra},data})
+      assert.equal(res.status(),200,'Observer fixture '+path)
+      return res.json()
+    }
+    const {csrf_token,project_id}=await post('/session',{login:'epark',password})
+    const {secret}=await post('/account/tokens',{
+      operation_id:crypto.randomUUID(),label:'Field records',ingress:'direct',
+      project_ids:[project_id],expires_days:1,scopes:['browse','organize','submit','publish']
+    },{'X-CSRF-Token':csrf_token})
+    await observer.clearCookies()
+    const publish=(path,input)=>post(path,{operation_id:crypto.randomUUID(),project_id,...input},
+      {Authorization:'Bearer '+secret})
+    for(const title of ['May observations','June observations']) {
+      const folder=await publish('/folders',{title})
+      const record=await publish('/pages',{title:'Field notes',parent_id:folder.id,
+        files:[{path:'index.html',text:'<!doctype html><h1>'+title+'</h1>'}]})
+      assert.equal(record.live_revision,1)
+    }
+  } finally {
+    await observer.close()
+  }
   await api('/projects',{name:'Sky archive',owner_id:ellis.id})
   await api('/admin/users/'+ellis.id,{version:ellis.version,disabled:true},'PATCH')
   await page.goto('/admin/recovery')
@@ -160,5 +189,7 @@ export async function capture({page,figure,api,agent,project,folder}) {
   await dialog.getByText('Awaiting an independent operator decision.').waitFor()
   assert.match(await dialog.locator('code').innerText(),/^[a-f0-9-]{36}$/)
   await dialog.locator('code').evaluate(field=>{field.textContent='00000000-0000-0000-0000-000000000000'})
-  await shot('pending',dialog.locator('code'))
+  await shot('pending',dialog.locator('code'),dialog.getByText(/^Expires /),
+    dialog.getByText(/^The request covers 2 pages, 2 folders and 2 published revisions/),
+    dialog.getByText(/^Conversion clears grants/))
 }

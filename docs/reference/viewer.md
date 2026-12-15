@@ -30,6 +30,8 @@ Each file request checks the ticket and its authorization again. Expiry, logout 
 
 Serve `GET` and `HEAD /v/{ticket}/{path}` on a dedicated HTTPS content host. Keep management cookies host-only. The content listener rejects cookies and authorization headers. Redact the entire asset path at proxies and disable response caching. A ticket is transferable while active and provides access to every file in its selected package. The service never exposes a general blob lookup.
 
+Media players can seek using one byte range per request. A range such as `Range: bytes=0-1` returns HTTP 206, `Content-Range` and the selected bytes. Open-ended and suffix ranges also work. An invalid, out-of-bounds or multipart range returns HTTP 416 with the total length. HEAD returns the same headers without any content. Authorization checks precede all range responses.
+
 Content responses specify the server-selected media type, `nosniff`, `private, no-store` and `no-referrer`. CSP restricts embedding to the management origin and applies `sandbox allow-scripts allow-forms` even on a direct document load. The shell applies the matching iframe sandbox. Scripts run under an opaque origin. Ticketed assets allow credential-free CORS so local JavaScript modules, bundled JSON and fonts work.
 
 Use relative URLs inside a [static package](packages.md). Inline scripts and styles are supported. Fetches, external script files, stylesheets, images, media and fonts are limited to the ticket's URL prefix, with an extra `data:` allowance for images. Handle form events locally with `preventDefault()`. CSP blocks outbound form submissions, workers, objects, embedded frames and base URL changes. Avoid browser storage, downloads, popups, native dialogs and dynamic code compilation.

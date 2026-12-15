@@ -169,18 +169,22 @@ async fn groups(db: &mut PgConnection) -> Result<Value> {
     Ok(json!({"items":items,"next_cursor":null}))
 }
 
-async fn changes_audience(db: &mut PgConnection, id: Uuid) -> Result<()> {
+pub(crate) async fn changes_audience(db: &mut PgConnection, id: Uuid) -> Result<()> {
+    changes_audiences(db, &[id]).await
+}
+
+pub(crate) async fn changes_audiences(db: &mut PgConnection, ids: &[Uuid]) -> Result<()> {
     sqlx::query(&format!(
         "WITH audiences AS ({AUDIENCES}), affected AS (
-            SELECT $1::uuid AS id UNION SELECT group_id FROM local_members WHERE user_id=$1
-            UNION SELECT group_id FROM entra_members WHERE user_id=$1
+            SELECT unnest($1::uuid[]) AS id UNION SELECT group_id FROM local_members WHERE user_id=ANY($1)
+            UNION SELECT group_id FROM entra_members WHERE user_id=ANY($1)
         ), ordered AS MATERIALIZED (
             SELECT id FROM projects WHERE id IN (
                 SELECT project_id FROM audiences WHERE principal_id IN (SELECT id FROM affected)
             ) ORDER BY id FOR UPDATE
         ) UPDATE projects SET access_version=access_version+1 WHERE id IN (SELECT id FROM ordered)"
     ))
-    .bind(id)
+    .bind(ids)
     .execute(db)
     .await?;
     Ok(())
@@ -277,14 +281,23 @@ async fn update_user(
         auth::invalidate(db, id, "security").await?;
     }
     if before.disabled != disabled {
-        changes_audience(db, id).await?;
-        if !before.local {
+        if before.local {
+            changes_audience(db, id).await?;
+        } else {
+            let prior = crate::audit::directory_groups(db, id).await?;
             // A sign-in begun before either transition may never establish a
             // stale grant after the account returns.
             sqlx::query("DELETE FROM entra_members WHERE user_id=$1")
                 .bind(id)
                 .execute(&mut *db)
                 .await?;
+            if prior.is_empty() {
+                changes_audience(db, id).await?;
+            } else {
+                // The directory change also invalidates direct and local-group
+                // grants, once per project even when the audiences overlap.
+                crate::audit::directory_change(db, id, &prior).await?;
+            }
             sqlx::query("UPDATE entra_users SET observation_source=NULL,observed_at=NULL,
                 groups_complete=false,valid_until=NULL,applied_seq=nextval('observation_seq'),
                 last_error_code=NULL,refresh_lease_until=NULL,next_refresh_at=CASE

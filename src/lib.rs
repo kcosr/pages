@@ -1,3 +1,4 @@
+pub(crate) mod audit;
 pub mod config;
 mod error;
 pub use config::Config;
@@ -164,6 +165,7 @@ pub mod registry;
 pub mod sharing;
 pub use operations::execute;
 pub mod mcp;
+mod monitor;
 pub mod operator;
 pub mod people;
 pub mod recovery;

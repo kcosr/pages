@@ -139,4 +139,18 @@ export PAGES_TEST_BROKER_BIN=/opt/agent-access/bin
 PAGES_TEST_BROKER_BENCH=1 cargo test --locked --test broker_live -- --ignored --nocapture
 ```
 
-Omit `PAGES_TEST_BROKER_BENCH` for the shorter test. A local debug run at the revision above took 0.23 s for a 14-byte HTML file, 1.24 s for a 196,138-byte guide with four chunks and 31.67 s for 26,214,399 bytes over 534 chunks. Each upload was verified against the published manifest. These loopback measurements use a dedicated test quota and no production proxy. Measure again with the intended network, limits and credential service.
+Omit `PAGES_TEST_BROKER_BENCH` for the shorter test. The fixture checks the following outcomes on the tested Broker revision.
+
+- Real HTTP and stdio clients list and invoke accepted actions. A full catalog import has 16 actions. The first user creates a private page and submits a pending update. The second user cannot see that page or its submission and receipt.
+- A separate authenticated browser session publishes v2. The managed client sees the new status and the original pending receipt. Search reflects the new version, a temporary team grant and its removal.
+- A replacement personal token recovers the same completed operation. Changing its input returns a conflict. Revocation, grant removal, disconnection, a quarantined schema change and an offline Broker all block the affected calls. Disabling direct access also blocks direct REST and MCP publications with each token class.
+
+The times below measure three local debug runs of the CLI publication command. Each used three concurrent chunks at most, verified the published manifest and byte count afterwards, and left no input files in the temporary directory. The large case adds synthetic text assets to the same guide to reach one byte below the 25 MiB ceiling.
+
+| Package | Bytes | Chunk calls | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Single HTML | 14 | 0 | 0.23 s | 0.16 s | 0.18 s |
+| Multi-image guide | 196,138 | 4 | 1.24 s | 0.76 s | 1.78 s |
+| Near package limit | 26,214,399 | 534 | 31.67 s | 23.77 s | 29.81 s |
+
+These loopback measurements used the pinned debug binaries, a disposable managed store, a dedicated Broker invocation limit of 2,000 per minute, and PostgreSQL 16 for Pages. They exclude setup, discovery and production proxy latency. Measure again with the intended network, limits and credential service.

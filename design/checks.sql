@@ -240,7 +240,7 @@ BEGIN
         RAISE EXCEPTION 'A terminal decision was changed';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
-    INSERT INTO page_text (page_id, revision_no, body) VALUES (page_a, 1, 'Star atlas');
+    INSERT INTO page_text (page_id, revision_no, body, folded) VALUES (page_a, 1, 'Star atlas', 'star atlas');
     BEGIN
         UPDATE page_text SET revision_no = 2 WHERE page_id = page_a;
         RAISE EXCEPTION 'A non-current body was indexed';

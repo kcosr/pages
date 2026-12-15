@@ -12,6 +12,10 @@ Implement the entire project in one continuous sequence from 01 through 16. The 
 
 **Complete in code, configurable in deployment.** Default to [single-user mode](design/access.md#single-user-mode) with one local owner. Multi-user mode adds teams and optional Microsoft integration using the same executable and schema. Broker is optional in both modes. Public links, body indexing and permanent removal have independent controls. Build, document and test each enabled and disabled path. A configuration switch is never a reason to omit implementation or tests.
 
+### Verification boundary agreed with Kevin
+
+On 15 December Kevin confirmed that this workspace has no live Microsoft test tenant. The deployment agent on the destination machine will run the live checks for 11 and 16 in [the Entra runbook](docs/operators/entra.md). Development acceptance here uses signed OIDC, a controlled Graph service and real Pages, PostgreSQL and Broker processes. Tenant consent, real users and deployment remain separate handoff items.
+
 ### Proposed branch stack
 
 Start from the repository's clean default branch and use the same working checkout for the stack. Each row after 01 starts at the tested tip of the preceding row. The dependency notes in the detailed sections identify functional prerequisites. The stack is linear, so every change contains its prerequisites.

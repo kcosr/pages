@@ -6,6 +6,12 @@ use crate::digest;
 use serde_json::json;
 use sqlx::Row;
 use std::collections::BTreeMap;
+use tokio::sync::{Semaphore, SemaphorePermit};
+
+// Large uploads and saved submissions can each materialize 25 MiB. Keep the
+// permit through validation and the protected write so lock waits cannot leave an
+// unbounded number of complete packages resident.
+static LARGE_PACKAGES: Semaphore = Semaphore::const_new(4);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Source {
@@ -17,15 +23,17 @@ pub(super) enum Source {
 /// Checked, bounded bytes and their inert projection. A prepared package
 /// authorizes nothing. Recheck the bound source under the write locks.
 pub struct Prepared {
+    _slot: Option<SemaphorePermit<'static>>,
     pub(super) source: Source,
     pub(super) manifest: Manifest,
     pub(super) bytes: Vec<u8>,
     pub(super) warnings: Vec<String>,
-    pub(super) body: Option<String>,
+    pub(super) body: Option<index::Projection>,
 }
 
 impl Prepared {
-    pub(super) fn checked(
+    fn checked(
+        slot: Option<SemaphorePermit<'static>>,
         source: Source,
         manifest: Manifest,
         bytes: Vec<u8>,
@@ -70,8 +78,9 @@ impl Prepared {
                 }
             }
         }
-        let body = index_text.then(|| index::extract(html));
+        let body = index_text.then(|| index::project(html));
         Ok(Self {
+            _slot: slot,
             source,
             manifest,
             bytes,
@@ -151,6 +160,16 @@ pub async fn prepare(
         actor.require_session()?;
     }
     require_scope(actor, "submit")?;
+    let slot = if input.get("files").is_none() {
+        Some(
+            LARGE_PACKAGES
+                .acquire()
+                .await
+                .map_err(|_| Error::unavailable())?,
+        )
+    } else {
+        None
+    };
     let index_text: bool = sqlx::query_scalar("SELECT index_text FROM site")
         .fetch_one(&app.pool)
         .await?;
@@ -227,7 +246,7 @@ pub async fn prepare(
         }
         (Source::Stored(id), Manifest::checked(entries)?, data)
     };
-    tokio::task::spawn_blocking(move || Prepared::checked(source, manifest, data, extract))
+    tokio::task::spawn_blocking(move || Prepared::checked(slot, source, manifest, data, extract))
         .await
         .map_err(|_| Error::internal())?
         .map(Some)

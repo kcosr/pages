@@ -287,11 +287,12 @@ async fn write(
 ) -> Result<Value> {
     let id = key.unwrap_or_else(Uuid::new_v4);
     input["operation_id"] = json!(id);
+    let expected_manifest = package.as_ref().map(|p| p.hash.clone());
     let journal = journal::Pending::save(
         id,
         name,
         &input,
-        package.as_ref().map(|p| p.hash.as_str()),
+        expected_manifest.as_deref(),
         client.brokered(),
     )?;
     eprintln!("Operation {id}");
@@ -328,6 +329,14 @@ async fn write(
     }
     // A receipt known before dispatch cannot prove the new input matched.
     let result = client.request(name, input, receipt.is_none()).await;
+    if let Ok(reply) = &result
+        && (reply.get("operation_id").is_some_and(|v| v != &json!(id))
+            || expected_manifest
+                .as_ref()
+                .is_some_and(|hash| reply["manifest_hash"] != *hash))
+    {
+        return Err(client::unavailable(true));
+    }
     if result.is_ok() || receipt.is_some() {
         journal.complete()?;
     }
@@ -369,51 +378,160 @@ impl Command {
     }
     async fn perform(self) -> Result<Value> {
         use Command::*;
-        match self{
-            Projects{connection,pagination}=>connection.connect()?.call("list_projects",pagination.add(json!({}))).await,
-            List{connection,destination,pagination,shared}=>{
-                let client=connection.connect()?;
-                let input=if shared {json!({"shared":true})}else{destination.resolve(&client).await?};
-                client.call("list_items",pagination.add(input)).await
+        match self {
+            Projects {
+                connection,
+                pagination,
+            } => {
+                let input = pagination.add(json!({}));
+                connection.connect()?.call("list_projects", input).await
             }
-            Search{connection,pagination,query,project,folder,kind,include_text}=>{
-                let scope=if folder.is_some(){"folder"}else if project.is_some(){"project"}else{"library"};
-                let input=compact(json!({"q":query,"project_id":project,"folder_id":folder,"scope":scope,
-                    "kind":kind.to_possible_value().unwrap().get_name(),"include_text":include_text}));
-                connection.connect()?.call("search_pages",pagination.add(input)).await
-            }
-            Get{connection,page}=>connection.connect()?.call("get_page",json!({"page_id":page})).await,
-            Files{connection,page,revision,path,offset,limit}=>{
-                connection.connect()?.call("read_page_files",compact(json!({"page_id":page,"revision":revision,"path":path,"offset":offset,"limit":limit}))).await
-            }
-            History{connection,page,pagination}=>connection.connect()?.call("list_revisions",pagination.add(json!({"page_id":page}))).await,
-            Publish{connection,destination,submission,path,name,page,expected_revision}=>{
-                let client=connection.connect()?;
-                let package=Package::read(&path)?;
-                let (op,input)=if let Some(id)=page{
-                    let expected=match expected_revision.as_deref(){
-                        Some("none")=>Value::Null,
-                        Some(value)=>json!(value.parse::<u64>().ok().filter(|n|*n>0).ok_or_else(||Error::bad("Choose a positive --expected-revision or none."))?),
-                        None=>return Err(Error::bad("Supply --expected-revision when updating.")),
-                    };
-                    ("update_page",json!({"page_id":id,"expected_revision":expected}))
-                }else{
-                    let mut input=destination.resolve(&client).await?;
-                    input["title"]=json!(name);
-                    ("create_page",input)
+            List {
+                connection,
+                destination,
+                pagination,
+                shared,
+            } => {
+                let client = connection.connect()?;
+                let input = if shared {
+                    json!({"shared":true})
+                } else {
+                    destination.resolve(&client).await?
                 };
-                submission.submit(&client,op,input,Some(package)).await
+                client.call("list_items", pagination.add(input)).await
             }
-            Restore{connection,submission,page,revision,expected_revision}=>{
-                submission.submit(&connection.connect()?,"restore_revision",json!({"page_id":page,"revision":revision,"expected_revision":expected_revision}),None).await
+            Search {
+                connection,
+                pagination,
+                query,
+                project,
+                folder,
+                kind,
+                include_text,
+            } => {
+                let scope = if folder.is_some() {
+                    "folder"
+                } else if project.is_some() {
+                    "project"
+                } else {
+                    "library"
+                };
+                let input = compact(json!({
+                    "q":query, "project_id":project, "folder_id":folder,
+                    "scope":scope, "kind":kind.to_possible_value().unwrap().get_name(),
+                    "include_text":include_text
+                }));
+                connection
+                    .connect()?
+                    .call("search_pages", pagination.add(input))
+                    .await
             }
-            Status{connection,submission}=>connection.connect()?.call("get_submission",json!({"submission_id":submission})).await,
-            Receipt{connection,operation}=>connection.connect()?.call("get_operation",json!({"operation_id":operation})).await,
-            Folder(self::Folder::Create{connection,destination,name,operation_id})=>{
-                let client=connection.connect()?;
-                let mut input=destination.resolve(&client).await?;
-                input["title"]=json!(name);
-                write(&client,"create_folder",operation_id,input,None).await
+            Get { connection, page } => {
+                connection
+                    .connect()?
+                    .call("get_page", json!({"page_id": page}))
+                    .await
+            }
+            Files {
+                connection,
+                page,
+                revision,
+                path,
+                offset,
+                limit,
+            } => {
+                let input = compact(json!({
+                    "page_id":page, "revision":revision, "path":path, "offset":offset, "limit":limit
+                }));
+                connection.connect()?.call("read_page_files", input).await
+            }
+            History {
+                connection,
+                page,
+                pagination,
+            } => {
+                let input = pagination.add(json!({"page_id":page}));
+                connection.connect()?.call("list_revisions", input).await
+            }
+            Publish {
+                connection,
+                destination,
+                submission,
+                path,
+                name,
+                page,
+                expected_revision,
+            } => {
+                let client = connection.connect()?;
+                let package = Package::read(&path)?;
+                let (operation, input) = if let Some(id) = page {
+                    let expected = match expected_revision.as_deref() {
+                        Some("none") => Value::Null,
+                        Some(value) => {
+                            let revision = value
+                                .parse::<u64>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .ok_or_else(|| {
+                                    Error::bad("Choose a positive --expected-revision or none.")
+                                })?;
+                            json!(revision)
+                        }
+                        None => {
+                            return Err(Error::bad("Supply --expected-revision when updating."));
+                        }
+                    };
+                    (
+                        "update_page",
+                        json!({"page_id":id, "expected_revision":expected}),
+                    )
+                } else {
+                    let mut input = destination.resolve(&client).await?;
+                    input["title"] = json!(name);
+                    ("create_page", input)
+                };
+                submission
+                    .submit(&client, operation, input, Some(package))
+                    .await
+            }
+            Restore {
+                connection,
+                submission,
+                page,
+                revision,
+                expected_revision,
+            } => {
+                let input = json!({
+                    "page_id":page, "revision":revision, "expected_revision":expected_revision
+                });
+                submission
+                    .submit(&connection.connect()?, "restore_revision", input, None)
+                    .await
+            }
+            Status {
+                connection,
+                submission,
+            } => {
+                let input = json!({"submission_id":submission});
+                connection.connect()?.call("get_submission", input).await
+            }
+            Receipt {
+                connection,
+                operation,
+            } => {
+                let input = json!({"operation_id":operation});
+                connection.connect()?.call("get_operation", input).await
+            }
+            Folder(self::Folder::Create {
+                connection,
+                destination,
+                name,
+                operation_id,
+            }) => {
+                let client = connection.connect()?;
+                let mut input = destination.resolve(&client).await?;
+                input["title"] = json!(name);
+                write(&client, "create_folder", operation_id, input, None).await
             }
         }
     }

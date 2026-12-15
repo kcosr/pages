@@ -13,3 +13,21 @@ Sign in at the Pages address your operator provided. A single-user installation 
 Select a folder to see what it contains. Select a page to read it. You can always use **Library** to switch pages. If the library is empty, create a page or publish from a folder of files.
 
 If you cannot sign in, check the address and username with the operator. Use your local account password here. Your agent token belongs in your publishing client.
+
+## Find a task
+
+Open **Help** from the management menu to search this guide. Help opens in another tab, so you can follow the steps alongside your page. Select a numbered picture to enlarge it. Press Escape to return to the text.
+
+| I want to… | Follow this walkthrough |
+| --- | --- |
+| Read, pin the navigator or move a folder | [Browse pages and organize folders](library.md) |
+| Find a phrase or title | [Search the library](search.md) |
+| Give an agent a token or change my password | [Account and site settings](accounts.md) |
+| Submit HTML, images and scripts | [Publish from a folder, CLI, HTTP or MCP](publishing.md) |
+| Make changes in my browser | [Edit a page and save a draft](editing.md) |
+| Compare files, publish or restore an earlier version | [Review a draft and manage revisions](review.md) |
+| Invite people and assign roles | [Set up a team](teams.md) |
+| Choose who can browse or open a link | [Share a page or folder](sharing.md) |
+| Use Microsoft sign-in or refresh groups | [Microsoft Entra and Graph](microsoft.md) |
+| Connect a managed agent | [Agent Access Broker](broker.md) |
+| Recover work or transfer a project | [Trash, transfer and ownership](recovery.md) |

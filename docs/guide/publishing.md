@@ -11,7 +11,7 @@ Start with one HTML file or a folder containing `index.html`. Keep CSS, images, 
 3. Enter a change summary. Select **Preview** to save a private draft and try its links and controls. Read any warnings. Network form submissions are blocked. A calculator can handle its form locally in JavaScript.
 
 ![Page editor showing the title and imported HTML, JavaScript, data, image and stylesheet files](images/publishing/folder.png)
-*1. Name the page as it should appear in the library. 2. The Files panel lists the imported package. The folder icon at the top imports a directory.*
+*1. Name the page as it should appear in the library. 2. Import a folder and check the files listed beneath it. 3. Preview the package before requesting review.*
 
 Use Tab and Enter to reach and activate the file buttons. Press Ctrl+S or Command+S to save your draft. On a phone, choose **Add files** for individual assets if your file picker lacks folder selection. Check nested paths before uploading.
 

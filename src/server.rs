@@ -16,8 +16,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{
@@ -40,7 +39,7 @@ struct Guard {
     host: String,
     frame_origin: String,
     proxy_hash: Option<Vec<u8>>,
-    limits: Arc<Mutex<HashMap<&'static str, (Instant, u32)>>>,
+    pool: sqlx::PgPool,
     requests: Arc<Semaphore>,
 }
 impl Guard {
@@ -63,30 +62,40 @@ impl Guard {
             } else {
                 config.proxy_hash.clone()
             },
-            limits: Default::default(),
+            pool: app.pool.clone(),
             requests: Arc::new(Semaphore::new(96)),
         }
     }
-    fn allow(&self, path: &str, method: &Method) -> Result<()> {
-        let (key, max) = match (path, method.as_str()) {
-            ("/auth/microsoft/start" | "/auth/microsoft/callback", _) => ("oidc", 240),
-            ("/api/v1/links/redeem", _) => ("redeem", 300),
+    // Source throttling is available only through a proxy which overwrites the
+    // address, authenticates with the configured key and owns the TLS boundary.
+    async fn allow(&self, h: &HeaderMap, path: &str, method: &Method) -> Result<()> {
+        validate_headers(self, h)?;
+        let Some(source) = h.get("x-pages-client-ip") else {
+            return Ok(());
+        };
+        if self.proxy_hash.is_none() || h.get_all("x-pages-client-ip").iter().count() != 1 {
+            return Err(Error::forbidden());
+        }
+        let client = source
+            .to_str()
+            .ok()
+            .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+            .ok_or_else(Error::forbidden)?;
+        let (purpose, max) = match (path, method.as_str()) {
+            ("/auth/microsoft/start", "GET") => ("oidc-start", 120),
+            ("/auth/microsoft/callback", "GET") => ("oidc-callback", 120),
+            ("/api/v1/links/redeem", "POST") => ("redeem", 300),
+            ("/api/v1/session", "POST") => ("login-source", 60),
             _ => return Ok(()),
         };
-        let mut limits = self.limits.lock().map_err(|_| Error::internal())?;
-        let (start, n) = limits.entry(key).or_insert((Instant::now(), 0));
-        if start.elapsed() >= Duration::from_secs(60) {
-            *start = Instant::now();
-            *n = 0;
-        }
-        if *n >= max {
-            return Err(Error::new(429, "rate_limited", "Wait a minute and retry."));
-        }
-        *n += 1;
+        auth::throttle(&self.pool, purpose, &client.to_string(), max, 60).await?;
         Ok(())
     }
 }
 
+tokio::task_local! {
+    pub(crate) static REQUEST_ID:Uuid;
+}
 fn validate_headers(g: &Guard, h: &HeaderMap) -> Result<()> {
     match (&g.proxy_hash, h.get("x-pages-proxy-key")) {
         (Some(expected), Some(k))
@@ -124,16 +133,22 @@ fn validate_headers(g: &Guard, h: &HeaderMap) -> Result<()> {
 }
 
 async fn boundary(State(g): State<Guard>, request: Request, next: Next) -> Response {
-    let request_id = Uuid::new_v4();
+    REQUEST_ID
+        .scope(Uuid::new_v4(), bounded_request(g, request, next))
+        .await
+}
+async fn bounded_request(g: Guard, request: Request, next: Next) -> Response {
+    let request_id = REQUEST_ID.get();
     let now = Instant::now();
-    let mut response = match validate_headers(&g, request.headers())
-        .and_then(|_| g.allow(request.uri().path(), request.method()))
-    {
-        Err(e) => e.into_response(),
-        Ok(()) => match g.requests.try_acquire() {
-            Ok(_permit) => next.run(request).await,
-            Err(_) => Error::unavailable().into_response(),
+    let mut response = match g.requests.try_acquire() {
+        Ok(_permit) => match g
+            .allow(request.headers(), request.uri().path(), request.method())
+            .await
+        {
+            Ok(()) => next.run(request).await,
+            Err(e) => e.into_response(),
         },
+        Err(_) => Error::unavailable().into_response(),
     };
     let headers = response.headers_mut();
     headers.insert("x-request-id", request_id.to_string().parse().unwrap());
@@ -282,7 +297,9 @@ async fn api(State(app): State<App>, req: Request) -> Result<Response> {
                     "Send application/json.",
                 ));
             }
-            let obj: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
+            let Value::Object(obj) = crate::contracts::parse_json(&bytes)? else {
+                return Err(Error::bad("Expected a JSON object."));
+            };
             for (k, v) in obj {
                 add(k, v)?;
             }
@@ -387,7 +404,7 @@ pub fn content(app: App) -> Router {
         .route(
             "/v/{*path}",
             get(|State(app): State<App>, req: Request| async move {
-                viewer::asset(&app, req.uri().path()).await
+                viewer::respond(&app, req).await
             }),
         )
         .layer(middleware::from_fn_with_state(
@@ -397,7 +414,12 @@ pub fn content(app: App) -> Router {
         .with_state(app)
 }
 pub fn health(app: App) -> Router {
+    let monitoring = app.clone();
     Router::new()
+        .route(
+            "/metrics",
+            get(move || async move { crate::monitor::metrics(monitoring).await }),
+        )
         .route("/live", get(|| async { StatusCode::OK }))
         .route(
             "/ready",

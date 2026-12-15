@@ -91,6 +91,7 @@ pub fn operations() -> &'static [Operation] {
             View Anonymous Transient renew POST "/views/renew" "ticket";
             Upload Authenticated Transient upload_bytes PUT "/uploads/{upload_id}/bytes" "contributor";
             Account Session Mutation password POST "/account/password" "self";
+            Account Session Read storage_usage GET "/account/usage" "self";
             Account Session Read tokens GET "/account/tokens" "self";
             Account Session Mutation create_token POST "/account/tokens" "self";
             Account Session Mutation revoke_token POST "/account/tokens/{token_id}/revoke" "self";
@@ -99,6 +100,7 @@ pub fn operations() -> &'static [Operation] {
             Account Admin Read publishing_policy GET "/admin/publishing-policy" "administrator";
             Account Admin Global set_publishing_policy PUT "/admin/publishing-policy" "administrator";
             Account Admin Read audit GET "/admin/audit" "administrator";
+            Account Session Read project_audit GET "/projects/{project_id}/audit" "owner";
             Account TeamAdmin Read users GET "/admin/users" "administrator";
             Account TeamAdmin Global create_user POST "/admin/users" "administrator";
             Account TeamAdmin Global update_user PATCH "/admin/users/{id}" "administrator";
@@ -110,16 +112,18 @@ pub fn operations() -> &'static [Operation] {
             Directory TeamAdmin Global set_directory PUT "/admin/directory" "administrator";
             Directory TeamAdmin Global invite POST "/admin/directory/invite" "administrator";
             Directory TeamAdmin Transient directory_test POST "/admin/directory/test" "administrator";
-            Directory TeamAdmin Transient refresh POST "/admin/directory/refresh" "administrator";
+            Directory TeamAdmin Mutation refresh POST "/admin/directory/refresh" "administrator";
             Sharing Team Read principals GET "/principals" "user";
             Sharing TeamAdmin Mutation create_project POST "/projects" "administrator";
             Sharing Team Mutation rename_project PATCH "/projects/{project_id}" "owner";
+            Sharing Team Read transfer_preview POST "/projects/{project_id}/transfer-owner-preview" "owner";
             Sharing Team Mutation transfer_owner POST "/projects/{project_id}/transfer-owner" "owner";
             Sharing Team Read members GET "/projects/{project_id}/members" "owner";
             Sharing Team Mutation set_members PUT "/projects/{project_id}/members" "owner";
             Sharing Team Read grants GET "/items/{item_id}/grants" "owner";
             Sharing Team Mutation set_grants PUT "/items/{item_id}/grants" "owner";
             Sharing Session Read links GET "/pages/{page_id}/links" "owner";
+            Sharing Session Read link_preview POST "/pages/{page_id}/link-preview" "owner";
             Sharing Session Mutation create_link POST "/pages/{page_id}/links" "owner";
             Sharing Session Mutation revoke_link POST "/links/{link_id}/revoke" "owner";
             Recovery TeamAdmin Read recoveries GET "/admin/recoveries" "administrator";
@@ -185,6 +189,11 @@ pub fn lookup(op: &str) -> Result<&'static Operation> {
 pub fn describe() -> Value {
     let rows:Vec<_>=operations().iter().map(|o|json!({"name":o.name,"method":o.method,"path":o.path,
         "minimum_role":o.minimum_role,"access":format!("{:?}",o.access),"mode":format!("{:?}",o.mode),
+        "credentials":match o.access{
+            Access::Anonymous=>vec!["anonymous","session"],
+            Access::Agent|Access::Authenticated=>vec!["session","direct","broker"],
+            _=>vec!["session"]
+        },
         "tool":o.tool.map(|t|t.name),"scope":o.tool.map(|t|t.scope)})).collect();
     Value::Array(rows)
 }

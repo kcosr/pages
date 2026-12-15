@@ -25,16 +25,18 @@ candidates(id,tier,at) AS (
     /* source */
 ),
 live AS MATERIALIZED (
-    SELECT i.id, i.project_id, i.parent_id, i.title_key, c.tier, c.at, h.live_no, r.rank AS base
+    SELECT i.id, i.project_id, i.parent_id, i.title_key, c.tier, c.at, h.live_no, r.rank AS base,
+           w.page_id IS NOT NULL AS withdrawn
     FROM candidates c JOIN items i ON i.id=c.id JOIN roots r ON r.id=i.project_id
     LEFT JOIN page_heads h ON h.page_id=i.id
+    LEFT JOIN (
+          SELECT n.page_id,n.revision_no FROM publications n JOIN submissions s ON s.id=n.submission_id
+          JOIN withdrawals blocked ON blocked.package_id=s.package_id
+    ) w ON w.page_id=i.id AND w.revision_no=h.live_no
     WHERE i.listed AND i.trash_id IS NULL
       AND (r.rank>0 OR EXISTS(SELECT FROM direct))
-      AND (i.kind='folder' OR (h.live_no IS NOT NULL AND NOT EXISTS (
-          SELECT FROM publications n JOIN submissions s ON s.id=n.submission_id
-          JOIN withdrawals w ON w.package_id=s.package_id
-          WHERE n.page_id=i.id AND n.revision_no=h.live_no
-      )))
+      AND (i.kind='folder' OR h.live_no IS NOT NULL)
+      AND (w.page_id IS NULL OR /* browser history */ false)
 ),
 -- Siblings have the same inherited grants. Walk each distinct parent only
 -- once, rejecting broken, trashed and cyclic paths. UNION terminates a cycle.
@@ -63,7 +65,7 @@ authorized AS (
     FROM live l LEFT JOIN grants g ON g.container=l.parent_id
     LEFT JOIN direct d ON d.item_id=l.id
     WHERE ((l.parent_id IS NULL AND $4 IS NULL) OR g.container IS NOT NULL)
-      AND greatest(l.base,g.rank,d.rank)>0
+      AND greatest(l.base,g.rank,d.rank)>=CASE WHEN l.withdrawn THEN 2 ELSE 1 END
 ),
 scored AS (
     SELECT a.*, CASE WHEN tier=5 THEN -round(similarity(title_key,$3::text)*1000000)::int
@@ -101,9 +103,16 @@ SELECT s.id, s.tier, s.score, s.title_key, s.at, s.rank, s.parent_rank,
        i.kind::text AS kind, i.title, i.version, i.changed_at,
        CASE WHEN s.base>0 THEN s.project_id END AS project_id,
        CASE WHEN s.parent_rank>0 THEN s.parent_id END AS parent_id,
-       s.live_no, ap.path,
-       CASE WHEN s.tier=6 THEN left(ts_headline('simple',body,plainto_tsquery('simple',$3),
+       s.live_no, s.withdrawn, ap.path,
+       CASE WHEN s.tier=6 THEN left(ts_headline('simple',t.body,plainto_tsquery('simple',
+           -- Case folding can change character counts (Straße becomes strasse).
+           -- Both projections use the extractor's single word separator. Use
+           -- the matching word's original spelling to locate a late excerpt.
+           CASE WHEN t.folded<>t.body AND hit.position>0 THEN
+             split_part(t.body,' ',cardinality(string_to_array(left(t.folded,hit.position),' ')))
+           ELSE $3 END),
            'MaxWords=24, MinWords=8, StartSel="", StopSel=""'),320) END AS excerpt
 FROM selected s JOIN items i ON i.id=s.id JOIN allowed_paths ap ON ap.target=s.id
 LEFT JOIN page_text t ON s.tier=6 AND t.page_id=s.id AND t.revision_no=s.live_no
+CROSS JOIN LATERAL (SELECT strpos(t.folded,split_part($3,' ',1)) AS position) hit
 ORDER BY s.at DESC, CASE WHEN s.at IS NOT NULL THEN s.id END DESC, s.tier, s.score, s.title_key, s.id

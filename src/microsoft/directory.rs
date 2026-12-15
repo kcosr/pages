@@ -58,6 +58,12 @@ pub(super) async fn replace(
     } else {
         None
     };
+    let prior = audit::directory_groups(db, id).await?;
+    let was_blocked: bool =
+        sqlx::query_scalar("SELECT blocked_at IS NOT NULL FROM entra_users WHERE user_id=$1")
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
     sqlx::query("DELETE FROM entra_members WHERE user_id=$1")
         .bind(id)
         .execute(&mut *db)
@@ -74,11 +80,19 @@ pub(super) async fn replace(
         blocked_at=CASE WHEN $9 THEN NULL ELSE blocked_at END
         WHERE user_id=$1").bind(id).bind(site.source()).bind(site.directory_version).bind(seq)
         .bind(obs.at).bind(until).bind(obs.error.is_none()).bind(obs.error).bind(site.directory_enabled)
-        .bind(site.directory_refresh_interval_seconds).execute(db).await?;
-    Ok(())
+        .bind(site.directory_refresh_interval_seconds).execute(&mut *db).await?;
+    if was_blocked
+        && site.directory_enabled
+        && prior.is_empty()
+        && audit::directory_groups(db, id).await?.is_empty()
+    {
+        crate::people::changes_audience(db, id).await?;
+    }
+    audit::directory_change(db, id, &prior).await
 }
 
 pub(super) async fn block(db: &mut PgConnection, id: Uuid, seq: i64, interval: i32) -> Result<()> {
+    let prior = audit::directory_groups(db, id).await?;
     let first = sqlx::query_scalar::<_, bool>(
         "SELECT blocked_at IS NULL FROM entra_users WHERE user_id=$1",
     )
@@ -87,6 +101,9 @@ pub(super) async fn block(db: &mut PgConnection, id: Uuid, seq: i64, interval: i
     .await?;
     if first {
         auth::invalidate(db, id, "security").await?;
+        if prior.is_empty() {
+            crate::people::changes_audience(db, id).await?;
+        }
         sqlx::query("UPDATE principals SET version=version+1 WHERE id=$1")
             .bind(id)
             .execute(&mut *db)
@@ -114,9 +131,9 @@ pub(super) async fn block(db: &mut PgConnection, id: Uuid, seq: i64, interval: i
     .bind(id)
     .bind(seq)
     .bind(interval)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
-    Ok(())
+    audit::directory_change(db, id, &prior).await
 }
 
 #[derive(sqlx::FromRow)]
@@ -278,12 +295,6 @@ pub fn start_worker(app: App) -> JoinHandle<()> {
         if app.microsoft.provider.is_none() {
             return;
         }
-        if let Ok(false) = sqlx::query_scalar::<_, bool>("SELECT multi_user FROM site")
-            .fetch_one(&app.pool)
-            .await
-        {
-            return;
-        }
         // Wait for an explicit settings change with Microsoft off. A slow
         // settings probe also notices another replica enabling the directory.
         let mut startup = true;
@@ -310,6 +321,89 @@ pub fn start_worker(app: App) -> JoinHandle<()> {
 mod tests {
     use super::*;
     use crate::microsoft::tests::{database, seed};
+
+    #[tokio::test]
+    async fn mapped_group_deltas_invalidate_previews_without_exposing_unrelated_memberships() {
+        let (pg, app, reg, _) = database().await;
+        let related = Uuid::new_v4();
+        let private = Uuid::new_v4();
+        for group in [related, private] {
+            seed(&pg, &app, reg, group, true).await;
+        }
+        let mut tx = app.pool.begin().await.unwrap();
+        let site = Site::load(&mut tx, false).await.unwrap();
+        let user = provision(&mut tx, &site, Uuid::new_v4(), "Observer", "invited")
+            .await
+            .unwrap();
+        let owner = auth::create_user(&mut tx, "owner", "Owner", "fixture", false)
+            .await
+            .unwrap();
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO projects(name,owner_id,shared) VALUES('Archive',$1,true) RETURNING id",
+        )
+        .bind(owner)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO project_members(project_id,principal_id,role)
+            VALUES($1,$2,'viewer'),($1,$3,'contributor')",
+        )
+        .bind(project)
+        .bind(user)
+        .bind(related)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        // A direct grant and a group grant to one project advance the version
+        // once. Unchanged observations should not invalidate pending previews.
+        for (seq, memberships, expected) in [
+            (1, Some(vec![related, private]), 2),
+            (2, Some(vec![private, related]), 2),
+            (3, None, 3),
+            (4, None, 3),
+            (5, Some(vec![]), 4),
+            (6, None, 5),
+        ] {
+            if let Some(memberships) = memberships {
+                let obs = Observation {
+                    at: Utc::now(),
+                    memberships,
+                    error: None,
+                };
+                replace(&mut tx, &site, user, seq, &obs).await.unwrap();
+            } else {
+                block(&mut tx, user, seq, 600).await.unwrap();
+            }
+            let version: i64 =
+                sqlx::query_scalar("SELECT access_version FROM projects WHERE id=$1")
+                    .bind(project)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            assert_eq!(version, expected, "observation {seq}");
+        }
+        let changes: Vec<serde_json::Value> = sqlx::query_scalar(
+            "SELECT details FROM audit_events e
+            JOIN audit_project_impact i ON i.event_id=e.id WHERE i.project_id=$1 ORDER BY e.id",
+        )
+        .bind(project)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(changes.len(), 2);
+        for (change, kind) in changes.iter().zip(["added", "removed"]) {
+            assert_eq!(change["target_id"], json!(related));
+            assert_eq!(change[kind], json!([{"role":"member","principal_id":user}]));
+            assert!(!change.to_string().contains(&private.to_string()));
+        }
+        let all: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE event='directory_members'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(all, 4);
+    }
 
     #[tokio::test]
     async fn leases_exclude_other_workers_and_reject_late_observations() {

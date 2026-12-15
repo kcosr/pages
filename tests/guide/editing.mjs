@@ -1,5 +1,6 @@
 import {strict as assert} from 'node:assert'
 import {fileURLToPath} from 'node:url'
+import {readFile} from 'node:fs/promises'
 
 const example = `<!doctype html>
 <html lang="en">
@@ -44,6 +45,18 @@ export async function capture({page, figure, api, guide}) {
   const summary = page.getByLabel('Change summary')
   await summary.fill('Add an illustrated packing list for evening observations.')
   await figure(page,'editing/source',[titleField,source,summary])
+  const find = page.getByLabel('Find text')
+  await find.fill('warm layers')
+  await find.press('Enter')
+  assert.equal(await source.evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)), 'Warm layers')
+  await find.fill('')
+  await source.fill(example.replace('Warm layers','A warm jacket'))
+  await source.press('Control+z')
+  assert.equal(await source.inputValue(),example)
+  await button('Redo').click()
+  assert.match(await source.inputValue(),/A warm jacket/)
+  await button('Undo').click()
+  assert.equal(await source.inputValue(),example)
   const add = page.waitForEvent('filechooser')
   await button('Add files').click()
   await (await add).setFiles({
@@ -94,4 +107,52 @@ export async function capture({page, figure, api, guide}) {
   assert.equal(proposal.status,'pending')
   assert.equal(proposal.live_revision,null)
   assert.equal(proposal.title,title)
+
+  // Publish v1 and let a second writer publish v2 while the private draft
+  // is still open, so resolving a conflict exercises both immutable sources.
+  async function publish(draft) {
+    const url='/submissions/'+draft.submission_id
+    const {preconditions}=await api(url+'/review')
+    return api(url+'/publish',{preconditions})
+  }
+  const first=await publish(proposal)
+  await page.goto('/p/'+first.page_id+'/edit')
+  await source.waitFor()
+  await source.fill(example.replace('Warm layers','A warm jacket'))
+  await button('Save draft').click()
+  await page.locator('small').filter({hasText:'Private draft saved'}).waitFor()
+  const oldId=new URL(page.url()).searchParams.get('draft')
+  assert.ok(oldId)
+  const live=await api('/pages/'+first.page_id+'/submissions',{
+    files:[
+      {path:'index.html',text:example.replace('Warm layers','Insulated boots')},
+      {path:'sky.svg',text:await readFile(new URL('../fixtures/field-guide/sky.svg',import.meta.url),'utf8')},
+    ],
+    expected_revision:1,
+  })
+  assert.equal((await publish(live)).published_revision,2)
+  await source.fill(example.replace('Warm layers','A warm jacket and boots'))
+  await button('Save draft').click()
+  const fresh=button('Save fresh draft')
+  await fresh.waitFor()
+  assert.ok(await fresh.isDisabled())
+  for (const [label,expected] of [['Base v1','Warm layers'],['Mine','A warm jacket and boots'],['Live v2','Insulated boots']]) {
+    await button('Read full '+label+' · index.html').click()
+    const full=dialog.getByLabel('Full '+label+' · index.html')
+    await full.filter({hasText:expected}).waitFor()
+    await button('Hide '+label+' · index.html').click()
+  }
+  const mine=dialog.getByRole('radio',{name:'Keep mine'})
+  await mine.check()
+  await page.locator('.toast').waitFor({state:'hidden'})
+  await figure(page,'editing/resolve',[dialog.locator('.version-options'),mine.locator('..'),fresh],['left','left','right'])
+  await fresh.click()
+  await dialog.waitFor({state:'hidden'})
+  const nextId=new URL(page.url()).searchParams.get('draft')
+  assert.ok(nextId && nextId!==oldId)
+  const rebased=await api('/editor/drafts/'+nextId)
+  assert.equal(rebased.status,'working')
+  assert.equal(rebased.base_revision,2)
+  assert.equal((await api('/pages/'+first.page_id)).live_no,2)
+  assert.match(await source.inputValue(),/A warm jacket and boots/)
 }

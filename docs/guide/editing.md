@@ -29,7 +29,7 @@ For a quick test, replace the sample heading with this HTML. The checkboxes work
 <label><input type="checkbox"> Spare batteries</label>
 ```
 
-Use **Find text** and **Find next** to locate a passage in the selected file. **Undo** and **Redo** apply to edits in that text field. Save before switching tasks.
+In **Find text**, enter part of a line and press Enter or choose **Find next**. Each search moves to the next match in the selected file and wraps to the beginning. Capitalization can differ. To reverse an edit, use **Undo** or Ctrl+Z (Command+Z on Mac). **Redo** or Ctrl+Shift+Z (Command+Shift+Z on Mac) brings it back. Each file has a limited edit history in the current tab. Save before leaving the editor.
 
 ## Add or replace files
 
@@ -74,4 +74,13 @@ Select **Request review**. If you have another pending proposal based on the sam
 
 The review screen opens with **pending** beside the title. You can [review and publish](review.md) if you have permission. Otherwise, a Manager or Owner can open the proposal from **Drafts**. To make another change, use **Edit a copy** on your pending proposal and submit the new copy for review.
 
-If **The live version changed** appears, check what the latest version added or changed. Starting a fresh draft from your files carries over your whole set. Any newer files missing from your copy would disappear when published. Preserve changes you need before continuing and check the new draft in Preview.
+## When someone else publishes first
+
+If **The live version changed** appears, a newer revision is available. Your working copy still belongs to you. Resolve each difference before saving.
+
+1. Compare **Base v1** (where you started), **Mine** (your copy) and **Live v2** (what readers see now). Use **Read full** to see a text file. The revision numbers depend on your page.
+2. Choose **Keep mine** or **Keep live** for each difference. This selects a whole file. Choosing a side marked **Absent** removes that file. To combine edits in the same file, use **Back to editor**, incorporate the changes you want and save again.
+3. Choose **Save fresh draft**. This replaces your previous working copy with a private draft based on the latest publication. Check the result in **Preview** before requesting review.
+
+![Dialog comparing three versions of index.html, with Keep mine selected and Save fresh draft available.](images/editing/resolve.png)
+*Here the new checklist keeps your wording and the identical sky image. Readers continue to see v2.*

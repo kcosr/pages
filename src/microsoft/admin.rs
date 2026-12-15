@@ -118,16 +118,6 @@ async fn recheck(db: &mut PgConnection, actor: &Actor) -> Result<()> {
     auth::recheck(db, actor).await
 }
 
-pub(super) async fn get(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
-    let actor = auth::admin(&app, &headers, false).await?;
-    let mut tx = app.pool.begin().await?;
-    let site = Site::load(&mut tx, false).await?;
-    recheck(&mut tx, &actor).await?;
-    let result = snapshot(&app, &mut tx, &site).await?;
-    tx.commit().await?;
-    Ok(result)
-}
-
 async fn verify(app: &App, reg: Registration, graph: bool, groups: &[Uuid]) -> Result<()> {
     if !app.config.management_origin.starts_with("https://")
         || reg.tenant.is_nil()
@@ -151,7 +141,7 @@ pub(super) async fn test(
     body: Bytes,
 ) -> Result<Json<Value>> {
     let actor = auth::admin(&app, &headers, true).await?;
-    let setup: Setup = serde_json::from_slice(&body)?;
+    let setup: Setup = crate::parse(&crate::contracts::parse_json(&body)?)?;
     let reg = Registration {
         tenant: setup.tenant_id,
         client: setup.client_id,
@@ -248,13 +238,98 @@ async fn update_groups(db: &mut PgConnection, old: &[Mapping], update: &Update) 
     Ok(())
 }
 
-pub(super) async fn save(
-    State(app): State<App>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<Value>> {
-    let actor = auth::admin(&app, &headers, true).await?;
-    let mut update: Update = serde_json::from_slice(&body)?;
+// Provider I/O precedes the common authenticated write transaction. Only the
+// revision checked here may consume the completed provider observation.
+pub(crate) struct Prepared(Action);
+enum Action {
+    Read,
+    Save(Box<VerifiedUpdate>),
+    Invite {
+        object_id: Uuid,
+        revision: i64,
+        name: String,
+        seq: i64,
+        observation: Option<super::Observation>,
+    },
+    Refresh(Uuid),
+}
+struct VerifiedUpdate {
+    update: Update,
+    key_hash: Option<Vec<u8>>,
+    client_changed: bool,
+    interval: i32,
+    ttl: Option<i32>,
+    flow: i32,
+}
+pub(crate) async fn prepare(app: &App, op: &str, input: &Value) -> Result<Prepared> {
+    let mut fields = input.clone();
+    if let Some(m) = fields.as_object_mut() {
+        m.remove("operation_id");
+    }
+    let action = match op {
+        "directory" if input == &json!({}) => Action::Read,
+        "set_directory" => {
+            Action::Save(Box::new(verify_update(app, crate::parse(&fields)?).await?))
+        }
+        "invite" => invite(app, crate::parse(&fields)?).await?,
+        "refresh" => Action::Refresh(crate::parse::<Refresh>(&fields)?.user_id),
+        _ => return Err(Error::bad("Unknown directory operation or fields.")),
+    };
+    Ok(Prepared(action))
+}
+pub(crate) async fn run(app: &App, db: &mut PgConnection, prepared: Prepared) -> Result<Value> {
+    match prepared.0 {
+        Action::Read => {
+            let site = Site::load(db, false).await?;
+            Ok(snapshot(app, db, &site).await?.0)
+        }
+        Action::Save(update) => save(db, *update).await,
+        Action::Invite {
+            object_id,
+            revision,
+            name,
+            seq,
+            observation,
+        } => {
+            let current = Site::load(db, true).await?;
+
+            if current.directory_revision != revision {
+                return Err(retry_settings());
+            }
+            let user_id = directory::provision(db, &current, object_id, &name, "invited").await?;
+            if let Some(obs) = observation {
+                directory::replace(db, &current, user_id, seq, &obs).await?;
+            }
+
+            Ok(json!({"user_id":user_id}))
+        }
+        Action::Refresh(user_id) => {
+            let site = Site::load(db, false).await?;
+
+            if !site.directory_enabled {
+                return Err(Error::bad("Manual refresh requires Microsoft Graph."));
+            }
+            site.registration(app)?;
+            let result = sqlx::query(
+                "UPDATE entra_users e SET next_refresh_at=now() FROM principals p
+        WHERE e.user_id=$1 AND p.id=e.user_id AND p.disabled_at IS NULL AND
+        (last_error_code IS DISTINCT FROM 'directory_throttled' OR next_refresh_at<=now())",
+            )
+            .bind(user_id)
+            .execute(&mut *db)
+            .await?;
+            if result.rows_affected() != 1 {
+                return Err(Error::conflict(
+                    "refresh_unavailable",
+                    "Check the user status and retry schedule.",
+                ));
+            }
+
+            Ok(json!({"queued":true,"user_id":user_id}))
+        }
+    }
+}
+async fn verify_update(app: &App, mut update: Update) -> Result<VerifiedUpdate> {
     let settings = &update.settings;
     if settings.directory_enabled && !settings.enabled {
         return Err(Error::bad("Enable Microsoft sign-in before Graph."));
@@ -321,16 +396,36 @@ pub(super) async fn save(
             client: update.client_id.ok_or_else(Error::internal)?,
         };
         verify(
-            &app,
+            app,
             reg,
             settings.directory_enabled,
             &enabled_groups(&update.groups),
         )
         .await?;
     }
-    let mut tx = app.pool.begin().await?;
-    let site = Site::load(&mut tx, true).await?;
-    recheck(&mut tx, &actor).await?;
+
+    Ok(VerifiedUpdate {
+        update,
+        key_hash,
+        client_changed,
+        interval,
+        ttl,
+        flow,
+    })
+}
+
+async fn save(db: &mut PgConnection, verified: VerifiedUpdate) -> Result<Value> {
+    let VerifiedUpdate {
+        update,
+        key_hash,
+        client_changed,
+        interval,
+        ttl,
+        flow,
+    } = verified;
+    let settings = &update.settings;
+    let site = Site::load(db, true).await?;
+
     if settings.enabled
         && !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(
@@ -338,14 +433,14 @@ pub(super) async fn save(
         WHERE u.administrator AND u.local_login IS NOT NULL AND p.disabled_at IS NULL
         AND NOT EXISTS(SELECT FROM entra_users e WHERE e.user_id=u.id))",
         )
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *db)
         .await?
     {
         return Err(Error::bad(
             "Keep an enabled local recovery administrator before enabling Microsoft.",
         ));
     }
-    let old = mappings(&mut tx).await?;
+    let old = mappings(db).await?;
     consistent(&update, &site, &old)?;
     let changed = old != update.groups
         || client_changed
@@ -359,15 +454,32 @@ pub(super) async fn save(
         access_version=access_version+1 RETURNING *")
         .bind(update.tenant_id).bind(update.client_id).bind(settings.enabled).bind(settings.directory_enabled)
         .bind(settings.jit_provisioning).bind(ttl).bind(interval).bind(flow).bind(settings.max_pending_flows)
-        .bind(key_hash).bind(changed).fetch_one(&mut *tx).await?;
-    update_groups(&mut tx, &old, &update).await?;
+        .bind(key_hash).bind(changed).fetch_one(&mut *db).await?;
+    // Acquire affected identities before any of their credentials and group rows.
+    // The exclusive site lock fences sign-ins, new sessions and other settings writers.
+    let affected = if changed {
+        let ids=sqlx::query_scalar::<_,Uuid>(
+            "SELECT u.id FROM users u JOIN entra_users e ON e.user_id=u.id ORDER BY u.id FOR UPDATE OF u")
+            .fetch_all(&mut *db).await?;
+        sqlx::query("SELECT id FROM credentials WHERE user_id=ANY($1) AND revoked_at IS NULL ORDER BY id FOR UPDATE")
+            .bind(&ids).fetch_all(&mut *db).await?;
+        ids
+    } else {
+        vec![]
+    };
+    update_groups(db, &old, &update).await?;
     if changed {
         sqlx::query("DELETE FROM oidc_flows")
-            .execute(&mut *tx)
+            .execute(&mut *db)
             .await?;
-        sqlx::query("DELETE FROM entra_members")
-            .execute(&mut *tx)
-            .await?;
+        for &user in &affected {
+            let prior = crate::audit::directory_groups(db, user).await?;
+            sqlx::query("DELETE FROM entra_members WHERE user_id=$1")
+                .bind(user)
+                .execute(&mut *db)
+                .await?;
+            crate::audit::directory_change(db, user, &prior).await?;
+        }
         sqlx::query(
             "UPDATE entra_users SET directory_version=$1,observation_source=NULL,observed_at=NULL,
             groups_complete=false,valid_until=NULL,last_attempt_at=NULL,last_error_code=NULL,
@@ -375,7 +487,7 @@ pub(super) async fn save(
         )
         .bind(next.directory_version)
         .bind(settings.directory_enabled)
-        .execute(&mut *tx)
+        .execute(&mut *db)
         .await?;
     } else {
         if ttl != site.external_membership_ttl_seconds
@@ -383,39 +495,26 @@ pub(super) async fn save(
         {
             sqlx::query("UPDATE entra_users SET valid_until=least(valid_until,observed_at+make_interval(secs=>$1::int))
                 WHERE observation_source='claims' AND groups_complete")
-                .bind(seconds).execute(&mut *tx).await?;
+                .bind(seconds).execute(&mut *db).await?;
         }
         if settings.directory_enabled && interval != site.directory_refresh_interval_seconds {
             sqlx::query("UPDATE entra_users SET next_refresh_at=coalesce(last_attempt_at+make_interval(secs=>$1::int),now())
                 WHERE last_error_code IS DISTINCT FROM 'directory_throttled'")
-                .bind(interval).execute(&mut *tx).await?;
+                .bind(interval).execute(&mut *db).await?;
         }
     }
     if site.microsoft_enabled && (!settings.enabled || client_changed) {
-        let users =
-            sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM entra_users ORDER BY user_id")
-                .fetch_all(&mut *tx)
-                .await?;
-        for user in users {
-            auth::invalidate(&mut tx, user, "security").await?;
+        for user in affected {
+            auth::invalidate(db, user, "security").await?;
         }
     }
-    audit(&mut tx,Some(&actor),None,"microsoft.settings.updated",&json!({"version":next.directory_revision,
-        "source":next.source(),"groups":update.groups.len(),"generation_changed":changed,
-        "membership_ttl":settings.external_membership_ttl,"interval":settings.directory_refresh_interval})).await?;
-    let response = snapshot(&app, &mut tx, &next).await?;
-    tx.commit().await?;
-    app.microsoft.wake.notify_one();
-    Ok(response)
+    Ok(
+        json!({"version":next.directory_revision, "source":next.source(),"group_count":update.groups.len(),
+        "generation_changed":changed,"membership_ttl":settings.external_membership_ttl,"interval":settings.directory_refresh_interval}),
+    )
 }
 
-pub(super) async fn invite(
-    State(app): State<App>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<Value>> {
-    let actor = auth::admin(&app, &headers, true).await?;
-    let data: Invitation = serde_json::from_slice(&body)?;
+async fn invite(app: &App, data: Invitation) -> Result<Action> {
     if !safe_name(&data.display_name) || data.object_id.is_nil() {
         return Err(Error::bad(
             "Provide a display name and Microsoft user object ID.",
@@ -423,7 +522,7 @@ pub(super) async fn invite(
     }
     let mut tx = app.pool.begin().await?;
     let site = Site::load(&mut tx, false).await?;
-    let reg = site.registration(&app)?;
+    let reg = site.registration(app)?;
     let groups = enabled_groups(&mappings(&mut tx).await?);
     let seq = sqlx::query_scalar::<_, i64>("SELECT nextval('observation_seq')")
         .fetch_one(&mut *tx)
@@ -442,67 +541,14 @@ pub(super) async fn invite(
     } else {
         (data.display_name, None)
     };
-    let mut tx = app.pool.begin().await?;
-    let current = Site::load(&mut tx, true).await?;
-    recheck(&mut tx, &actor).await?;
-    if current.directory_revision != site.directory_revision {
-        return Err(retry_settings());
-    }
-    let user_id = directory::provision(&mut tx, &current, data.object_id, &name, "invited").await?;
-    if let Some(obs) = observation {
-        directory::replace(&mut tx, &current, user_id, seq, &obs).await?;
-    }
-    audit(
-        &mut tx,
-        Some(&actor),
-        None,
-        "microsoft.invited",
-        &json!({"user_id":user_id}),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(Json(json!({"user_id":user_id})))
-}
 
-pub(super) async fn refresh(
-    State(app): State<App>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<Value>> {
-    let actor = auth::admin(&app, &headers, true).await?;
-    let data: Refresh = serde_json::from_slice(&body)?;
-    let mut tx = app.pool.begin().await?;
-    let site = Site::load(&mut tx, false).await?;
-    recheck(&mut tx, &actor).await?;
-    if !site.directory_enabled {
-        return Err(Error::bad("Manual refresh requires Microsoft Graph."));
-    }
-    site.registration(&app)?;
-    let result = sqlx::query(
-        "UPDATE entra_users e SET next_refresh_at=now() FROM principals p
-        WHERE e.user_id=$1 AND p.id=e.user_id AND p.disabled_at IS NULL AND
-        (last_error_code IS DISTINCT FROM 'directory_throttled' OR next_refresh_at<=now())",
-    )
-    .bind(data.user_id)
-    .execute(&mut *tx)
-    .await?;
-    if result.rows_affected() != 1 {
-        return Err(Error::conflict(
-            "refresh_unavailable",
-            "Check the user status and retry schedule.",
-        ));
-    }
-    audit(
-        &mut tx,
-        Some(&actor),
-        None,
-        "microsoft.refresh.queued",
-        &json!({"user_id":data.user_id}),
-    )
-    .await?;
-    tx.commit().await?;
-    app.microsoft.wake.notify_one();
-    Ok(Json(json!({"queued":true})))
+    Ok(Action::Invite {
+        object_id: data.object_id,
+        revision: site.directory_revision,
+        name,
+        seq,
+        observation,
+    })
 }
 
 #[cfg(test)]

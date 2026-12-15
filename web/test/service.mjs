@@ -1,50 +1,60 @@
 // Driven exclusively by the disposable service in tests/live.rs.
-import {chromium, expect} from '@playwright/test'
-import {randomUUID} from 'node:crypto'
+import { chromium, expect } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 
-const {PAGES_GUIDE_ORIGIN:origin,PAGES_FIXTURE_CONTENT:contentOrigin,PAGES_FIXTURE_LOGIN:owner,
-  PAGES_FIXTURE_PASSWORD:password,PAGES_UI_SCENARIO:scenario} = process.env
-assert(['web','team'].includes(scenario) && owner && password)
-assert.equal(new URL(origin).hostname,'localhost')
-assert.equal(new URL(contentOrigin).hostname,'127.0.0.1')
+const {
+  PAGES_GUIDE_ORIGIN: origin,
+  PAGES_FIXTURE_CONTENT: contentOrigin,
+  PAGES_FIXTURE_LOGIN: owner,
+  PAGES_FIXTURE_PASSWORD: password,
+  PAGES_UI_SCENARIO: scenario,
+} = process.env
+assert(['web', 'team'].includes(scenario) && owner && password)
+assert.equal(new URL(origin).hostname, 'localhost')
+assert.equal(new URL(contentOrigin).hostname, '127.0.0.1')
 
 const browser = await chromium.launch()
-const team = scenario==='team'
-const button=(page,name)=>page.getByRole('button',{name,exact:typeof name==='string'})
-let last=''
-const click=(page,name)=>{last=String(name);return button(page,name).click()}
-const main = page=>page.getByRole('main')
-const pageErrors=[]
-const failures=[]
-function step(action) { console.log('Checking '+action) }
+const team = scenario === 'team'
+const button = (page, name) => page.getByRole('button', { name, exact: typeof name === 'string' })
+let last = ''
+const click = (page, name) => {
+  last = String(name)
+  return button(page, name).click()
+}
+const main = (page) => page.getByRole('main')
+const pageErrors = []
+const failures = []
+function step(action) {
+  console.log('Checking ' + action)
+}
 
 async function tab() {
-  const page=await browser.newPage({viewport:{width:1420,height:1040}})
+  const page = await browser.newPage({ viewport: { width: 1420, height: 1040 } })
   page.setDefaultTimeout(6500)
-  page.on('pageerror',e=>pageErrors.push(e.name))
-  page.on('dialog',d=>d.accept())
-  page.on('response',async r=>{
-    if (r.status()<400 || !r.url().startsWith(origin+'/api/v1/')) return
-    const path=new URL(r.url()).pathname
-    if (r.status()===401 && ['/api/v1/session','/api/v1/links/redeem'].includes(path)) return
-    const code=(await r.json().catch(()=>({}))).error?.code
-    failures.push([path,r.status(),code])
+  page.on('pageerror', (e) => pageErrors.push(e.name))
+  page.on('dialog', (d) => d.accept())
+  page.on('response', async (r) => {
+    if (r.status() < 400 || !r.url().startsWith(origin + '/api/v1/')) return
+    const path = new URL(r.url()).pathname
+    if (r.status() === 401 && ['/api/v1/session', '/api/v1/links/redeem'].includes(path)) return
+    const code = (await r.json().catch(() => ({}))).error?.code
+    failures.push([path, r.status(), code])
   })
   return page
 }
-async function login(page,username,pass) {
+async function login(page, username, pass) {
   await page.getByLabel('Username').fill(username)
   await page.getByLabel('Password').fill(pass)
-  await click(page,'Sign in')
+  await click(page, 'Sign in')
 }
-async function createFolder(page,title) {
-  await click(main(page),'New folder')
-  await page.getByLabel('Name',{exact:true}).fill(title)
-  await click(page,'Create folder')
-  await expect(button(main(page),title)).toBeVisible()
+async function createFolder(page, title) {
+  await click(main(page), 'New folder')
+  await page.getByLabel('Name', { exact: true }).fill(title)
+  await click(page, 'Create folder')
+  await expect(button(main(page), title)).toBeVisible()
 }
-const html=`<!doctype html><meta charset="UTF-8">
+const html = `<!doctype html><meta charset="UTF-8">
 <h1>Field notes</h1><img src="mark.svg" alt="Mark">
 <form id="local"><input aria-label="Note"><button>Remember</button></form>
 <output>Waiting</output>
@@ -52,8 +62,10 @@ const html=`<!doctype html><meta charset="UTF-8">
 <a href="next.html">Read on</a>
 <script type="module" src="app.js"></script>
 <div style="height:2700px"></div>`
-const assets=[
-  ['app.js',`import {label} from './lib.mjs'
+const assets = [
+  [
+    'app.js',
+    `import {label} from './lib.mjs'
   const data = await (await fetch('./guide.json')).json()
   const output = document.querySelector('output')
   const message = label(data.title)
@@ -61,187 +73,267 @@ const assets=[
   document.querySelector('form').addEventListener('submit',event=>{
     event.preventDefault()
     output.textContent=message+' '+document.querySelector('input').value
-  })`],
-  ['lib.mjs','export const label = title => title.toUpperCase()'],
-  ['guide.json',JSON.stringify({title:'Welcome',detail:'A'.repeat(66000)})],
-  ['mark.svg','<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>'],
-  ['next.html','<h1>Further reading</h1>'],
-].map(([name,text])=>({name,mimeType:'text/plain',buffer:Buffer.from(text)}))
+  })`,
+  ],
+  ['lib.mjs', 'export const label = title => title.toUpperCase()'],
+  ['guide.json', JSON.stringify({ title: 'Welcome', detail: 'A'.repeat(66000) })],
+  [
+    'mark.svg',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>',
+  ],
+  ['next.html', '<h1>Further reading</h1>'],
+].map(([name, text]) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) }))
 async function testFrame(page) {
-  const frame=page.frameLocator('iframe')
+  const frame = page.frameLocator('iframe')
   await expect(frame.getByRole('status')).toHaveText('WELCOME')
-  await expect.poll(()=>frame.getByAltText('Mark').evaluate(e=>e.naturalWidth)).toEqual(24)
-  const sandbox = await frame.getByRole('status').evaluate(()=>{
-    let access=false
-    try { access=Boolean(parent.document) } catch {}
-    return {access,origin:window.origin,referrer:document.referrer}
+  await expect.poll(() => frame.getByAltText('Mark').evaluate((e) => e.naturalWidth)).toEqual(24)
+  const sandbox = await frame.getByRole('status').evaluate(() => {
+    let access = false
+    try {
+      access = Boolean(parent.document)
+    } catch {}
+    return { access, origin: window.origin, referrer: document.referrer }
   })
-  assert.deepEqual(sandbox,{access:false,origin:'null',referrer:''})
-  assert.equal(new URL(await page.locator('iframe').getAttribute('src')).origin,contentOrigin)
+  assert.deepEqual(sandbox, { access: false, origin: 'null', referrer: '' })
+  assert.equal(new URL(await page.locator('iframe').getAttribute('src')).origin, contentOrigin)
   return frame
 }
 async function submit(page) {
-  await click(page,'Request review')
-  await click(page,'Submit for review')
-  await expect(page.getByRole('heading',{name:'Changes'})).toBeVisible()
+  await click(page, 'Request review')
+  await click(page, 'Submit for review')
+  await expect(page.getByRole('heading', { name: 'Changes' })).toBeVisible()
 }
 async function publish(page) {
-  await click(page,'Publish')
-  await click(page,'Publish revision')
+  await click(page, 'Publish')
+  await click(page, 'Publish revision')
   await expect(page.locator('iframe')).toBeVisible()
 }
 
-const title='Sky atlas', folder='Field guides'
+async function prepareCompetingDraft(pageUrl) {
+  const second = await tab()
+  await second.goto(origin)
+  await login(second, owner, password)
+  await expect(main(second).getByRole('heading', { name: 'My pages' })).toBeVisible()
+  await second.goto(pageUrl + '/edit')
+  const contents = second.getByLabel('File contents')
+  await expect(contents).toHaveValue(html)
+  await contents.fill(html.replace('Field notes', 'Private notes'))
+  await second
+    .locator('input[type=file][aria-label="Add files"]')
+    .setInputFiles({ name: 'mine.txt', mimeType: 'text/plain', buffer: Buffer.from('From my draft') })
+  await expect(contents).toHaveValue('From my draft')
+  await click(second, 'Save draft')
+  await expect(second).toHaveURL(/\/edit\?draft=/)
+  await second.reload()
+  await expect(contents).toHaveValue(/Private notes/)
+  return second
+}
+
+async function resolveCompetingDraft(second) {
+  const draft = new URL(second.url()).searchParams.get('draft')
+  await click(second, 'Request review')
+  await click(second, 'Submit for review')
+  const dialog = second.getByRole('dialog', { name: 'The live version changed' })
+  const choose = (path, label) =>
+    dialog.getByRole('group', { name: path }).getByRole('radio', { name: label }).check()
+  await expect(dialog.getByText(/0 of 3 differences resolved/)).toBeVisible()
+  assert.deepEqual(failures, [['/api/v1/editor/drafts/' + draft + '/submit', 409, 'revision_conflict']])
+  failures.shift()
+  await choose('index.html', 'Keep mine')
+  await choose('mine.txt', 'Keep mine')
+  await expect(button(dialog, 'Save fresh draft')).toBeDisabled()
+  await choose('live.txt', 'Keep live')
+  await click(dialog, 'Save fresh draft')
+  await expect(second.getByText(/Private draft saved · Based on v2/)).toBeVisible()
+  assert.notEqual(new URL(second.url()).searchParams.get('draft'), draft)
+  await second.reload()
+  const contents = second.getByLabel('File contents')
+  await expect(contents).toHaveValue(/Private notes/)
+  await click(second, /mine\.txt/)
+  await expect(contents).toHaveValue('From my draft')
+  await click(second, /live\.txt/)
+  await expect(contents).toHaveValue('From publication')
+  await click(second, 'Preview')
+  const preview = await testFrame(second)
+  await expect(preview.getByRole('heading')).toHaveText('Private notes')
+  await click(second, 'Close dialog')
+  await click(second, 'Drafts')
+  await click(second, 'My working drafts')
+  await expect(button(second, /Continue draft/)).toHaveCount(1)
+  await second.close()
+}
+
+const title = 'Sky atlas',
+  folder = 'Field guides'
 try {
-  const page=await tab()
+  const page = await tab()
   step('browser login and folder creation')
   await page.goto(origin)
-  await login(page,owner,password)
-  await expect(main(page).getByRole('heading',{name:'My pages'})).toBeVisible()
-  await expect(page.getByLabel('Select project')).toHaveCount(team?1:0)
-  await createFolder(page,folder)
-  await click(main(page),folder)
-  await click(main(page),'New page')
+  await login(page, owner, password)
+  await expect(main(page).getByRole('heading', { name: 'My pages' })).toBeVisible()
+  await expect(page.getByLabel('Select project')).toHaveCount(team ? 1 : 0)
+  await createFolder(page, folder)
+  await click(main(page), folder)
+  await click(main(page), 'New page')
   step('editor package upload and private preview')
   await page.getByLabel('Page title').fill(title)
   await page.getByLabel('File contents').fill(html)
   await page.locator('input[type=file][aria-label="Add files"]').setInputFiles(assets)
-  await expect(button(page,/guide\.json/)).toBeVisible()
-  await click(page,'Save draft')
+  await expect(button(page, /guide\.json/)).toBeVisible()
+  await click(page, 'Save draft')
   await expect(page).toHaveURL(/\/p\/[^/]+\/edit\?draft=/)
   await page.reload()
   await expect(page.getByLabel('File contents')).toHaveValue(html)
   await page.getByLabel('Change summary').fill('First edition')
-  await click(page,'Save draft')
+  await click(page, 'Save draft')
   await expect(page.getByText(/Private draft saved ·/)).toBeVisible()
-  await click(page,'Preview')
+  await click(page, 'Preview')
   await testFrame(page)
-  await click(page,'Close dialog')
+  await click(page, 'Close dialog')
   step('review and publication')
   await submit(page)
   await publish(page)
-  const pageUrl=page.url()
-  const frame=await testFrame(page)
+  const pageUrl = page.url()
+  const frame = await testFrame(page)
   step('form isolation, local JS, full height, sidebar and relative navigation')
-  const submitted=[]
-  page.on('request',r=>{if(r.method()==='POST' && r.url().startsWith(contentOrigin))submitted.push(r.method())})
-  await click(frame,'Send')
+  const submitted = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().startsWith(contentOrigin)) submitted.push(r.method())
+  })
+  await click(frame, 'Send')
   await frame.getByLabel('Note').fill('Ada')
-  await click(frame,'Remember')
+  await click(frame, 'Remember')
   await expect(frame.getByRole('status')).toHaveText('WELCOME Ada')
-  assert.deepEqual(submitted,[])
-  await click(page,'Unpin sidebar')
-  await page.mouse.move(1,240)
-  await click(page,'Pin sidebar')
-  await click(page,'Focus mode')
-  await expect(page.locator('iframe')).toHaveCSS('height','1040px')
-  await click(page,'Show navigation')
+  assert.deepEqual(submitted, [])
+  await click(page, 'Unpin sidebar')
+  await page.mouse.move(1, 240)
+  await click(page, 'Pin sidebar')
+  await click(page, 'Focus mode')
+  await expect(page.locator('iframe')).toHaveCSS('height', '1040px')
+  await click(page, 'Show navigation')
   await expect(frame.getByLabel('Note')).toHaveValue('Ada')
-  await frame.getByRole('link',{name:'Read on'}).click()
+  await frame.getByRole('link', { name: 'Read on' }).click()
   await expect(frame.getByRole('heading')).toHaveText('Further reading')
-  await click(page.getByRole('navigation',{name:'Breadcrumb'}),folder)
-  await click(main(page),title)
-  step('edit existing source, reopen previous revision, create a restore proposal')
-  await click(page,'Page actions')
-  await click(page,'Edit source')
+  await click(page.getByRole('navigation', { name: 'Breadcrumb' }), folder)
+  await click(main(page), title)
+  step('edit existing source in two sessions')
+  const competing = await prepareCompetingDraft(pageUrl)
+  await click(page, 'Page actions')
+  await click(page, 'Edit source')
   await expect(page.getByLabel('File contents')).toHaveValue(html)
-  await page.getByLabel('File contents').fill(html.replace('Field notes','Field notes II'))
+  await page.getByLabel('File contents').fill(html.replace('Field notes', 'Field notes II'))
+  await page
+    .locator('input[type=file][aria-label="Add files"]')
+    .setInputFiles({ name: 'live.txt', mimeType: 'text/plain', buffer: Buffer.from('From publication') })
+  await expect(page.getByLabel('File contents')).toHaveValue('From publication')
   await submit(page)
   await publish(page)
   await expect(frame.getByRole('heading')).toHaveText('Field notes II')
-  await click(page,'Revision history')
-  await click(page,'Restore')
-  await click(page,'Create restore draft')
+  step('replace a stale private draft and keep another publication’s added file')
+  await resolveCompetingDraft(competing)
+  await expect(frame.getByRole('heading')).toHaveText('Field notes II')
+  step('restore a previous revision')
+  await click(page, 'Revision history')
+  await click(page, 'Restore')
+  await click(page, 'Create restore draft')
   await publish(page)
   await expect(frame.getByRole('heading')).toHaveText('Field notes')
   step('settings and public snapshot')
-  await page.goto(origin+'/admin')
+  await page.goto(origin + '/admin')
   await page.getByLabel('Allow anyone with the link').check()
-  await click(page,'Save site settings')
+  await click(page, 'Save site settings')
   await expect(page.getByText('Site settings saved')).toBeVisible()
   await page.goto(pageUrl)
-  await click(page,'Share')
-  if(team) await click(page,'Links')
+  await click(page, 'Share')
+  if (team) await click(page, 'Links')
   await page.getByLabel('Who can use the link').selectOption('public')
-  await click(page,'Create link')
-  const url=await page.getByLabel('Sharing link').inputValue()
-  assert(url.startsWith(origin+'/s#'))
-  const guest=await tab()
+  await click(page, 'Review link')
+  await click(page, 'Create link')
+  const url = await page.getByLabel('Sharing link').inputValue()
+  assert(url.startsWith(origin + '/s#'))
+  const guest = await tab()
   await guest.goto(url)
   await testFrame(guest)
-  assert(guest.url()===origin+'/s')
+  assert(guest.url() === origin + '/s')
   await guest.close()
-  await click(page,'Done')
-  const updated=page.waitForResponse(response=>response.url()===origin+'/api/v1/pages/'+new URL(pageUrl).pathname.split('/').at(-1))
-  await click(page,'Revoke')
-  await updated
+  await click(page, 'Done')
+  await click(page, 'Revoke')
   await expect(page.getByText('Link revoked')).toBeVisible()
-  await click(page,'Close dialog')
+  await click(page, 'Close dialog')
   step('trash and restore')
-  await click(page,'Page actions')
-  await click(page,'Move to Trash')
-  await click(page,'Review changes')
-  await click(page,'Move to Trash')
-  await click(page,'Trash')
-  await click(page,'Restore')
-  await click(page,'Review changes')
-  await click(page.getByRole('dialog'),'Restore')
-  await expect(page.getByText('Restored',{exact:true})).toBeVisible()
-  if(team) await teamScenario(page,pageUrl)
-  assert.deepEqual(pageErrors,[])
-  assert.deepEqual(failures,[])
-} catch(e) {
+  await click(page, 'Page actions')
+  await click(page, 'Move to Trash')
+  await click(page, 'Review changes')
+  await click(page, 'Move to Trash')
+  await expect(page).toHaveURL(origin + '/')
+  await click(page, 'Trash')
+  await click(page, 'Restore')
+  await click(page, 'Review changes')
+  await click(page.getByRole('dialog'), 'Restore')
+  await expect(page.getByText('Restored', { exact: true })).toBeVisible()
+  if (team) await teamScenario(page, pageUrl)
+  assert.deepEqual(pageErrors, [])
+  assert.deepEqual(failures, [])
+} catch (e) {
   // The Playwright call log may include ticket URLs and passwords. Never emit it.
-  const lines=String(e.stack).split('\n')
-  console.error('Browser scenario failed',e.name,lines.filter(l=>l.includes('service.mjs:')),last,failures,pageErrors)
-  process.exitCode=1
+  const lines = String(e.stack).split('\n')
+  console.error(
+    'Browser scenario failed',
+    e.name,
+    lines.filter((l) => l.includes('service.mjs:')),
+    last,
+    failures,
+    pageErrors,
+  )
+  process.exitCode = 1
 } finally {
   await browser.close()
 }
 
-async function teamScenario(page,pageUrl) {
+async function teamScenario(page, pageUrl) {
   step('local users, groups, projects and restricted links')
-  const memberPassword=randomUUID()
-  await page.goto(origin+'/admin/users')
-  await click(page,'New local user')
+  const memberPassword = randomUUID()
+  await page.goto(origin + '/admin/users')
+  await click(page, 'New local user')
   await page.getByLabel('Display name').fill('Sam')
   await page.getByLabel('Username').fill('sam')
   await page.getByLabel('Password').fill(memberPassword)
-  await click(page,'Create user')
-  await expect(button(page,'Edit Sam')).toBeVisible()
-  await click(page,'Groups')
-  await click(page,'New local group')
+  await click(page, 'Create user')
+  await expect(button(page, 'Edit Sam')).toBeVisible()
+  await click(page, 'Groups')
+  await click(page, 'New local group')
   await page.getByLabel('Group name').fill('Editors')
   await page.getByLabel('Add a member').fill('Sam')
-  await click(page,/^Sam/)
-  await click(page,'Create group')
+  await click(page, /^Sam/)
+  await click(page, 'Create group')
   await expect(page.getByText('Editors')).toBeVisible()
-  await click(page,'Projects')
+  await click(page, 'Projects')
   await page.getByLabel('Project name').fill('Fieldwork')
   await page.getByLabel('Project owner').fill('Ada')
-  await click(page,/^Ada/)
-  await click(page,'Create project')
-  await click(page,'Manage')
+  await click(page, /^Ada/)
+  await click(page, 'Create project')
+  await click(page, 'Manage')
   await page.getByLabel('Add a person or group').fill('Editors')
-  await click(page,/^Editors/)
+  await click(page, /^Editors/)
   await page.getByLabel('Role for Editors').selectOption('contributor')
-  await click(page,'Save access')
+  await click(page, 'Save access')
   await expect(page.getByText('Access updated')).toBeVisible()
   await page.goto(pageUrl)
-  await click(page,'Share')
-  await click(page,'Links')
+  await click(page, 'Share')
+  await click(page, 'Links')
   await page.getByLabel('Add a person or group').fill('Editors')
-  await click(page,/^Editors/)
-  await click(page,'Create link')
-  const url=await page.getByLabel('Sharing link').inputValue()
-  const guest=await tab()
+  await click(page, /^Editors/)
+  await click(page, 'Review link')
+  await click(page, 'Create link')
+  const url = await page.getByLabel('Sharing link').inputValue()
+  const guest = await tab()
   await guest.goto(url)
-  await login(guest,'sam',memberPassword)
+  await login(guest, 'sam', memberPassword)
   await testFrame(guest)
-  assert(guest.url()===origin+'/s')
-  await guest.goto(origin+'/shared')
+  assert(guest.url() === origin + '/s')
+  await guest.goto(origin + '/shared')
   await expect(main(guest).getByText('No shared folders or pages')).toBeVisible()
-  await guest.getByLabel('Select project').selectOption({label:'Fieldwork'})
-  await expect(button(main(guest),'New page')).toBeVisible()
+  await guest.getByLabel('Select project').selectOption({ label: 'Fieldwork' })
+  await expect(button(main(guest), 'New page')).toBeVisible()
   await guest.close()
 }

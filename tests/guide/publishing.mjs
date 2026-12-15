@@ -19,8 +19,8 @@ export async function capture({page, project, folder, figure}) {
   await page.locator('.file-choice').filter({hasText:'index.html'}).click()
   await page.getByLabel('Change summary').fill('Add the night sky photograph calculator')
   await figure(page,'publishing/folder',[
-    title, page.locator('.file-list')
-  ])
+    title, button('Import folder'), button('Preview')
+  ], ['left','bottom','top'])
   await button('Save draft').click()
   await button('Request review').click()
   await figure(page,'publishing/submit',[page.getByRole('dialog').locator('.actions')])

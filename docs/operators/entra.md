@@ -23,7 +23,7 @@ openssl pkcs8 -topk8 -nocrypt -in client.pem -outform DER -out client.key
 openssl rand -out flow.key 32
 ```
 
-Protect and remove the intermediate `client.pem` after verifying the conversion. Mount the following files on **every** replica. The secret files must be readable only by the service account, such as mode `0400` on Unix. Set these variables to paths and restart the service.
+Protect and remove the intermediate `client.pem` after verifying the conversion. Mount the following files on **every** replica. The secret files must be readable only by the service account, such as mode `0400` on Unix. Set these variables to paths.
 
 | Environment variable | Required file |
 | --- | --- |
@@ -31,6 +31,8 @@ Protect and remove the intermediate `client.pem` after verifying the conversion.
 | `PAGES_MICROSOFT_KEY_FILE` | Matching unencrypted PKCS#8 RSA private key in DER format, `client.key` |
 | `PAGES_MICROSOFT_FLOW_KEY_FILE` | Exactly 32 random bytes, `flow.key` |
 | `PAGES_MICROSOFT_PREVIOUS_FLOW_KEY_FILE` | Optional 32-byte decryption key during rotation |
+
+**After enabling multiple users, restart every Pages instance with the Microsoft credentials installed.** Single-user processes skip these files at startup. Confirm each instance reports `configured: true` in the directory settings before enabling Microsoft sign-in. Loading the files requires a restart. Routine changes to group mappings and refresh settings take effect through the administrator interface.
 
 ## Register the application
 
@@ -61,6 +63,20 @@ Pages checks [the user's account](https://learn.microsoft.com/en-us/graph/api/us
 
 Pending sign-ins expire after `10m` by default (`2m` to `15m`). The default cap is 10,000 pending flows (100 to 100,000). Use whole-number durations with one unit. Session, agent credential and membership lifetimes are independent.
 
+## Directory HTTP operations
+
+Use a signed-in site administrator session on the management origin. Requests below are relative to `/api/v1/admin/directory`. Send `X-CSRF-Token` for every PUT and POST. Include a fresh UUID `operation_id` in the body of each save, invitation and refresh. Reuse that ID only for an exact retry. The setup test has no operation ID.
+
+| Request | Inputs and result |
+| --- | --- |
+| `GET` | Read the complete current configuration, version, groups and user observations. `configured` indicates whether this instance loaded credentials. |
+| `POST /test` | Send `tenant_id`, `client_id`, `directory_enabled` and optionally a test user's Microsoft `object_id`. The response reports the callback and matched saved groups. |
+| `PUT` | Send the current `version`, `tenant_id`, `client_id`, complete `settings`, complete `groups` and `operation_id`. Keep disabled mappings in the list. A successful save returns a summary with the new version. |
+| `POST /invite` | Send `display_name`, Microsoft `object_id` and `operation_id`. Returns the local Pages `user_id`. |
+| `POST /refresh` | In Graph mode, send the Pages `user_id` and `operation_id`. A successful response confirms that a check is queued. |
+
+Read the directory again with GET after a change to obtain the full updated list. For a queued refresh, compare `last_attempt_at`, `observed_at` and `last_error_code` after the worker runs. If the configuration changed during an edit, reload the current settings and check the changes before submitting a new operation.
+
 ## Handle failures and changes
 
 - **Failed or stale directory checks.** Inspect the last successful observation, next attempt and error under **Microsoft users**. Verify consent on access-denied errors. Allow Graph throttling deadlines to elapse. The worker retries transient failures with backoff and discards incomplete batches. **Access can continue on the last confirmed membership throughout an outage.** For immediate removal, disable the user or mapping locally.
@@ -70,3 +86,37 @@ Pending sign-ins expire after `10m` by default (`2m` to `15m`). The default cap 
 - **Flow key rotation.** Distribute the new key as the optional decryption key first. Once all replicas accept both keys, promote the new key and move the old key to the optional slot. Retire the old key after every replica has switched and the maximum pending lifetime of 15 minutes has elapsed.
 
 The local signed-provider tests run with `PAGES_TEST_PG_BIN=/path/to/postgresql/bin cargo test --locked --lib microsoft`. They exercise code exchange, token validation, state consumption and Graph changes without tenant credentials. Repeat the pilot checks against your actual registration and Conditional Access policies before rollout.
+
+## Run the isolated tenant acceptance
+
+The deterministic test above starts ephemeral management, content and managed MCP listeners backed by PostgreSQL. It uses a local signed Microsoft simulator, two synthetic people, a nested group and a restricted link. **A passing simulator test does not establish live tenant acceptance.** Record tenant observations separately.
+
+Use the [interactive tenant check](../../tests/microsoft/tenant.mjs) only on a disposable HTTPS installation and dedicated Microsoft test tenant. It opens visible Chromium windows. Enter credentials and complete Conditional Access in the browser. Leave debugging, tracing and page recording off. Reserve about 30 minutes, including a real 15-minute expiry. A managed browser or device requirement in the test tenant may prevent Chromium sign-in. Resolve that through your identity administrator.
+
+Prepare these fixtures before starting.
+
+1. Enable direct agents on the disposable installation and verify a local recovery administrator. Register the test application. Start in sign-in group mode with lifetime `15m`. Prepare Graph consent for the second half.
+2. Put both pilot users in a child security group nested in a parent security group. Use visible groups with no alternate membership path. Assign both users to the application directly if assignment is required. Map **only the parent** in Pages. Enable it, allow sign-in and enable first-login account creation.
+3. Pre-invite the first person only. The second must be admitted through the mapped group. Keep other Microsoft accounts out of this installation.
+4. As the local recovery administrator, own a private test project with one harmless published page. Give project Viewer access to exactly the parent group and the invited user directly. Leave the page without other grants. Keep these fixtures separate from operational data.
+5. Install the web project's locked dependencies and Playwright Chromium. From the repository root, the first command below checks the local dependency without launching a browser or contacting a tenant. Replace every placeholder before explicitly opting in.
+
+```sh
+node tests/microsoft/tenant.mjs --check
+export PAGES_ENTRA_TEST_ORIGIN=https://pages-pilot.example.com
+export PAGES_ENTRA_TEST_TENANT='<tenant UUID>'
+export PAGES_ENTRA_TEST_CLIENT='<application client UUID>'
+export PAGES_ENTRA_TEST_INVITED='<first Microsoft user object UUID>'
+export PAGES_ENTRA_TEST_MAPPED='<second Microsoft user object UUID>'
+export PAGES_ENTRA_TEST_PARENT='<parent group object UUID>'
+export PAGES_ENTRA_TEST_CHILD='<nested group object UUID>'
+export PAGES_ENTRA_TEST_PROJECT='<Pages shared project UUID>'
+export PAGES_ENTRA_TEST_PAGE='<Pages published page UUID>'
+node tests/microsoft/tenant.mjs --isolated-tenant
+```
+
+The runner requires an interactive terminal and confirmation of the isolated tenant ID. It checks the saved tenant, application, mappings and project grants before creating a two-hour restricted link and a one-day, browse-only direct agent token in Pages. It reads the Pages session and authorization results. It never administers Entra. Verify the nesting relationship in the portal and perform the requested membership, test-account and connectivity changes **only** on this disposable environment.
+
+Follow the prompts for claims expiry, sign-in renewal, Graph activation, removal and restoration of the nested membership, account disable and reactivation, and a fresh local recovery sign-in during a temporary service-side Microsoft outage. Wait for directory changes to propagate before continuing each step. Leave the administrator browser open for cleanup.
+
+A successful run ends with a PASS line. Save the date, build, checks and outcomes without copying credentials, link URLs, cookies or provider responses. The script attempts to revoke the temporary link and token. On interruption or failure, inspect the page's links and the mapped pilot's **Account and tokens** for **Entra pilot acceptance**, then revoke any leftovers. Restore the test tenant's account and membership, service connectivity, initial membership source and any suspended test library. Discard the pilot installation when finished.

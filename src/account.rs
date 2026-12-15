@@ -122,6 +122,30 @@ pub async fn run(
             auth::invalidate(db, a.user_id, "rotation").await?;
             return Ok(json!({"changed":true}));
         }
+        "storage_usage" => {
+            if input != &json!({}) {
+                return Err(Error::bad("Unexpected storage filter."));
+            }
+            let owned:Vec<Value>=sqlx::query_scalar(
+                "SELECT jsonb_build_object('id',j.id,'name',j.name,'bytes',coalesce(sum(octet_length(b.bytes)),0))
+                 FROM projects j LEFT JOIN items i ON j.id=i.project_id
+                 LEFT JOIN packages p ON p.page_id=i.id LEFT JOIN package_files f ON f.package_id=p.id
+                 LEFT JOIN blobs b ON b.digest=f.digest
+                 WHERE j.owner_id=$1 AND j.suspended_at IS NULL GROUP BY j.id ORDER BY j.name,j.id")
+                 .bind(a.user_id).fetch_all(&mut *db).await?;
+            let (reserved, open): (i64, i64) = sqlx::query_as(
+                "SELECT coalesce(sum(total_bytes),0)::bigint,count(*)
+                FROM uploads WHERE user_id=$1 AND consumed_by IS NULL AND expires_at>now()",
+            )
+            .bind(a.user_id)
+            .fetch_one(db)
+            .await?;
+            return Ok(
+                json!({"projects":owned,"project_limit":crate::publishing::RETAINED_LIMIT,
+                "reserved_bytes":reserved,"upload_count":open,"upload_limit":crate::publishing::MAX_OUTSTANDING,
+                "upload_slots":crate::publishing::MAX_HANDLES}),
+            );
+        }
         "tokens" => {
             if input != &json!({}) {
                 return Err(Error::bad("Unexpected token filter."));
@@ -142,24 +166,10 @@ pub async fn run(
                 .bind(req.token_id).bind(a.user_id).bind(req.security.unwrap_or(false)).fetch_one(db).await?;
             return Ok(json!({"id":req.token_id,"revoked":true}));
         }
+        "audit" | "project_audit" => return crate::audit::feed(db, a, op, input).await,
         _ => a.require_admin()?,
     }
     match op {
-        "audit" => {
-            if input != &json!({}) {
-                return Err(Error::bad("Unexpected audit filter."));
-            }
-            let items: Vec<Value> = sqlx::query_scalar(
-                "SELECT jsonb_build_object('id',id,'occurred_at',occurred_at,
-                'actor_id',actor_id,'event',event,'details',CASE WHEN project_id IS NULL
-                OR EXISTS(SELECT FROM projects p WHERE p.id=e.project_id AND p.owner_id=$1)
-                THEN details ELSE '{}'::jsonb END) FROM audit_events e ORDER BY id DESC LIMIT 200",
-            )
-            .bind(a.user_id)
-            .fetch_all(db)
-            .await?;
-            Ok(json!({"items":items}))
-        }
         "publishing_policy" | "set_publishing_policy" => {
             if op == "set_publishing_policy" {
                 let p: Policy = parse(input)?;
@@ -185,12 +195,18 @@ pub async fn run(
                     return Err(stale());
                 }
                 if !s.index_text {
+                    sqlx::query("DELETE FROM page_text_errors")
+                        .execute(&mut *db)
+                        .await?;
                     sqlx::query("DELETE FROM page_text")
                         .execute(&mut *db)
                         .await?;
                 }
                 if !s.public_links {
                     sqlx::query("UPDATE projects SET access_version=access_version+1 WHERE id IN (SELECT i.project_id FROM share_links l JOIN items i ON i.id=l.page_id WHERE NOT restricted AND revoked_at IS NULL)").execute(&mut *db).await?;
+                    sqlx::query("DELETE FROM view_tickets WHERE link_restricted=false")
+                        .execute(&mut *db)
+                        .await?;
                     sqlx::query("UPDATE share_links SET revoked_at=now() WHERE NOT restricted AND revoked_at IS NULL").execute(&mut *db).await?;
                 }
             } else if input != &json!({}) {
@@ -200,6 +216,8 @@ pub async fn run(
                 'allow_empty_trash',allow_empty_trash,'public_links',public_links,'direct_agents',direct_agents,
                 'active_public_links',(SELECT count(*) FROM share_links WHERE NOT restricted AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())),
                 'active_direct_tokens',(SELECT count(*) FROM credentials WHERE ingress='direct' AND revoked_at IS NULL AND expires_at>now()),
+                'index_errors',(SELECT count(*) FROM page_text_errors e JOIN page_heads h ON h.page_id=e.page_id AND h.live_no=e.revision_no
+                JOIN items i ON i.id=h.page_id WHERE site.index_text AND i.trash_id IS NULL AND e.generation=site.index_generation),
                 'index_count',(SELECT count(*) FROM page_text),'index_total',(SELECT count(*) FROM page_heads h JOIN items i ON i.id=h.page_id
                 JOIN publications v ON v.page_id=i.id AND v.revision_no=h.live_no JOIN submissions sub ON sub.id=v.submission_id
                 WHERE i.trash_id IS NULL AND NOT EXISTS(SELECT FROM withdrawals w WHERE w.package_id=sub.package_id))) FROM site").fetch_one(db).await?)

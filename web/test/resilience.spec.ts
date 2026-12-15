@@ -1,0 +1,487 @@
+import { test, expect } from '@playwright/test'
+import { preview, type PreviewServer } from 'vite'
+import { createHash } from 'node:crypto'
+import { install } from './shell'
+
+let server: PreviewServer, origin: string
+test.beforeAll(async () => {
+  server = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  const address = server.httpServer.address()
+  if (!address || typeof address === 'string') throw new Error('Preview requires a local port')
+  origin = 'http://127.0.0.1:' + address.port
+})
+test.afterAll(async () => {
+  await server.close()
+})
+
+test('focus refresh keeps a live app during outages and removes it after a denial', async ({ page }) => {
+  const data = await install(page)
+  await page.goto(origin + '/p/guide')
+  const note = page.frameLocator('iframe').getByLabel('Notes')
+  await note.fill('Retained')
+  let status = 503
+  await page.route('**/api/v1/pages/guide', (route) =>
+    route.fulfill({ status, json: { error: { code: 'failure', message: 'Refresh failed' } } }),
+  )
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(page.getByText('Checking for updates failed.', { exact: false })).toBeVisible()
+  await expect(note).toHaveValue('Retained')
+  status = 404
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await expect(page.getByRole('alert')).toContainText('Refresh failed')
+  data.verify()
+})
+
+test('temporary ticket renewal outage is retried before the original deadline', async ({ page }) => {
+  await page.clock.install()
+  const data = await install(page)
+  let renewals = 0
+  await page.route('**/api/v1/views/renew', (route) => {
+    renewals++
+    return route.fulfill(
+      renewals === 1
+        ? { status: 503, json: { error: { code: 'busy', message: 'Busy' } } }
+        : { status: 403, json: { error: { code: 'denied', message: 'Revoked' } } },
+    )
+  })
+  await page.goto(origin + '/p/guide')
+  const note = page.frameLocator('iframe').getByLabel('Notes')
+  await note.fill('Retained')
+  await page.clock.fastForward(640000)
+  await expect.poll(() => renewals).toEqual(1)
+  await expect(note).toHaveValue('Retained')
+  await page.clock.fastForward(3000)
+  await expect(page.locator('iframe')).toHaveCount(0)
+  expect(renewals).toEqual(2)
+  data.verify()
+})
+
+test('scope selection never sends a scope name in place of an ID', async ({ page }) => {
+  const data = await install(page)
+  await page.goto(origin + '/p/guide')
+  await page.getByLabel('Search', { exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('searchbox').fill('Webb')
+  const scope = dialog.getByLabel('Search in')
+  for (const value of ['project', 'folder', 'library', 'project']) {
+    const response = page.waitForRequest(
+      (r) => r.url().includes('/api/v1/search?') && new URL(r.url()).searchParams.get('scope') === value,
+    )
+    await scope.selectOption(value)
+    const query = new URL((await response).url()).searchParams
+    expect(query.get('project_id')).toBe(value === 'project' ? 'project' : null)
+    expect(query.get('folder_id')).toBe(value === 'folder' ? 'folder' : null)
+  }
+  data.verify()
+})
+
+test('review shows signed lines and explicitly loads full inert source only on demand', async ({ page }) => {
+  const data = await install(page)
+  const source = '<script>document.title="Unexpected"</script>\n' + 'x'.repeat(8300) + '\nEnd of proposal'
+  const sha256 = createHash('sha256').update(source).digest('hex')
+  let reads = 0
+  await page.route('**/api/v1/submissions/proposal/review', (route) =>
+    route.fulfill({
+      json: {
+        title: 'A draft',
+        author: 'Ada',
+        status: 'pending',
+        base_revision: 2,
+        live_revision: 2,
+        submission_id: 'proposal',
+        page_id: 'guide',
+        files: [
+          {
+            path: 'index.html',
+            media_type: 'text/html',
+            size: source.length,
+            sha256,
+            change: 'changed',
+            old_text: 'A line removed',
+            new_text: source.slice(0, 8192),
+            truncated: true,
+          },
+        ],
+      },
+    }),
+  )
+  await page.route('**/api/v1/submissions/proposal/files?*', (route) => {
+    reads++
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get('path')).toBe('index.html')
+    return route.fulfill({ json: { offset: 0, next_offset: null, data_base64: btoa(source), sha256 } })
+  })
+  await page.goto(origin + '/review/proposal')
+  await page.locator('summary').click()
+  await expect(page.getByText(/This comparison is truncated/)).toBeVisible()
+  await expect(page.locator('.diff .minus')).toContainText('− A line removed')
+  await expect(page.locator('.diff .plus').first()).toContainText('+ <script>')
+  expect(reads).toBe(0)
+  await page.getByRole('button', { name: 'Read full proposed file' }).click()
+  await expect(page.getByLabel('Full proposed file')).toContainText('End of proposal')
+  await expect(page).not.toHaveTitle('Unexpected')
+  expect(reads).toBe(1)
+  data.verify()
+})
+
+test('rejected unpublished page uses owner trash confirmation and its current version', async ({ page }) => {
+  const data = await install(page)
+  await page.route('**/api/v1/submissions/rejected/review', (route) =>
+    route.fulfill({
+      json: {
+        page_id: 'guide',
+        project_id: 'project',
+        status: 'rejected',
+        title: 'Never published',
+        live_revision: null,
+        base_revision: null,
+        expected_version: 17,
+        can_trash: true,
+        author: 'Ada',
+      },
+    }),
+  )
+  await page.goto(origin + '/review/rejected')
+  await page.getByRole('button', { name: 'Move to Trash' }).click()
+  await page.getByRole('button', { name: 'Review changes' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash' }).click()
+  await expect(page).toHaveURL(origin + '/drafts')
+  expect(data.requests.find((r) => r.path.endsWith('/trash'))?.body).toMatchObject({
+    expected_version: 17,
+    confirmation: 'exact',
+  })
+  data.verify()
+})
+
+test('a withdrawn head offers older restoration and never reads the blocked source', async ({ page }) => {
+  const data = await install(page)
+  await page.route('**/api/v1/pages/guide', (route) =>
+    route.fulfill({
+      json: {
+        id: 'guide',
+        kind: 'page',
+        title: 'Example',
+        live_no: 2,
+        live_withdrawn: true,
+        project_id: 'project',
+        path: [],
+        allowed_actions: ['history', 'review', 'submit'],
+      },
+    }),
+  )
+  await page.route('**/api/v1/pages/guide/revisions*', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          { revision: 2, withdrawn: true },
+          { revision: 1, withdrawn: false },
+        ],
+        next_cursor: null,
+      },
+    }),
+  )
+  await page.goto(origin + '/p/guide')
+  await expect(page.getByRole('heading', { name: 'Page withdrawn' })).toBeVisible()
+  await page.getByLabel('Revision history').click()
+  await expect(page.getByRole('button', { name: 'Restore' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Compare' })).toHaveCount(0)
+  expect(data.requests.some((r) => r.path === '/views' || r.path.endsWith('/files'))).toBe(false)
+  data.verify()
+})
+
+test('settings show impact and prompt for fresh sign-in on a sensitive write', async ({ page }) => {
+  const data = await install(page)
+  await page.route('**/api/v1/admin/settings', (route) =>
+    route.request().method() === 'GET'
+      ? route.fallback()
+      : route.fulfill({ status: 403, json: { error: { code: 'reauthenticate', message: 'Sign in again.' } } }),
+  )
+  await page.goto(origin + '/admin')
+  await page.getByLabel('Allow direct agent connections').uncheck()
+  await expect(page.getByText(/Block direct connections for 3 active tokens/)).toBeVisible()
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: 'Save site settings' }).click()
+  await expect(page.getByRole('button', { name: 'Sign in again' })).toBeVisible()
+  data.verify()
+})
+
+test('page operations wait for refreshed version metadata', async ({ page }) => {
+  const data = await install(page)
+  await page.goto(origin + '/p/guide')
+  const actions = page.getByLabel('Page actions')
+  await expect(actions).toBeEnabled()
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/api/v1/pages/guide', async (route) => {
+    await pending
+    await route.fulfill({
+      json: {
+        id: 'guide',
+        kind: 'page',
+        title: 'Updated',
+        project_id: 'project',
+        version: 12,
+        live_no: 3,
+        path: [],
+        allowed_actions: ['view', 'trash'],
+      },
+    })
+  })
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(actions).toBeDisabled()
+  release()
+  await actions.click()
+  await page.getByRole('button', { name: 'Move to Trash' }).click()
+  await page.getByRole('button', { name: 'Review changes' }).click()
+  await expect(page.getByText(/3 revisions/)).toBeVisible()
+  expect(data.requests.find((r) => r.path.endsWith('/trash-preview'))?.body).toMatchObject({
+    expected_version: 12,
+  })
+  data.verify()
+})
+
+test('the hidden sidebar preserves its expansion without loading folders in the background', async ({ page }) => {
+  const data = await install(page)
+  await page.goto(origin + '/')
+  await page.getByLabel('Expand Field guides').click()
+  const sidebar = page.getByRole('complementary')
+  await expect(sidebar.getByText('Through Webb’s eyes')).toBeVisible()
+  await page.getByLabel('Unpin sidebar').click()
+  await expect(sidebar).toBeHidden()
+  const before = data.requests.filter((r) => r.path === '/items').length
+  await page.getByRole('main').getByText('Field guides').click()
+  await expect(page.getByRole('heading', { name: 'Field guides' })).toBeVisible()
+  expect(data.requests.filter((r) => r.path === '/items')).toHaveLength(before + 1)
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
+  await expect(sidebar.getByText('Through Webb’s eyes')).toBeVisible()
+  data.verify()
+})
+
+test('Find ignores case and Undo and Redo follow text changes in the selected file', async ({ page }) => {
+  const data = await install(page)
+  await page.goto(origin + '/new')
+  const text = page.getByLabel('File contents')
+  await expect(text).toHaveValue(/My page/)
+  const starter = await text.inputValue()
+  await text.fill('Alpha [sky] SKY [SkY]')
+  const find = page.getByLabel('Find text')
+  await find.fill('[SKY]')
+  await find.press('Enter')
+  const selected = () =>
+    text.evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd))
+  expect(await selected()).toBe('[sky]')
+  await page.getByRole('button', { name: 'Find next' }).click()
+  expect(await selected()).toBe('[SkY]')
+  await page.getByLabel('New file').click()
+  await page.getByLabel('Relative path').fill('a.js')
+  await page.getByRole('button', { name: 'Add file', exact: true }).click()
+  await expect(page.getByLabel('Undo')).toBeDisabled()
+  await text.fill('console.log("Hello")')
+  await page.getByRole('button', { name: /index.html/ }).click()
+  await page.getByLabel('Undo').click()
+  await expect(text).toHaveValue(starter)
+  await page.getByRole('button', { name: /a.js/ }).click()
+  await expect(text).toHaveValue('console.log("Hello")')
+  await text.press('Control+z')
+  await expect(text).toHaveValue('')
+  await text.press('Control+Shift+z')
+  await expect(text).toHaveValue('console.log("Hello")')
+  await page.getByRole('button', { name: /index.html/ }).click()
+  await page.getByLabel('Redo').click()
+  await expect(text).toHaveValue('Alpha [sky] SKY [SkY]')
+  await page.getByLabel('Undo').click()
+  await text.fill('Different')
+  await expect(page.getByLabel('Redo')).toBeDisabled()
+  data.verify()
+})
+
+test('binary previews choose the canonical MIME type by extension', async ({ page }) => {
+  const data = await install(page)
+  await page.goto(origin + '/new')
+  for (const [name, type] of [
+    ['star.JPG', 'image/jpeg'],
+    ['star.jpeg', 'image/jpeg'],
+    ['star.ico', 'image/x-icon'],
+  ] as const) {
+    await page
+      .locator('input[type=file][aria-label="Add files"]')
+      .setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from([1, 2, 3, 4]) })
+    const preview = page.getByAltText(name)
+    await expect(preview).toHaveAttribute('src', /^blob:/)
+    const mime = await preview.evaluate(async (element: HTMLImageElement) =>
+      (await fetch(element.src)).headers.get('Content-Type'),
+    )
+    expect(mime).toBe(type)
+  }
+  data.verify()
+})
+
+test('show all results carries the project title query, keyboard selection and a shareable filter', async ({
+  page,
+  context,
+}) => {
+  const data = await install(page)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin })
+  await page.route('**/api/v1/search?*', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          { id: 'guide', title: 'Through Webb’s eyes', kind: 'page', path: [], allowed_actions: ['view'] },
+          { id: 'other', title: 'Another Webb page', kind: 'page', path: [], allowed_actions: ['view'] },
+        ],
+        next_cursor: 'next',
+      },
+    }),
+  )
+  await page.goto(origin + '/')
+  await expect(page.getByRole('heading', { name: 'My pages' })).toBeVisible()
+  await page.getByLabel('Filter titles').fill('Webb')
+  await page.getByRole('button', { name: 'Show all results' }).click()
+  const main = page.getByRole('main')
+  const query = main.getByRole('searchbox')
+  await expect(query).toHaveValue('Webb')
+  await expect(main.getByLabel('Search in')).toHaveValue('project')
+  await main.getByLabel('Type').selectOption('page')
+  await main.getByLabel('Include page text').check()
+  await main.getByLabel('Copy search link').click()
+  const address = new URL(await page.evaluate(() => navigator.clipboard.readText()))
+  expect(address.pathname).toEqual('/search')
+  expect(address.search).toEqual('')
+  expect(Object.fromEntries(new URLSearchParams(address.hash.slice(1)))).toEqual({
+    q: 'Webb',
+    scope: 'project',
+    id: 'project',
+    kind: 'page',
+    include_text: 'true',
+  })
+  await page.goto(origin + '/')
+  await page.goto(address.href)
+  await expect(main.getByLabel('Search in')).toHaveValue('project')
+  await expect(main.getByLabel('Type')).toHaveValue('page')
+  await expect(main.getByLabel('Include page text')).toBeChecked()
+  await expect(page).toHaveURL(origin + '/search')
+  const first = main.locator('[data-selected="guide"]')
+  const second = main.locator('[data-selected="other"]')
+  await expect(first).toBeVisible()
+  await query.press('ArrowDown')
+  await expect(first).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(second).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(first).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('iframe')).toBeVisible()
+  await page.goBack()
+  await expect(query).toHaveValue('Webb')
+  await expect(first).toBeFocused()
+  data.verify()
+})
+
+test('saving a stale working draft compares all three sources and keeps choices after a load failure', async ({
+  page,
+}) => {
+  const data = await install(page)
+  const saved = {
+    'index.html': 'original before typing',
+    'only-mine.csv': 'Carry,forward',
+    'gone.txt': 'Removed on live',
+  }
+  const latest = { 'index.html': 'Latest release', 'added.txt': 'Added in another session' }
+  const old = { 'index.html': 'Base release', 'gone.txt': 'Removed on live' }
+  const info = (path: string, value: string) => ({
+    path,
+    sha256: createHash('sha256').update(value).digest('hex'),
+    size: value.length,
+    media_type: 'text/plain',
+  })
+  const manifest = (contents: Record<string, string>) =>
+    Object.entries(contents).map(([path, value]) => info(path, value))
+  const draft = {
+    submission_id: 'private',
+    page_id: 'guide',
+    title: 'Example',
+    can_edit: true,
+    status: 'working',
+    warnings: [],
+    manifest_hash: 'old',
+    base_revision: 2,
+  }
+  await page.route('**/api/v1/editor/drafts/private', (route) =>
+    route.fulfill({ json: { ...draft, files: manifest(saved) } }),
+  )
+  let broken = true
+  const readFile = async (route: import('@playwright/test').Route, contents: Record<string, string>) => {
+    const path = new URL(route.request().url()).searchParams.get('path')
+    if (!path) return route.fulfill({ json: { files: manifest(contents) } })
+    const value = contents[path]!
+    if (path === 'only-mine.csv' && broken) {
+      broken = false
+      return route.fulfill({
+        status: 503,
+        json: { error: { code: 'unavailable', message: 'Could not read the file.' } },
+      })
+    }
+    return route.fulfill({
+      json: { ...info(path, value), data_base64: btoa(value), offset: 0, next_offset: null },
+    })
+  }
+  await page.route('**/api/v1/editor/drafts/private/files?*', (route) => readFile(route, saved))
+  await page.route('**/api/v1/pages/guide/files?*', (route) =>
+    readFile(route, new URL(route.request().url()).searchParams.get('revision') === '2' ? old : latest),
+  )
+  const writes: Record<string, unknown>[] = []
+  await page.route('**/api/v1/editor/drafts', (route) => {
+    writes.push(route.request().postDataJSON())
+    return writes.length === 1
+      ? route.fulfill({ status: 409, json: { error: { code: 'revision_conflict', message: 'Changed' } } })
+      : route.fulfill({ json: { ...draft, submission_id: 'fresh', base_revision: 3 } })
+  })
+  await page.goto(origin + '/p/guide/edit?draft=private')
+  const text = page.getByLabel('File contents')
+  await expect(text).toHaveValue(saved['index.html'])
+  const mine = '<script>document.title="This must stay inert"</script>'
+  await text.fill(mine)
+  // The original save reads all files. Simulate an outage only after the conflict.
+  broken = false
+  await page.getByRole('button', { name: 'Save draft' }).click()
+  const dialog = page.getByRole('dialog', { name: 'The live version changed' })
+  await expect(dialog).toBeVisible()
+  broken = true
+  const indexRow = dialog.getByRole('group', { name: 'index.html' })
+  for (const [side, body] of [
+    ['Base v2', 'Base release'],
+    ['Mine', mine],
+    ['Live v3', 'Latest release'],
+  ] as const) {
+    await indexRow.getByRole('button', { name: 'Read full ' + side + ' · index.html' }).click()
+    await expect(indexRow.getByLabel('Full ' + side + ' · index.html')).toHaveText(body)
+  }
+  await expect(page).not.toHaveTitle('This must stay inert')
+  await indexRow.getByLabel('Keep mine').check()
+  await dialog.getByRole('group', { name: 'only-mine.csv' }).getByLabel('Keep mine').check()
+  await dialog.getByRole('group', { name: 'gone.txt' }).getByLabel('Use live · remove file').check()
+  const commit = dialog.getByRole('button', { name: 'Save fresh draft' })
+  await expect(commit).toBeDisabled()
+  await dialog.getByRole('group', { name: 'added.txt' }).getByLabel('Keep live').check()
+  await commit.click()
+  await expect(dialog.getByRole('alert')).toContainText('Could not read the file.')
+  expect(writes).toHaveLength(1)
+  await expect(commit).toBeEnabled()
+  await commit.click()
+  await expect(page).toHaveURL(origin + '/p/guide/edit?draft=fresh')
+  expect(writes[1]).toMatchObject({
+    page_id: 'guide',
+    expected_revision: 3,
+    replaces_submission_id: 'private',
+    files: [
+      { path: 'added.txt', data_base64: btoa(latest['added.txt']) },
+      { path: 'index.html', data_base64: btoa(mine) },
+      { path: 'only-mine.csv', data_base64: btoa(saved['only-mine.csv']) },
+    ],
+  })
+  await expect(text).toHaveValue(mine)
+  data.verify()
+})

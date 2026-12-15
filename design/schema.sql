@@ -422,11 +422,23 @@ CREATE TABLE page_text (
     page_id uuid PRIMARY KEY,
     revision_no bigint NOT NULL,
     body text NOT NULL CHECK (octet_length(body) <= 262144),
-    document tsvector GENERATED ALWAYS AS (to_tsvector('simple', body)) STORED,
+    folded text NOT NULL CHECK (octet_length(folded) <= 786432),
+    document tsvector GENERATED ALWAYS AS (to_tsvector('simple', folded)) STORED,
     FOREIGN KEY (page_id, revision_no) REFERENCES page_heads (page_id, live_no)
         DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX published_words ON page_text USING gin (document);
+CREATE TABLE page_text_errors (
+    page_id uuid PRIMARY KEY,
+    revision_no bigint NOT NULL CHECK (revision_no > 0),
+    generation bigint NOT NULL CHECK (generation > 0),
+    attempts integer NOT NULL CHECK (attempts BETWEEN 1 AND 20),
+    last_attempt_at timestamptz NOT NULL,
+    retry_at timestamptz NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('extraction','write')),
+    FOREIGN KEY (page_id,revision_no) REFERENCES publications (page_id,revision_no) ON DELETE CASCADE
+);
+CREATE INDEX page_text_retries ON page_text_errors (retry_at);
 
 -- Temporary transport state. The client sends bytes in the canonical manifest order.
 CREATE UNLOGGED TABLE uploads (

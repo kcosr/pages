@@ -93,6 +93,12 @@ fn fault(id: &Value, code: i32, message: &str) -> Response {
 fn definition(t: &contracts::Tool) -> Tool {
     let mut hints = ToolAnnotations::new();
     hints.read_only_hint = Some(!t.write);
+    hints.destructive_hint = Some(t.destructive);
+    hints.idempotent_hint = Some(matches!(
+        t.idempotency,
+        "read" | "operation_id" | "upload_id+index"
+    ));
+    hints.open_world_hint = Some(false);
     Tool::new(
         t.name,
         t.description,
@@ -119,7 +125,12 @@ fn tool_result(result: Result<Value>) -> CallToolResult {
             )
         }
         Err(e) => {
-            let error = json!({"error":{"code":e.code,"message":e.message,"retryable":e.retryable,"request_id":Uuid::new_v4()}});
+            // JSON-RPC succeeds at the HTTP layer even for a rejected tool.
+            // Preserve the operation's status for direct and managed clients.
+            let error = json!({"error":{
+                "code":e.code, "message":e.message, "status":e.status.as_u16(),
+                "retryable":e.retryable, "request_id":Uuid::new_v4()
+            }});
             (
                 CallToolResult::error(vec![ContentBlock::text(e.message)]),
                 error,
@@ -141,7 +152,7 @@ pub async fn handle(
         return Err(Error::forbidden());
     }
     let version = transport(headers, body.len())?;
-    let Ok(request) = serde_json::from_slice::<Value>(body) else {
+    let Ok(request) = contracts::parse_json(body) else {
         return Ok(fault(&Value::Null, -32700, "Parse error"));
     };
     let valid_id = request.get("id").is_some_and(|v| {
@@ -187,11 +198,20 @@ pub async fn handle(
     }
     let result = match method {
         "initialize" => {
+            if !fields(&["protocolVersion", "capabilities", "clientInfo"]) {
+                return Ok(bad_params());
+            }
             let Ok(init) = serde_json::from_value::<InitializeRequestParams>(params) else {
                 return Ok(bad_params());
             };
             if init.protocol_version != ProtocolVersion::V_2025_11_25 {
-                return Err(Error::bad("Unsupported MCP protocol version"));
+                // A bad protocol header fails at the HTTP boundary. Here we
+                // already have an identified JSON-RPC initialization request.
+                return Ok(Json(json!({"jsonrpc":"2.0","id":id,"error":{
+                    "code":-32602, "message":"Unsupported protocol version",
+                    "data":{"supported":[PROTOCOL]}
+                }}))
+                .into_response());
             }
             json!(InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
                 .with_protocol_version(ProtocolVersion::V_2025_11_25)

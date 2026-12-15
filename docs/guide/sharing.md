@@ -20,7 +20,7 @@ The owner manages sharing. Named recipients need a multi-user installation. In s
 
 ## Add a page or folder to someone’s library
 
-1. Choose **Library access**. Under **Add a person or group**, search by name and select the intended entry. Check whether it is a person or a group. This example uses the **Sky readers** group.
+1. Choose **Library access**. Under **Add a person or group**, enter at least two characters of the display name and select the intended entry. Check whether it is a person or a group. This example uses the **Sky readers** group.
 2. Set the role. **Viewer** can read. **Contributor** can also inspect source and history and submit work. **Manager** can also organize and publish. Folder access applies to its contents, including items added later.
 3. Choose **Save access** and look for **Access updated**. If someone else changed the audience, reopen the dialog and check the current entries before trying again.
 
@@ -44,17 +44,31 @@ Ask a recipient outside the project to open **Library → Shared with me**. They
 
 To remove direct access, select the × beside the person or group and choose **Save access**. Check their effective role again. They may still have access through a parent, another group or an independent link. If the restriction needs to apply across the project, review [project membership](teams.md).
 
+### Understand disabled and inherited roles
+
+**Disabled** means that entry currently grants no access. You can leave it unchanged while editing other roles. Remove the entry to prevent it from taking effect again if the account or group returns.
+
+**Inherited access** lists the project and folder permissions that also apply. To change an inherited role, open the folder or project named beside it. Check who else uses that folder or project before changing access.
+
+![A disabled direct grant to Former observers and a Viewer role inherited from the Observation diary folder.](images/sharing/inherited.png)
+*Former observers (1) has no active grant here. Sky readers (2) can read Tonight’s targets through the Observation diary folder.*
+
 ## Create a restricted link
 
 Use this when someone should read the published guide without adding it to their library. The example below uses a link after removing the group’s direct grant.
 
 1. Choose **Share → Links**. Under **Who can use the link**, select **Restricted link**. Add each person or group that should be able to open it.
-2. Choose **Live · latest published** to follow future publications. For a fixed version, choose **Snapshot · fixed revision** and select a published **Revision**. If access should end automatically, enter a future **Expiry** in local time.
-3. Check the recipients and select **Create link**.
+2. Pages suggests a **Snapshot** of the current revision that expires in 30 days. Keep it to share that version, or choose **Live · latest published** if every future publication should also go to this audience.
+3. Set a future **Expiry** in local time or select **No expiry**. The example uses a live link with no expiry.
+4. Choose **Review link**.
 
 ![Restricted link for Sky readers set to follow the latest published revision.](images/sharing/restricted.png)
+*Check the audience (1), content (2) and expiry (3), then choose Review link (4).*
 
-*Check the audience (1) and content (2) before choosing Create link (3).*
+Check the number of people who can open the link today. A person in two selected groups counts once in the total. Site administrators also see the eligible members of each group. Group membership is checked when someone uses the link, so new members can gain access later. Choose **Edit choices** to revise the audience. If the audience or content changes before you confirm, reopen **Share** and review the current choices again.
+
+![Restricted link review showing Mira Chen in Sky readers, automatic future updates and no expiry.](images/sharing/audience.png)
+*Review eligible recipients (1), future updates (2) and expiry (3) before selecting Create link (4).*
 
 Choose **Copy** while **Link created** is open. If clipboard access fails, copy the selected text manually. Choose **Done** after you have saved the address somewhere appropriate. Send it to the intended recipients. If you lose the link, revoke it and create another.
 
@@ -74,11 +88,16 @@ An administrator must enable **Management menu → Settings → Publishing → A
 
 1. In **Share → Links**, select **Anyone with the link**. Anyone who receives a forwarded copy can open the published files. Check the whole package for sensitive content.
 2. Choose **Snapshot · fixed revision** and verify the revision, such as **v1**. A later publication leaves this link on v1. Choose **Live · latest published** only if future updates should also go to this audience.
-3. Check **Expiry**. Pages suggests 30 days for this audience. Change it to a future local time or clear it for no scheduled expiry. Select **Create link**, confirm the warning and copy the address before choosing **Done**.
+3. Check **Expiry**. Keep the suggested 30 days, enter another future local time or select **No expiry**. Choose **Review link**.
 
 ![Anyone with the link selected, with the public warning, v1 snapshot and local expiry marked.](images/sharing/public.png)
 
 *Review the public warning (1), version (2) and expiry (3). Switching audiences resets the suggested content and expiry choices.*
+
+Check that the page and revision are safe for anyone to see. Select **Create link**, copy the address and choose **Done**.
+
+![Public link review warning that anyone can open or forward the snapshot of revision one.](images/sharing/public-review.png)
+*Check who can open the link (1) and which revision they will see (2) before selecting Create link (3).*
 
 To test a public link, open it in a private browser window while signed out. The guide should open directly. View-only pages can still run their own interactive controls. The link gives no library, editing or history controls. Readers can save files their browser receives.
 

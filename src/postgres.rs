@@ -237,9 +237,8 @@ async fn migrate_to(pool: &PgPool, migrations: &[&str]) -> Result<()> {
 }
 
 async fn verify_as(pool: &PgPool, owner: bool, migrations: &[&str]) -> Result<()> {
-    let mut db = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *db)
+    let mut db = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
     check_endpoint(&mut db, owner).await?;
     validate_ledger(&mut db, migrations, true).await?;

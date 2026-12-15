@@ -5,8 +5,9 @@ use fixture::Postgres;
 use pages::{Actor, Result, recovery};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::{io::Write, process::Command};
+use std::{fs, io::Write, os::unix::fs::PermissionsExt};
 use tempfile::NamedTempFile;
+use tokio::process::Command;
 use uuid::Uuid;
 
 const OLD: Uuid = Uuid::from_u128(1);
@@ -98,20 +99,60 @@ async fn owner_key(pg: &Postgres, operator: Option<Uuid>) -> NamedTempFile {
     let secret = hex::encode(rand::random::<[u8; 32]>());
     writeln!(file, "{secret}").unwrap();
     if let Some(user) = operator {
-        sqlx::query(
-            "INSERT INTO recovery_operators(user_id,token_hash,security_version)
-            SELECT id,$1,security_version FROM users WHERE id=$2",
-        )
-        .bind(pages::digest(secret.as_bytes()))
-        .bind(user)
-        .execute(&pg.owner)
-        .await
-        .unwrap();
+        manage(pg, Some(&file), user, "enroll", true).await;
     }
     file
 }
 
-fn decide(pg: &Postgres, key: &NamedTempFile, id: Uuid, action: &str, success: bool) -> String {
+async fn manage(
+    pg: &Postgres,
+    key: Option<&NamedTempFile>,
+    user: Uuid,
+    action: &str,
+    success: bool,
+) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pages"));
+    cmd.env_clear()
+        .env("PAGES_OWNER_DATABASE_URL", &pg.owner_url);
+    if let Some(file) = key {
+        cmd.env("PAGES_RECOVERY_KEY_FILE", file.path());
+    }
+    let output = cmd
+        .args(["admin", "recovery-operator", action, &user.to_string()])
+        .output()
+        .await
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if let Some(file) = key {
+        let secret = fs::read_to_string(file.path()).unwrap();
+        let hash = hex::encode(pages::digest(secret.trim().as_bytes()));
+        for text in [&stdout, &stderr] {
+            assert!(!text.contains(secret.trim()) && !text.contains(&hash));
+        }
+    }
+    assert_eq!(output.status.success(), success, "{stdout} {stderr}");
+    if success {
+        let state = match action {
+            "enroll" => "enrolled",
+            "replace" => "replaced",
+            "disable" => "disabled",
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&stdout).unwrap(),
+            json!({"user_id":user,"state":state})
+        );
+    }
+}
+
+async fn decide(
+    pg: &Postgres,
+    key: &NamedTempFile,
+    id: Uuid,
+    action: &str,
+    success: bool,
+) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_pages"))
         .env_clear()
         .env("PAGES_OWNER_DATABASE_URL", &pg.owner_url)
@@ -119,6 +160,7 @@ fn decide(pg: &Postgres, key: &NamedTempFile, id: Uuid, action: &str, success: b
         .env("USER", OPERATOR.to_string())
         .args(["admin", "recovery", action, &id.to_string()])
         .output()
+        .await
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -177,21 +219,29 @@ async fn only_an_independently_bound_operator_can_reassign() {
     let id = issue(&pg, &actor, &body).await;
     for unauthorized in [None, Some(REQUESTER), Some(RECIPIENT)] {
         let secret = owner_key(&pg, unauthorized).await;
-        decide(&pg, &secret, id, "apply", false);
+        decide(&pg, &secret, id, "apply", false).await;
         assert_eq!(state(&pg, id).await, "pending");
     }
     let operator = owner_key(&pg, Some(OPERATOR)).await;
-    let preview = decide(&pg, &operator, id, "inspect", true);
+    let preview = decide(&pg, &operator, id, "inspect", true).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&preview).unwrap()["state"],
+        "pending"
+    );
     assert!(preview.contains("Account permanently closed"));
     assert!(!preview.contains("Atlas"));
     assert_eq!(state(&pg, id).await, "pending");
-    decide(&pg, &operator, id, "apply", true);
+    let approved = decide(&pg, &operator, id, "apply", true).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&approved).unwrap()["state"],
+        "applied"
+    );
     assert_eq!(state(&pg, id).await, "applied");
     assert_eq!(rank(&pg, RECIPIENT, SHARED).await, 4);
     assert_eq!(rank(&pg, OPERATOR, SHARED).await, 0);
     assert_eq!(rank(&pg, REQUESTER, SHARED).await, 0);
     assert_eq!(rank(&pg, Uuid::from_u128(2), SHARED).await, 1);
-    decide(&pg, &operator, id, "reject", false);
+    decide(&pg, &operator, id, "reject", false).await;
 }
 
 #[tokio::test]
@@ -208,10 +258,14 @@ async fn reactivation_expiry_and_stale_permissions_cancel_recovery() {
     .execute(&pg.owner)
     .await
     .unwrap();
-    decide(&pg, &operator, expired, "apply", false);
+    decide(&pg, &operator, expired, "apply", false).await;
     assert_eq!(state(&pg, expired).await, "cancelled");
     let declined = issue(&pg, &actor, &body).await;
-    decide(&pg, &operator, declined, "reject", true);
+    let rejected = decide(&pg, &operator, declined, "reject", true).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&rejected).unwrap()["state"],
+        "rejected"
+    );
     assert_eq!(state(&pg, declined).await, "rejected");
     let stale = issue(&pg, &actor, &body).await;
     sqlx::query("UPDATE projects SET access_version=access_version+1 WHERE id=$1")
@@ -219,7 +273,7 @@ async fn reactivation_expiry_and_stale_permissions_cancel_recovery() {
         .execute(&pg.owner)
         .await
         .unwrap();
-    decide(&pg, &operator, stale, "apply", false);
+    decide(&pg, &operator, stale, "apply", false).await;
     assert_eq!(state(&pg, stale).await, "cancelled");
     assert!(request(&pg.runtime, &actor, &body).await.is_err());
     let mut body = body;
@@ -230,7 +284,7 @@ async fn reactivation_expiry_and_stale_permissions_cancel_recovery() {
         .execute(&pg.runtime)
         .await
         .unwrap();
-    decide(&pg, &operator, withdrawn, "apply", false);
+    decide(&pg, &operator, withdrawn, "apply", false).await;
     assert_eq!(state(&pg, withdrawn).await, "cancelled");
     assert_eq!(rank(&pg, OLD, SHARED).await, 4);
     assert_eq!(rank(&pg, RECIPIENT, SHARED).await, 0);
@@ -244,10 +298,10 @@ async fn personal_conversion_requires_authorization_and_revokes_access() {
     body["authorization"] = json!("Organizational approval 124");
     let id = issue(&pg, &actor, &body).await;
     let operator = owner_key(&pg, Some(OPERATOR)).await;
-    let preview = decide(&pg, &operator, id, "inspect", true);
+    let preview = decide(&pg, &operator, id, "inspect", true).await;
     assert!(preview.contains("Organizational approval 124"));
     assert!(!preview.contains("Atlas"));
-    decide(&pg, &operator, id, "apply", true);
+    decide(&pg, &operator, id, "apply", true).await;
     let shared: bool =
         sqlx::query_scalar("SELECT shared AND suspended_at IS NULL FROM projects WHERE id=$1")
             .bind(PERSONAL)
@@ -309,7 +363,7 @@ async fn administrator_replay_requires_current_role_and_operator_rotation_invali
         .execute(&pg.runtime)
         .await
         .unwrap();
-    decide(&pg, &operator, id, "apply", false);
+    decide(&pg, &operator, id, "apply", false).await;
     assert_eq!(state(&pg, id).await, "pending");
     sqlx::query("UPDATE users SET administrator=false WHERE id=$1")
         .bind(REQUESTER)
@@ -326,4 +380,55 @@ async fn administrator_replay_requires_current_role_and_operator_rotation_invali
         .await
         .unwrap();
     assert_eq!(pending, 1);
+}
+
+#[tokio::test]
+async fn operator_keys_require_private_files_and_audited_owner_commands() {
+    let (pg, actor) = setup().await;
+    let id = issue(&pg, &actor, &payload(SHARED)).await;
+    let key = owner_key(&pg, None).await;
+    let mode = |bits| fs::set_permissions(key.path(), fs::Permissions::from_mode(bits)).unwrap();
+    manage(&pg, None, OPERATOR, "enroll", false).await;
+    mode(0o644);
+    manage(&pg, Some(&key), OPERATOR, "enroll", false).await;
+    mode(0o400);
+    for excluded in [OLD, Uuid::from_u128(2)] {
+        manage(&pg, Some(&key), excluded, "enroll", false).await;
+    }
+    manage(&pg, Some(&key), OPERATOR, "replace", false).await;
+    manage(&pg, Some(&key), OPERATOR, "enroll", true).await;
+    manage(&pg, Some(&key), OPERATOR, "enroll", false).await;
+    manage(&pg, Some(&key), OPERATOR, "replace", false).await;
+    manage(&pg, Some(&key), RECIPIENT, "enroll", false).await;
+    mode(0o644);
+    decide(&pg, &key, id, "inspect", false).await;
+    mode(0o400);
+    decide(&pg, &key, id, "inspect", true).await;
+
+    let next = owner_key(&pg, None).await;
+    manage(&pg, Some(&next), OPERATOR, "replace", true).await;
+    decide(&pg, &key, id, "inspect", false).await;
+    decide(&pg, &next, id, "inspect", true).await;
+    manage(&pg, None, OPERATOR, "disable", true).await;
+    manage(&pg, None, OPERATOR, "disable", false).await;
+    manage(&pg, Some(&next), OPERATOR, "replace", false).await;
+    decide(&pg, &next, id, "apply", false).await;
+    assert_eq!(state(&pg, id).await, "pending");
+    let events: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT event,details FROM audit_events
+       WHERE event LIKE 'recovery_operator.%' ORDER BY id",
+    )
+    .fetch_all(&pg.owner)
+    .await
+    .unwrap();
+    let expected: Vec<_> = ["enrolled", "replaced", "disabled"]
+        .into_iter()
+        .map(|state| {
+            (
+                format!("recovery_operator.{state}"),
+                json!({"user_id":OPERATOR,"state":state}),
+            )
+        })
+        .collect();
+    assert_eq!(events, expected);
 }

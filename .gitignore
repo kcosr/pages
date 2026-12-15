@@ -15,3 +15,5 @@
 /pages.toml
 /.local/
 /coverage/
+
+/web/.test-browsers/

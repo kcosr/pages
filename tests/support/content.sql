@@ -55,7 +55,7 @@ BEGIN
                (other_sub,other,other_pkg,agent,1,'published',agent,now());
     INSERT INTO publications(page_id,revision_no,submission_id) VALUES (page,1,sub),(other,1,other_sub);
     UPDATE page_heads SET live_no=1;
-    INSERT INTO page_text(page_id,revision_no,body) VALUES (page,1,'Atlas');
+    INSERT INTO page_text(page_id,revision_no,body,folded) VALUES (page,1,'Atlas','atlas');
     INSERT INTO share_links(id,page_id,secret_hash,restricted,snapshot_no,created_by)
         VALUES (link,page,sha256('share'::bytea),true,1,owner_id);
     INSERT INTO link_recipients(link_id,principal_id) VALUES (link,team);

@@ -1,6 +1,6 @@
 //! Single-tenant Microsoft sign-in. Only this module contacts Microsoft.
 //! Neither agent credentials nor ordinary authorization requests trigger refresh.
-mod admin;
+pub(crate) mod admin;
 mod directory;
 mod login;
 mod provider;
@@ -25,7 +25,7 @@ pub use directory::start_worker;
 #[derive(Default)]
 pub struct Microsoft {
     provider: Option<Provider>,
-    wake: Notify,
+    pub(crate) wake: Notify,
 }
 
 impl Microsoft {
@@ -52,10 +52,7 @@ pub fn routes() -> Router<App> {
         .route("/auth/microsoft/start", get(login::start))
         .route("/auth/microsoft/callback", get(login::callback))
         .route_layer(axum::middleware::from_fn(login::browser_errors))
-        .route("/api/v1/admin/directory", get(admin::get).put(admin::save))
-        .route("/api/v1/admin/directory/invite", post(admin::invite))
         .route("/api/v1/admin/directory/test", post(admin::test))
-        .route("/api/v1/admin/directory/refresh", post(admin::refresh))
 }
 
 #[derive(sqlx::FromRow, Clone)]

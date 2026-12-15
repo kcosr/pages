@@ -48,6 +48,66 @@ async fn member(app: &App, user: Uuid, group: Uuid) -> bool {
 }
 
 #[tokio::test]
+async fn local_disable_records_each_directory_removal_and_invalidates_overlapping_grants_once() {
+    let (pg, app, actor) = setup().await;
+    // Sam belongs to a local group covering two projects. Only the shared
+    // project has a grant to the directory group being removed.
+    sqlx::raw_sql(
+        "DO $seed$
+         DECLARE
+            tenant uuid := gen_random_uuid();
+            member_id uuid := '00000000-0000-0000-0000-000000000002';
+            team uuid := gen_random_uuid();
+         BEGIN
+            UPDATE site SET microsoft_enabled=true,tenant_id=tenant,client_id=gen_random_uuid();
+            UPDATE users SET local_login=NULL,password_hash=NULL WHERE id=member_id;
+            INSERT INTO entra_users(user_id,tenant_id,object_id,admission,directory_version,
+                observation_source,observed_at,valid_until,groups_complete)
+                VALUES(member_id,tenant,gen_random_uuid(),'invited',1,'claims',now(),now()+interval '1h',true);
+            INSERT INTO principals(id,kind,display_name) VALUES(team,'group','Night sky');
+            INSERT INTO groups(id,source) VALUES(team,'entra');
+            INSERT INTO entra_groups(group_id,tenant_id,object_id) VALUES(team,tenant,gen_random_uuid());
+            INSERT INTO entra_members(user_id,tenant_id,group_id) VALUES(member_id,tenant,team);
+            INSERT INTO project_members(project_id,principal_id,role)
+                VALUES('00000000-0000-0000-0000-000000000007',team,'viewer');
+         END
+         $seed$;"
+    ).execute(&pg.runtime).await.unwrap();
+    let update = json!({"id":id(2),"version":1,"disabled":true,"operation_id":Uuid::new_v4()});
+    execute(&app, &actor, "update_user", update.clone())
+        .await
+        .unwrap();
+    execute(&app, &actor, "update_user", update).await.unwrap();
+    let changes = execute(&app, &actor, "project_audit", json!({"project_id":id(7)}))
+        .await
+        .unwrap();
+    let events = changes["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "directory_members")
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["details"]["target_display_name"], "Night sky");
+    assert_eq!(
+        events[0]["details"]["removed"][0]["principal_id"],
+        json!(id(2))
+    );
+    assert_eq!(events[0]["details"]["removed"][0]["display_name"], "Sam");
+    let unrelated = execute(&app, &actor, "project_audit", json!({"project_id":id(6)}))
+        .await
+        .unwrap();
+    assert!(!unrelated.to_string().contains("Night sky"));
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT access_version FROM projects WHERE id=ANY($1)")
+            .bind(vec![id(6), id(7)])
+            .fetch_all(&pg.runtime)
+            .await
+            .unwrap();
+    assert_eq!(versions, vec![2, 2]);
+}
+
+#[tokio::test]
 async fn groups_preserve_membership_and_invalidate_project_confirmations() {
     let (_pg, app, actor) = setup().await;
     let before = call(&app, &actor, "groups", json!({})).await.unwrap();

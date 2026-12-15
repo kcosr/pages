@@ -1,0 +1,443 @@
+#page-library-study {
+  --paper: light-dark(#fff, #181a1e);
+  --ink: light-dark(#24282d, #f2f3f4);
+  --sub: light-dark(#626974, #afb6c1);
+  --line: light-dark(#e0e3e8, #393e46);
+  --shade: light-dark(#f6f7f9, #202328);
+  --over: light-dark(#e9ebef, #333841);
+  --sel: light-dark(#e0e8f7, #223a59);
+  --accent: light-dark(#214f9c, #a4c4ff);
+  --danger: light-dark(#ae322d, #ffaaa2);
+  --nav: 220px;
+  --mint: light-dark(#1e6d5a, #88d8bb);
+  --tint: light-dark(#d8f1e9, #1b473e);
+  --font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  width: 100%;
+  position: relative;
+  container-type: inline-size;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: clip;
+  font: 14px/1.45 var(--font);
+  color: var(--ink);
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+}
+#page-library-study * {
+  box-sizing: border-box;
+}
+#page-library-study [hidden] {
+  display: none !important;
+}
+#page-library-study button {
+  font: inherit;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 31px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+#page-library-study button:hover {
+  background: var(--over);
+}
+#page-library-study button[aria-pressed="true"],
+#page-library-study [aria-current="page"] {
+  background: var(--sel);
+  color: var(--accent);
+  font-weight: 600;
+}
+#page-library-study .sky-story {
+  --sky-blue: light-dark(#24579d, #a9c7ff);
+  --sky-copy: light-dark(#474e5b, #c4ccd8);
+  --pad: clamp(16px, 5cqw, 48px);
+  --sky-night: #080d17;
+  --guide-font: Georgia, "Times New Roman", serif;
+  color: var(--ink);
+  background: var(--paper);
+  line-height: 1.55;
+}
+#page-library-study .sky-story img {
+  display: block;
+  width: 100%;
+  margin: 0;
+  max-width: none;
+  user-select: none;
+  pointer-events: none;
+}
+#page-library-study .sky-hero {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: end;
+  min-height: clamp(194px, 32cqw, 277px);
+  background: var(--sky-night);
+  color: #fff;
+}
+#page-library-study .sky-hero > img,
+#page-library-study .sky-hero:after {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -2;
+  object-fit: cover;
+  object-position: 50% 31%;
+}
+#page-library-study .sky-hero:after {
+  content: "";
+  z-index: -1;
+  background:
+    linear-gradient(
+      15deg,
+      rgba(3, 8, 20, 0.92),
+      rgba(6, 11, 22, 0.32) 56%,
+      transparent 82%
+    ),
+    linear-gradient(90deg, #0a102340, transparent 72%);
+}
+#page-library-study .sky-head {
+  width: 100%;
+  max-width: 900px;
+  padding: clamp(26px, 4cqw, 42px) var(--pad);
+  margin: 0 auto;
+}
+#page-library-study .sky-eyebrow {
+  font: 600 11px/1.45 var(--font);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--sky-blue);
+}
+#page-library-study .sky-hero .sky-eyebrow {
+  color: #edf4ff;
+}
+#page-library-study .sky-hero h1 {
+  font: 400 clamp(36px, 7.8cqw, 76px)/1.02 var(--guide-font);
+  color: inherit;
+  letter-spacing: -0.045em;
+  margin: 9px 0 10px;
+  text-wrap: balance;
+}
+#page-library-study .sky-sub {
+  font-size: clamp(12px, 1.92cqw, 16px);
+  color: #fff;
+}
+#page-library-study .sky-content {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 0 var(--pad);
+}
+#page-library-study .sky-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 3.4cqw, 28px);
+  padding-inline: var(--pad);
+  background: var(--paper);
+  box-shadow: inset 0 -1px var(--line);
+  min-height: 46px;
+}
+#page-library-study .sky-tabs button {
+  color: var(--sub);
+  padding: 4px 0;
+  font-size: 13px;
+  min-height: 42px;
+  white-space: nowrap;
+}
+#page-library-study .sky-tabs button[aria-current] {
+  color: var(--sky-blue);
+  font-weight: 650;
+}
+#page-library-study .sky-tabs button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  background: none;
+}
+#page-library-study .sky-tabs select {
+  display: none;
+  max-width: 75%;
+  font: 600 14px var(--font);
+  padding: 8px 4px;
+  min-height: 44px;
+  color: var(--sky-blue);
+  background: var(--paper);
+  border: 0;
+}
+#page-library-study .sky-percent {
+  font: 500 12px/1.5 var(--font);
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+  color: var(--sub);
+}
+#page-library-study .sky-progress {
+  height: 2px;
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  background: var(--sky-blue);
+}
+#page-library-study[data-focus="true"] .sky-tabs {
+  padding-left: max(54px, var(--pad));
+  min-height: 51px;
+}
+#page-library-study[data-focus="true"] .pl-handle {
+  top: 6px;
+}
+#page-library-study .sky-content section {
+  padding: clamp(28px, 5cqw, 48px) 0;
+  border-bottom: 1px solid var(--line);
+}
+#page-library-study .sky-content section:first-child {
+  padding-top: clamp(21px, 3.5cqw, 32px);
+}
+#page-library-study .sky-content h2 {
+  font: 400 clamp(28px, 5.2cqw, 46px)/1.1 var(--guide-font);
+  letter-spacing: -0.035em;
+  margin: 6px 0 10px;
+}
+#page-library-study .sky-content p {
+  font: 400 clamp(15px, 2.05cqw, 17px)/1.58 var(--font);
+  max-width: 72ch;
+  color: var(--sky-copy);
+  margin: 0 0 18px;
+}
+#page-library-study .sky-content p.sky-note {
+  margin: 14px 0 0;
+  font-size: 14px;
+}
+#page-library-study .sky-note b {
+  font-weight: 600;
+  color: var(--ink);
+}
+#page-library-study
+  .sky-story
+  :is(.sky-compare, .sky-ring, .sky-group, .sky-cliffs) {
+  background: var(--sky-night);
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+}
+#page-library-study .sky-compare {
+  --split: 44%;
+  height: clamp(226px, 55cqw, 480px);
+}
+#page-library-study .sky-compare img {
+  position: absolute;
+  inset: 0;
+  object-fit: cover;
+  object-position: 50% 48%;
+  height: 100%;
+}
+#page-library-study .sky-compare img:nth-child(2) {
+  clip-path: inset(0 calc(100% - var(--split)) 0 0);
+}
+#page-library-study .sky-label {
+  position: absolute;
+  top: 13px;
+  background: #080b15bf;
+  border: 1px solid #ffffff4f;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.55;
+  padding: 3px 9px;
+  border-radius: 5px;
+  pointer-events: none;
+}
+#page-library-study .sky-left {
+  left: 13px;
+}
+#page-library-study .sky-right {
+  right: 13px;
+}
+#page-library-study .sky-compare input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: ew-resize;
+  margin: 0;
+  padding: 0;
+  touch-action: pan-y;
+}
+#page-library-study .sky-divider {
+  position: absolute;
+  height: 100%;
+  top: 0;
+  width: 2px;
+  left: var(--split);
+  background: #fff;
+  box-shadow: 0 0 5px #0007;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+#page-library-study .sky-divider > span {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 36px;
+  height: 36px;
+  background: #fff;
+  box-shadow: 0 2px 10px #0005;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+#page-library-study .sky-divider > span:before,
+#page-library-study .sky-divider > span:after {
+  content: "";
+  display: block;
+  width: 7px;
+  height: 7px;
+  border: solid #151e2f;
+  border-width: 0 2px 2px 0;
+  transform: rotate(135deg);
+}
+#page-library-study .sky-divider > span:after {
+  transform: rotate(-45deg);
+}
+#page-library-study .sky-compare:focus-within .sky-divider span {
+  box-shadow:
+    0 0 0 3px #236fc9,
+    0 0 0 5px #fff;
+}
+#page-library-study .sky-options {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+}
+#page-library-study .sky-options button {
+  font: 500 13px/1.4 var(--font);
+  padding: 6px clamp(7px, 2cqw, 14px);
+  background: var(--shade);
+  border: 1px solid var(--line);
+  border-radius: 25px;
+}
+#page-library-study .sky-options button:hover {
+  background: var(--over);
+}
+#page-library-study .sky-options button[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+#page-library-study .sky-ring {
+  height: clamp(236px, 62cqw, 510px);
+}
+#page-library-study .sky-ring img {
+  height: 100%;
+  object-fit: cover;
+}
+#page-library-study .sky-group {
+  max-width: 649px;
+  margin: 0 auto;
+  aspect-ratio: 3500/3355;
+}
+#page-library-study .sky-group button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  border-radius: 50%;
+  border: 1.5px solid #fff;
+  background: #121725c9;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 650;
+  box-shadow: 0 0 0 4px #ffffff22;
+}
+#page-library-study .sky-group button[aria-pressed="true"] {
+  background: #fff;
+  color: #131724;
+  box-shadow: 0 0 0 5px #ffffff4f;
+}
+#page-library-study .sky-group button:hover {
+  border-width: 3px;
+}
+#page-library-study .sky-cliffs {
+  aspect-ratio: 3600/2085;
+}
+#page-library-study .sky-cliffs img {
+  transition:
+    transform 0.38s ease,
+    transform-origin 0.38s ease;
+}
+#page-library-study .sky-story footer {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 8px;
+  padding: 24px 0 32px;
+}
+#page-library-study .sky-story footer button {
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding-inline: 14px;
+  margin-bottom: 7px;
+}
+#page-library-study .sky-credit {
+  font-size: 12px;
+  color: var(--sub);
+}
+#page-library-study .sky-credit a {
+  color: var(--sky-blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+@container (max-width:525px) {
+  #page-library-study .sky-tabs button {
+    display: none;
+  }
+  #page-library-study .sky-tabs select {
+    display: block;
+  }
+}
+@media (pointer: coarse) {
+  #page-library-study .sky-group button {
+    width: 44px;
+    height: 44px;
+  }
+  #page-library-study[data-focus="true"] .pl-handle {
+    top: 2px;
+    left: 5px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #page-library-study .sky-cliffs img {
+    transition: none;
+  }
+}
+html,
+body {
+  margin: 0;
+}
+body#page-library-study {
+  display: block;
+  overflow: visible;
+  border: 0;
+  height: auto;
+  border-radius: 0;
+}
+.sky-story {
+  color-scheme: light;
+  min-height: 100vh;
+}

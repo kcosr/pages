@@ -108,12 +108,25 @@ export async function capture({ page, figure, api, origin }) {
   await page.setViewportSize({ width:1024, height:740 })
   await page.goto('/projects/' + project.id)
   await button('Members').click()
+  await dialog.getByText('Project activity').click()
+  const membershipChange = dialog.locator('.audit').filter({ hasText: 'set members' }).first()
+  await membershipChange.locator('summary').first().click()
+  await membershipChange.getByText('Night observers · contributor').waitFor()
+  await membershipChange.scrollIntoViewIfNeeded()
+  await figure(page, 'teams/activity', [
+    dialog.getByText('Project activity'), membershipChange,
+  ])
   await button('Project settings').click()
   await select('New owner', 'Ravi Shah')
   await figure(page, 'teams/ownership', [
-    label('Project name'), label('New owner').locator('..'), button('Transfer to Ravi Shah'),
+    label('Project name'), label('New owner').locator('..'), button('Review transfer'),
   ])
-  page.once('dialog', confirmation => confirmation.accept())
+  await button('Review transfer').click()
+  await dialog.getByRole('heading',{name:'Review ownership transfer'}).waitFor()
+  await dialog.locator('small').filter({hasText:/^[0-9a-f-]{36}$/}).evaluate(el=>el.style.visibility='hidden')
+  await figure(page, 'teams/transfer', [
+    dialog.locator('.block'), dialog.locator('.notice.error'), button('Transfer to Ravi Shah'),
+  ], ['left', 'left', 'right'])
   await button('Transfer to Ravi Shah').click()
   await dismiss('Ownership transferred')
   await member.reload()

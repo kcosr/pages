@@ -1,17 +1,49 @@
 # Pages
 
-Pages is a planned self-hosted library for interactive reports, field guides and small browser tools. Give an agent an HTML file or a folder of web assets, then open the result from a stable link.
+Publish an HTML file or a folder of web assets and get a stable link. Pages keeps the library, source files and revision history in PostgreSQL. Readers can run an interactive report while you review the next version.
 
-Implementation is in progress. [Open your first page](docs/guide/start.md) · [Operator setup](docs/operators/postgres.md)
+[Open your first page](docs/guide/start.md) · [Install Pages](docs/operators/installation.md) · [Connect an agent](docs/reference/agents.md)
 
-## How publishing will work
+![The Pages library beside an interactive field guide with a Hubble and Webb comparison slider](docs/reader.png)
 
-- **Start privately.** Organize pages into folders, filter the sidebar by title or search across your library.
-- **Review changes.** An agent can submit an update while readers keep using the published version. Compare files, preview the result and decide when to publish.
-- **Share deliberately.** Give people or groups access, share a restricted link or enable a view-only link for anyone. Choose whether it follows updates or stays on one revision.
+Start with a private library and one local owner. Browse by folder, filter titles, or [search published text](docs/guide/search.md). Hide the library for a full-height view. [Edit a page](docs/guide/editing.md), [review an update](docs/guide/review.md) or restore a previous revision. Agents use the CLI, HTTP or MCP. By default, an agent with publishing permission can publish new personal pages immediately. Updates wait for a human decision.
 
-Pages will start in single-user mode with PostgreSQL and one local owner. Open **My pages** without setting up groups or projects. Enable multiple users later to share with a team. Microsoft Entra ID and Agent Access Broker are optional.
+## Run locally
 
-## Explore the project
+Use Rust 1.99.1, Node 24.18 with npm 11 and PostgreSQL 16 or later. [Provision an empty database](docs/operators/postgres.md) with the two separate connection files below. Run these commands from a fresh checkout.
 
-[Product design](DESIGN.md) · [Implementation plan](PLAN.md) · [Planned illustrated guide](design/documentation.md)
+```sh
+npm ci --prefix web
+npm run build --prefix web
+cargo build --locked --release
+export PATH="$PWD/target/release:$PATH"
+cp docs/operators/local.toml pages.toml
+
+PAGES_OWNER_DATABASE_URL_FILE=/run/pages-admin/owner-url pages db migrate
+PAGES_OWNER_DATABASE_URL_FILE=/run/pages-admin/owner-url pages admin bootstrap
+
+export DATABASE_URL_FILE=/run/pages/runtime-url
+export PAGES_CURSOR_KEY="$(openssl rand -hex 32)"
+pages config check
+pages db verify
+pages serve
+```
+
+Open [localhost on port 3000](http://localhost:3000) and sign in as **owner** with the password you chose. Select **New page** to start writing. For a persistent installation, [save the key and configure HTTPS](docs/operators/installation.md).
+
+## Publish the example
+
+In **Account and tokens**, [create a direct token](docs/guide/accounts.md) with Browse, Submit and Publish permissions. Store it in a private file outside the package. From another shell in the checkout, run the following command.
+
+```sh
+PAGES_URL=http://localhost:3000 PAGES_TOKEN_FILE="$HOME/.config/pages/token" \
+  target/release/pages publish examples/webb --name "Through Webb’s eyes" --json
+```
+
+Open the returned `viewer_url`. If your policy requires review, open **Drafts** and preview the package before publishing. The [sample](examples/webb/) includes its own JavaScript, styles and images. See [package support and image credits](docs/reference/example.md).
+
+## Go further
+
+- **Users** can [organize pages](docs/guide/library.md), [share with people or by link](docs/guide/sharing.md) and [recover deleted work](docs/guide/recovery.md).
+- **Operators** can [enable teams](docs/operators/installation.md), configure [Microsoft Entra and optional Graph](docs/operators/entra.md), connect [Agent Access Broker](docs/operators/broker.md) or [restore a backup](docs/operators/postgres.md).
+- **Developers** can read the [package and API reference](docs/reference/packages.md), [design](DESIGN.md), [plan](PLAN.md) and [verification record](IMPLEMENTATION.md).

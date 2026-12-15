@@ -7,7 +7,7 @@ use axum::{
 };
 use pages::{
     Actor, App, auth, digest, secret,
-    viewer::{asset, view},
+    viewer::{respond, view},
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -48,6 +48,12 @@ async fn setup() -> (fixture::Postgres, App, Actor, Actor) {
 
 fn path(ticket: &Value, file: &str) -> String {
     format!("/v/{}/{file}", ticket["ticket"].as_str().unwrap())
+}
+async fn asset(app: &App, raw_path: &str) -> pages::Result<axum::response::Response> {
+    let req = axum::http::Request::get(raw_path)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    respond(app, req).await
 }
 fn renew(ticket: &Value) -> Value {
     json!({"ticket":ticket["ticket"]})
@@ -493,4 +499,105 @@ async fn listeners_separate_credentials_and_deny_expired_content() {
             .unwrap()
             .contains(grant["ticket"].as_str().unwrap())
     );
+}
+
+#[tokio::test]
+async fn media_seeks_are_partial_only_for_authorized_assets() {
+    use axum::{
+        body::Body,
+        http::{Method, Request},
+    };
+    use pages::server;
+    use tower::ServiceExt;
+    let (_pg, app, owner, _reader) = setup().await;
+    let page=pages::execute(&app,&owner,"editor_save",json!({"operation_id":Uuid::new_v4(),
+        "project_id":id(6),"title":"Clip","files":[{"path":"index.html","text":"<audio src='tone.ogg'></audio>"},
+        {"path":"tone.ogg","data_base64":"AAECAwQFBgcICQ=="},{"path":"silent.ogg","data_base64":""}]})).await.unwrap();
+    let ticket = view(
+        &app,
+        Some(&owner),
+        "views",
+        &json!({"submission_id":page["submission_id"]}),
+    )
+    .await
+    .unwrap();
+    let content = server::content(app.clone());
+    let host = app.config.content_origin.split_once("://").unwrap().1;
+    let request = |method: Method, file: &str| {
+        Request::builder()
+            .method(method)
+            .uri(path(&ticket, file))
+            .header(header::HOST, host)
+    };
+    for (range, start, end) in [
+        ("bytes=0-1", 0, 2),
+        ("bytes=3-", 3, 10),
+        ("bytes=-3", 7, 10),
+        ("bytes=1-99999999999999999999999999", 1, 10),
+        ("Bytes=-200", 0, 10),
+    ] {
+        for method in [Method::GET, Method::HEAD] {
+            let req = request(method.clone(), "tone.ogg")
+                .header(header::RANGE, range)
+                .body(Body::empty())
+                .unwrap();
+            let got = content.clone().oneshot(req).await.unwrap();
+            assert_eq!(got.status(), 206, "{range}");
+            let h = got.headers();
+            assert_eq!(h[header::CONTENT_TYPE], "audio/ogg");
+            assert_eq!(
+                h[header::CONTENT_RANGE],
+                format!("bytes {start}-{}/10", end - 1)
+            );
+            assert_eq!(h[header::ACCEPT_RANGES], "bytes");
+            assert_eq!(h[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(h[header::CONTENT_LENGTH], (end - start).to_string());
+            let body = to_bytes(got.into_body(), 10).await.unwrap();
+            if method == Method::HEAD {
+                assert!(body.is_empty())
+            } else {
+                assert_eq!(body.as_ref(), (start..end).collect::<Vec<u8>>());
+            }
+        }
+    }
+    for (file, range, size) in [
+        ("tone.ogg", "bytes=10-", 10),
+        ("tone.ogg", "bytes=-0", 10),
+        ("tone.ogg", "bytes=6-4", 10),
+        ("tone.ogg", "bytes=0-1,3-5", 10),
+        ("tone.ogg", "bytes=xx", 10),
+        ("silent.ogg", "bytes=0-", 0),
+    ] {
+        let req = request(Method::GET, file)
+            .header(header::RANGE, range)
+            .body(Body::empty())
+            .unwrap();
+        let got = content.clone().oneshot(req).await.unwrap();
+        assert_eq!(got.status(), 416);
+        assert_eq!(
+            got.headers()[header::CONTENT_RANGE],
+            format!("bytes */{size}")
+        );
+        assert_eq!(got.headers()[header::CONTENT_LENGTH], "0");
+        assert!(to_bytes(got.into_body(), 10).await.unwrap().is_empty());
+    }
+    let conditional = request(Method::GET, "tone.ogg")
+        .header(header::RANGE, "bytes=0-1")
+        .header(header::IF_RANGE, "\"unknown\"");
+    let full = content
+        .clone()
+        .oneshot(conditional.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(full.status(), 200);
+    assert_eq!(full.headers()[header::CONTENT_LENGTH], "10");
+    assert!(!full.headers().contains_key(header::CONTENT_RANGE));
+    auth::logout(&app.pool, &owner).await.unwrap();
+    let denied = request(Method::GET, "tone.ogg")
+        .header(header::RANGE, "bytes=10-")
+        .body(Body::empty())
+        .unwrap();
+    let denied = content.oneshot(denied).await.unwrap();
+    assert_eq!(denied.status(), 404);
+    assert!(!denied.headers().contains_key(header::CONTENT_RANGE));
 }

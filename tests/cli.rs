@@ -388,3 +388,81 @@ async fn local_validation_rejects_accidental_inclusions_before_any_network_write
         .unwrap();
     check().await;
 }
+
+#[tokio::test]
+async fn text_and_title_search_visibility_tracks_current_group_membership_on_all_routes() {
+    use serde_json::json;
+    let mut site = Site::new().await;
+    sqlx::query("UPDATE site SET index_text=true")
+        .execute(&site.pg.owner)
+        .await
+        .unwrap();
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let term = "stellarphotometry";
+    let mut target = Uuid::nil();
+    for title in ["Nightwatch", "Private notes"] {
+        let result = site
+            .mcp(
+                "create_page",
+                json!({"operation_id":Uuid::new_v4(),"title":title,"project_id":PROJECT,
+            "files":[{"path":"index.html","text":format!("<p>{term} {title}</p>")}]}),
+            )
+            .await;
+        assert_eq!(result["status"], "published");
+        if title == "Nightwatch" {
+            target = pages::parse(&result["page_id"]).unwrap();
+        }
+    }
+    site.direct = cli_support::credential(&site.pg.runtime, 2, "direct", &["browse"]).await;
+    site.share_with_group(&site.direct, target).await;
+    for authorized in [true, false] {
+        if !authorized {
+            site.remove_group_membership().await;
+        }
+        for (q, body) in [("Nightwatch", false), (term, true), (term, false)] {
+            let mut query = json!({"q":q});
+            let mut args = vec!["search", q];
+            if body {
+                query["include_text"] = json!(true);
+                args.push("--include-text");
+            }
+            let result = site.cli(root, &args, 0).await;
+            let from_mcp = site.mcp("search_pages", query.clone()).await;
+            let http = site
+                .client
+                .get(format!("{}/api/v1/search", site.public))
+                .bearer_auth(&site.direct)
+                .query(&query)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(result, from_mcp);
+            assert_eq!(result, http);
+            let visible = authorized && (body || q == "Nightwatch");
+            assert_eq!(
+                result["items"].as_array().unwrap().len(),
+                usize::from(visible)
+            );
+            assert!(!result.to_string().contains("Private notes"));
+            if visible {
+                assert_eq!(result["items"][0]["id"], target.to_string());
+                if body {
+                    assert!(
+                        result["items"][0]["excerpt"]
+                            .as_str()
+                            .unwrap()
+                            .contains(term)
+                    );
+                }
+            } else {
+                assert!(!result.to_string().contains(term));
+            }
+        }
+    }
+}

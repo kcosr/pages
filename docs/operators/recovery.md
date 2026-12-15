@@ -40,44 +40,32 @@ A trusted database administrator binds the operator's immutable Pages user ID to
    WHERE u.administrator AND p.disabled_at IS NULL;
    ```
 
-2. Create a new key in a protected directory on the approved runner. Supply the resulting protected file to this operator's command environment only. Give the database administrator the digest and UUID. Keep the key itself out of SQL, logs and command arguments.
+2. Set `operator_id` to the verified UUID. Create a new key in a protected directory on the approved runner. Keep the key and its digest out of logs, SQL and command arguments. The runner must already have its own protected `PAGES_OWNER_DATABASE_URL_FILE`.
 
    ```sh
    umask 077
-   key_file=$(mktemp /run/pages-admin/recovery.XXXXXXXX)
-   openssl rand -hex 32 | tr -d '\n' > "$key_file"
-   test "$(wc -c < "$key_file")" -eq 64 || exit 1
-   chmod 0400 "$key_file"
-   sha256sum < "$key_file"
+   key_file=$(mktemp /run/pages-admin/recovery.XXXXXXXX) || exit 1
+   openssl rand -hex 32 > "$key_file" || exit 1
+   chmod 0400 "$key_file" || exit 1
+   export PAGES_RECOVERY_KEY_FILE="$key_file"
+   pages admin recovery-operator enroll "$operator_id"
    ```
 
-   Pages hashes the 64 lowercase hexadecimal characters without a trailing newline. Use the first field of the `sha256sum` output as the digest.
+3. Confirm that the result names the correct UUID and says `enrolled`. Store the protected key durably with the runner’s secret manager. Provision it as `PAGES_RECOVERY_KEY_FILE` only for that operator's decision commands. Pages reads 64 lowercase hexadecimal characters with an optional trailing newline and stores only their SHA-256 digest. Enrollment requires a currently admitted administrator and fails if that user or key already has a binding.
 
-3. As `pages_owner`, use an authenticated `psql` session connected to the correct Pages database. These prompts accept a UUID and a digest. This statement enrolls a new operator or **replaces that operator's previous key**. Confirm it returns exactly the intended user.
+4. Use a newly generated key file after a security reset, administrator role change, rotation or restore. Confirm the operator should retain that authority, create and protect a fresh file as above and set `PAGES_RECOVERY_KEY_FILE` to the new path. Run the following command. It replaces an existing binding, including one previously disabled, and invalidates its prior key.
 
-   ```sql
-   \prompt 'Operator user UUID ' operator_id
-   \prompt 'SHA-256 digest of the key file ' key_digest
-   INSERT INTO pages.recovery_operators(user_id, token_hash, security_version)
-   SELECT u.id, decode(:'key_digest','hex'), u.security_version
-   FROM pages.users u
-   WHERE u.id = :'operator_id'::uuid AND u.administrator
-     AND EXISTS (SELECT FROM pages.effective_principals(u.id) WHERE id = u.id)
-   ON CONFLICT (user_id) DO UPDATE
-      SET token_hash = excluded.token_hash,
-          security_version = excluded.security_version,
-          disabled_at = NULL
-   RETURNING user_id;
+   ```sh
+   pages admin recovery-operator replace "$operator_id"
    ```
 
-4. Configure `PAGES_RECOVERY_KEY_FILE` for this operator in the protected runner. The command checks the key binding, account security version, administrator status and current admission. A security reset, role change or restored database invalidates an older binding. Enroll a new key after confirming the operator should retain that authority.
+Disable a binding immediately if the operator leaves or a key might have been exposed. The owner channel can disable a key even if the key file is lost or the operator can no longer sign in.
 
-Disable a key immediately when its operator leaves or the key may have been exposed. Use the same owner session with the intended `operator_id` variable and remove the old file through the runner's secret management process.
-
-```sql
-UPDATE pages.recovery_operators SET disabled_at = clock_timestamp()
-WHERE user_id = :'operator_id'::uuid RETURNING user_id;
+```sh
+pages admin recovery-operator disable "$operator_id"
 ```
+
+Remove retired key files through the runner’s secret management process. Review `recovery_operator.enrolled`, `recovery_operator.replaced` and `recovery_operator.disabled` in the administrator audit log. Each records the affected user ID and resulting state. Retain the runner's authenticated log to identify which database administrator made the change.
 
 ## Request and decide
 

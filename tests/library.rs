@@ -172,16 +172,22 @@ async fn search_tiers_cursor_filters_and_live_text() {
         )
         .await;
     }
-    sqlx::query("UPDATE page_text SET body='Tracking rare zirconium in an orbit' WHERE page_id=$1")
-        .bind(id(9))
-        .execute(&pg.runtime)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO page_text(page_id,revision_no,body) VALUES($1,1,'Secret zirconium')")
-        .bind(id(10))
-        .execute(&pg.runtime)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE page_text SET body='Tracking rare zirconium in an orbit',
+        folded='tracking rare zirconium in an orbit' WHERE page_id=$1",
+    )
+    .bind(id(9))
+    .execute(&pg.runtime)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO page_text(page_id,revision_no,body,folded)
+        VALUES($1,1,'Secret zirconium','secret zirconium')",
+    )
+    .bind(id(10))
+    .execute(&pg.runtime)
+    .await
+    .unwrap();
     for (q, title, reason) in [
         ("AI", "AI", "exact"),
         ("stars AI", "AI stars", "words"),
@@ -280,7 +286,17 @@ async fn search_tiers_cursor_filters_and_live_text() {
 async fn nested_trash_and_owner_only_permanent_removal() {
     let (pg, app) = setup().await;
     let ada = person(1);
+    sqlx::query(
+        "INSERT INTO page_text_errors(page_id,revision_no,generation,attempts,last_attempt_at,retry_at,reason)
+         VALUES ($1,1,1,1,now(),now()+interval '1 hour','extraction')",
+    )
+    .bind(id(9)).execute(&pg.runtime).await.unwrap();
     let first = confirmed(&app, "trash", json!({"item_id":id(9),"expected_version":1})).await;
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM page_text_errors")
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(pending, 0);
     let second = confirmed(&app, "trash", json!({"item_id":id(8),"expected_version":1})).await;
     assert!(
         invoke(&app, &ada, "get_page", json!({"page_id":id(9)}))
@@ -330,6 +346,9 @@ async fn nested_trash_and_owner_only_permanent_removal() {
     let page = call(&app, &ada, "get_page", json!({"page_id":id(9)})).await;
     assert_eq!(page["path"][1]["title"], "My guides");
     assert_eq!(page["live_no"], 1);
+    assert_hits(&app, &ada, "Atlas", 1).await;
+    assert_hits(&app, &ada, "common", 0).await;
+    library::rebuild(&pg.runtime).await.unwrap();
     let content = call(
         &app,
         &ada,
@@ -355,13 +374,6 @@ async fn nested_trash_and_owner_only_permanent_removal() {
         .execute(&pg.runtime)
         .await
         .unwrap();
-    let mut expired = ada.clone();
-    expired.login_at -= chrono::Duration::minutes(7);
-    assert!(
-        invoke(&app, &expired, "empty_preview", json!({"project_id":id(6)}))
-            .await
-            .is_err()
-    );
     let impact = call(&app, &ada, "empty_preview", json!({"project_id":id(6)})).await;
     assert_eq!(impact["count"], 2);
     assert_eq!(impact["history_count"], 1);
@@ -370,6 +382,41 @@ async fn nested_trash_and_owner_only_permanent_removal() {
     assert_eq!(response["removed"], 2);
     let kept = call(&app, &ada, "get_page", json!({"page_id":id(10)})).await;
     assert_eq!(kept["title"], "Separate");
+}
+
+#[tokio::test]
+async fn empty_trash_rechecks_five_minute_session_at_preview_and_commit() {
+    let (pg, app) = setup().await;
+    let ada = person(1);
+    let root = json!({"project_id":id(6)});
+    confirmed(&app, "trash", json!({"item_id":id(9),"expected_version":1})).await;
+    sqlx::query("UPDATE site SET allow_empty_trash=true")
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let impact = call(&app, &ada, "empty_preview", root.clone()).await;
+    let handle = json!({"project_id":id(6),"confirmation":impact["confirmation"]});
+    // A real confirmation remains unexpired when the session ages past five minutes.
+    let mut expired = ada.clone();
+    expired.login_at -= chrono::Duration::minutes(6);
+    sqlx::query("UPDATE credentials SET authenticated_at=$2 WHERE id=$1")
+        .bind(ada.credential_id)
+        .bind(expired.login_at)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    for (op, request) in [("empty_preview", root.clone()), ("empty_trash", handle)] {
+        let denied = invoke(&app, &expired, op, request.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "reauthenticate");
+        // Even a previously authenticated, stale copy of the Actor cannot
+        // bypass PostgreSQL's independent freshness check.
+        let denied = invoke(&app, &ada, op, request).await.unwrap_err();
+        assert_eq!(denied.code, "forbidden");
+    }
+    let kept = call(&app, &ada, "trash_list", root).await;
+    assert_eq!(kept["items"][0]["id"], json!(id(9)));
 }
 
 #[tokio::test]
@@ -502,10 +549,26 @@ async fn index_tracks_human_publication_and_excludes_private_proposals() {
             {"path":"chapter.html","text":"<p>secondvolume</p>"}
         ])
     };
-    let created=publish_operation(&app,&agent,"create_page",json!({
-        "operation_id":Uuid::new_v4(),"project_id":id(6),"title":"Orbit predictions","files":files("periapsis")
-    })).await;
+    let first = format!(
+        "periapsis {} Visit Sørensen Straße tonight",
+        "observation ".repeat(80)
+    );
+    let input = json!({
+        "operation_id":Uuid::new_v4(),"project_id":id(6),"title":"Orbit predictions","files":files(&first)
+    });
+    let created = publish_operation(&app, &agent, "create_page", input).await;
     assert_eq!(created["status"], "published");
+    let folded = call(
+        &app,
+        &ada,
+        "search_pages",
+        json!({"q":"STRASSE","include_text":true}),
+    )
+    .await;
+    let excerpt = folded["items"][0]["excerpt"].as_str().unwrap();
+    assert!(excerpt.contains("Straße"), "{excerpt}");
+    assert!(excerpt.chars().count() <= 320);
+    assert_hits(&app, &sam, "STRASSE", 0).await;
     for query in ["monsoon", "tornado"] {
         assert_hits(&app, &ada, query, 0).await;
     }
@@ -542,6 +605,7 @@ async fn index_tracks_human_publication_and_excludes_private_proposals() {
         .await;
     }
     assert_hits(&app, &ada, "darkmatter", 0).await;
+    assert_hits(&app, &ada, "STRASSE", 0).await;
     assert_hits(&app, &ada, "periapsis", 0).await;
     assert_hits(&app, &ada, "apoapsis", 1).await;
 
@@ -637,4 +701,223 @@ async fn concurrent_opens_do_not_fail_over_recent_history() {
     earlier.commit().await.unwrap();
     let recent = call(&app, &actor, "recent", json!({})).await;
     assert_eq!(recent["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn disabled_grants_do_not_change_a_managers_move_audience() {
+    let (pg, app) = setup().await;
+    let sam = person(2);
+    let folder = call(
+        &app,
+        &sam,
+        "create_folder",
+        json!({"parent_id":id(8),"title":"Destination"}),
+    )
+    .await;
+    let child: Uuid = serde_json::from_value(folder["id"].clone()).unwrap();
+    sqlx::query("INSERT INTO principals(id,kind,display_name,disabled_at) VALUES($1,'group','Former group',now())")
+        .bind(id(18)).execute(&pg.runtime).await.unwrap();
+    sqlx::query("INSERT INTO groups(id,source) VALUES($1,'local')")
+        .bind(id(18))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO item_grants(item_id,principal_id,role) VALUES($1,$2,'viewer')")
+        .bind(child)
+        .bind(id(18))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let mut request = json!({"item_id":id(9),"expected_version":1,"parent_id":child});
+    let preview = call(&app, &sam, "move_preview", request.clone()).await;
+    assert_eq!(preview["audience_changed"], false);
+    request["confirmation"] = preview["confirmation"].clone();
+    sqlx::query("UPDATE principals SET disabled_at=NULL WHERE id=$1")
+        .bind(id(18))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(
+        invoke(&app, &sam, "move", request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "owner_required"
+    );
+    sqlx::query("UPDATE principals SET disabled_at=now() WHERE id=$1")
+        .bind(id(18))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let moved = call(&app, &sam, "move", request).await;
+    assert_eq!(moved["parent_id"], folder["id"]);
+}
+
+#[tokio::test]
+async fn owner_can_trash_and_restore_closed_unpublished_work_without_reserving_a_title() {
+    let (_pg, app) = setup().await;
+    let ada = person(1);
+    let sam = person(2);
+    let agent = Actor {
+        session: false,
+        credential_id: id(5),
+        ingress: Some("direct".into()),
+        projects: vec![id(6)],
+        scopes: vec!["submit".into()],
+        ..ada.clone()
+    };
+    let draft = publish_operation(
+        &app,
+        &agent,
+        "create_page",
+        json!({
+            "operation_id":Uuid::new_v4(),"parent_id":id(8),"title":"Dawn","draft_only":true,
+            "files":[{"path":"index.html","text":"Unapproved work"}]
+        }),
+    )
+    .await;
+    assert_eq!(draft["status"], "pending");
+    let target = json!({"submission_id":draft["submission_id"]});
+    let review = publish_operation(&app, &ada, "review", target.clone()).await;
+    let request = json!({"expected_version":review["preconditions"]["item_version"],"item_id":draft["page_id"]});
+    assert_eq!(
+        invoke(&app, &ada, "trash_preview", request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "not_found"
+    );
+    publish_operation(
+        &app,
+        &ada,
+        "reject",
+        json!({
+            "operation_id":Uuid::new_v4(),"submission_id":draft["submission_id"],
+            "preconditions":review["preconditions"],"note":"Needs work"
+        }),
+    )
+    .await;
+    assert_eq!(
+        invoke(&app, &sam, "trash_preview", request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "not_found"
+    );
+    let preview = call(&app, &ada, "trash_preview", request.clone()).await;
+    assert_eq!(preview["items"][0]["title"], "Dawn");
+    let trashed = confirmed(&app, "trash", request).await;
+    let list = call(&app, &ada, "trash_list", json!({})).await;
+    assert_eq!(list["items"][0]["id"], draft["page_id"]);
+    let folder = call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"parent_id":id(8),"title":"Dawn"}),
+    )
+    .await;
+    confirmed(
+        &app,
+        "restore_trash",
+        json!({"batch_id":trashed["batch_id"],"parent_id":id(8)}),
+    )
+    .await;
+    let result = call(&app, &sam, "search_pages", json!({"q":"Dawn"})).await;
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    assert_eq!(result["items"][0]["id"], folder["id"]);
+    let restored = publish_operation(&app, &ada, "review", target).await;
+    assert_eq!(restored["status"], "rejected");
+    assert!(restored["live_revision"].is_null());
+}
+
+#[tokio::test]
+async fn withdrawn_heads_allow_browser_history_for_contributors_only() {
+    let (pg, app) = setup().await;
+    let ada = person(1);
+    let sam = person(2);
+    sqlx::query("INSERT INTO withdrawals(package_id,withdrawn_by,reason) VALUES($1,$2,'Closed')")
+        .bind(id(11))
+        .bind(ada.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let address = json!({"page_id":id(9)});
+    let metadata = call(&app, &ada, "get_page", address.clone()).await;
+    assert_eq!(metadata["live_no"], 1);
+    assert_eq!(metadata["live_withdrawn"], true);
+    let actions = metadata["allowed_actions"].as_array().unwrap();
+    assert!(actions.contains(&json!("history")));
+    assert!(actions.contains(&json!("withdraw")));
+    assert!(!actions.contains(&json!("view")));
+    let machine = Actor {
+        session: false,
+        ingress: Some("direct".into()),
+        projects: vec![id(6)],
+        scopes: vec!["browse".into(), "source".into()],
+        ..ada
+    };
+    assert_eq!(
+        invoke(&app, &machine, "get_page", address.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "not_found"
+    );
+    sqlx::query("UPDATE item_grants SET role='viewer'")
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(
+        invoke(&app, &sam, "get_page", address.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "not_found"
+    );
+    sqlx::query("UPDATE item_grants SET role='contributor'")
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let allowed = call(&app, &sam, "get_page", address).await;
+    assert_eq!(allowed["live_withdrawn"], true);
+    assert!(allowed["project_id"].is_null());
+    assert_hits(&app, &sam, "Atlas", 0).await;
+    let recent = call(&app, &sam, "recent", json!({})).await;
+    assert_eq!(recent["items"], json!([]));
+}
+
+#[tokio::test]
+async fn transfer_rechecks_destination_capacity_after_preview() {
+    let (pg, app) = setup().await;
+    let ada = person(1);
+    let transfer = json!({"item_id":id(8),"expected_version":1,"project_id":id(7)});
+    let moved = confirmed(&app, "move", transfer).await;
+    let mut back = json!({"item_id":id(8),"expected_version":moved["version"],"project_id":id(6)});
+    let preview = call(&app, &ada, "move_preview", back.clone()).await;
+    // Retain 2 GiB of logical files using one deduplicated 1 MiB blob.
+    sqlx::raw_sql("BEGIN;
+        INSERT INTO blobs(digest,bytes) SELECT sha256(b),b FROM (SELECT repeat('a',1048576)::bytea b) input;
+        INSERT INTO packages(id,page_id,manifest_hash)
+            SELECT md5('quota'||n)::uuid,id,sha256(('quota'||n)::bytea)
+            FROM generate_series(1,128) n CROSS JOIN items WHERE title='Separate';
+        INSERT INTO package_files(package_id,path,media_type,digest)
+            SELECT p.id,CASE WHEN n=1 THEN 'index.html' ELSE p.id::text||n||'.html' END,
+                'text/html',b.digest FROM packages p CROSS JOIN blobs b CROSS JOIN generate_series(1,16) n
+            WHERE NOT p.sealed AND octet_length(b.bytes)=1048576;
+        UPDATE packages SET sealed=true WHERE NOT sealed;
+        COMMIT;").execute(&pg.runtime).await.unwrap();
+    assert_eq!(
+        invoke(&app, &ada, "move_preview", back.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "project_quota"
+    );
+    back["confirmation"] = preview["confirmation"].clone();
+    assert_eq!(
+        invoke(&app, &ada, "move", back).await.unwrap_err().code,
+        "project_quota"
+    );
+    let stayed = call(&app, &ada, "get_page", json!({"page_id":id(9)})).await;
+    assert_eq!(stayed["project_id"], json!(id(7)));
 }

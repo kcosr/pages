@@ -20,11 +20,13 @@ Open **Drafts** in the sidebar or use the **Management menu** at the top right. 
 ## Check the files and try the page
 
 1. Check **Based on v1** under the author’s name. Use **Open current** to read the published version. Return to the proposal from **Drafts**.
-2. Under **Changes**, select each changed file. Compare **Before** with **Proposed**. Check added and removed files too. A submission replaces the whole set. Text previews are limited, so ask the author for the complete source if needed.
+2. Under **Changes**, select each changed file. A minus sign (−) marks a line removed from the current file. A plus sign (+) marks a line added to the proposed file. Check added and removed files too. A submission replaces the whole set.
 3. Review warnings before choosing **Preview**. Preview runs the submitted scripts in an isolated frame. Only run code you are comfortable reviewing.
 
 ![Review details, expanded data.json with the old and proposed values, and Preview.](images/review/compare.png)
 *The proposed data changes the exposure from 15 to 20 seconds. The form warning reminds you to test the local calculation.*
+
+If you see **Partial preview** or a notice that the comparison is truncated, select **Read full current file** and **Read full proposed file** to inspect the rest of the text. Added and removed files have just one version to read.
 
 In **Preview**, enter 3 in **Photos** and choose **Calculate**. Check that the result is **60 seconds**. Close the dialog with the × button or Escape. Try any other links, controls or images that matter to your readers.
 
@@ -49,12 +51,14 @@ To decline a proposal, enter a clear **Reason** and choose **Reject draft**. The
 ![Rejection dialog with a reason to keep the live calculation and the Reject draft button.](images/review/reject.png)
 *Here Ada declines an attempted restore, keeping the 20-second calculation.*
 
+For a rejected first publication, an Owner can open the proposal under **Drafts → Closed** and select **Move to Trash**. This is available only while the page has no publication, pending proposal or working draft.
+
 ## When a decision cannot proceed
 
 If another change affects the proposal or its audience, select **Try again**. Reread the refreshed comparison and audience before confirming. If the live revision changed, ask for a new submission against the latest version. If the first title is already taken, use **Rename page** when offered and check the proposal again.
 
 ![Review confirmation displaying the warning to check the proposal again after a change.](images/review/stale.png)
-*Pages stops a decision made from an outdated review. Check the refreshed details before proceeding.*
+*Pages stops publication from an outdated review. Check the refreshed details before proceeding.*
 
 If **Publish** is missing or unavailable, check that the proposal is pending and you have Manager or Owner access. A security block on the author or submitting credential can prevent publication. Ask for a fresh submission from an authorized author. Private working drafts stay with their authors until they request review.
 
@@ -63,7 +67,7 @@ If **Publish** is missing or unavailable, check that the proposal is pending and
 Select the version number in the viewer toolbar to open **Revision history**. You need Contributor access or higher. On a keyboard, Tab to the control and press Enter.
 
 1. Find the revision marked **Current**. After the example update, this is **v2**.
-2. Beside an earlier revision, choose **Preview** to view it or **Compare** to inspect its differences from the current one. Choose a changed file and expand it for the text comparison. Select **Back to history** when done.
+2. Beside an earlier revision, choose **Preview** to view it or **Compare** to inspect its differences from the current one. Choose a changed file to open the text comparison. Select **Back to history** when done.
 
 ![Revision history showing v2 marked Current above v1 and its Compare control.](images/review/history.png)
 *The history keeps the earlier publication and records who submitted and published each revision.*

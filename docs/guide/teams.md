@@ -93,15 +93,29 @@ Under **Settings → Users**, choose **Edit** beside a person to update their di
 
 Use **Account and tokens** to change your own password. An operator handles password recovery for current and former local administrators. Keep at least one enabled local administrator. If a record changed while you were editing it, reopen the list and review the latest version before saving again.
 
+## Review project activity
+
+As the project owner, choose **Members** and expand **Project activity**. Open a recent change to see who made it and which people, groups or roles changed. In **Night sky**, the group gained the contributor role. Use **Refresh activity** to check for newer changes. To verify a person's access today, use the [access check](sharing.md) on a page or folder.
+
+![Recent project activity expanded to show the Night observers group gaining contributor access.](images/teams/activity.png)
+*Under Project activity (1), expand the membership change (2) to see who gained access.*
+
 ## Rename a project or transfer ownership
 
 Only the owner can do this. Open the shared project's **Members → Project settings**.
 
 1. Check **Project name**. To rename the project, edit this field and select **Rename project**.
-2. To transfer control, search **New owner** and choose the intended person.
-3. Verify the name on **Transfer to Ravi Shah** before selecting it and confirming. You can lose your own access.
+2. To transfer control, search **New owner** using at least two characters of the person's display name. Select the intended person.
+3. Choose **Review transfer**. If your last sign-in was more than five minutes ago, sign in again and reopen the project.
 
-![Project settings dialog with the project name, new owner search and Transfer to Ravi Shah action outlined.](images/teams/ownership.png)
-*After transfer Ravi sees the owner role and can manage members. Ada needs her own grant to keep working in Night sky.*
+![Project settings dialog with the project name, new owner search and Review transfer action outlined.](images/teams/ownership.png)
+*Check the project name (1), choose the new owner (2) and review the transfer (3).*
+
+Verify the recipient and project. Review pages, folders, history, drafts, Trash, grants and links. The new owner can change access and restore items. Existing links and grants stay in place. Check what access you will keep. Choose **Back** if you need to change anything. If the review expires or the project changes, review it again before confirming.
+
+![Ownership transfer review showing the project contents, warning that Ada will lose access, and Transfer to Ravi Shah button.](images/teams/transfer.png)
+*After checking the project (1) and the warning about your own access (2), choose Transfer to Ravi Shah (3).*
+
+After **Ownership transferred** appears, Ravi sees the owner role and can manage members. In this example Ada needs a separate grant to keep working in Night sky.
 
 A personal library stays with its owner. If the current owner is unavailable, ask an administrator about [ownership recovery](recovery.md).

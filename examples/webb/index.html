@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><title>Through Webb’s eyes</title
+  ><link rel="stylesheet" href="guide.css" />
+  <body id="page-library-study">
+    <article class="sky-story" aria-label="Through Webb’s eyes">
+      <header class="sky-hero" data-spot>
+        <img
+          alt="A ridge of rust-colored gas and dust below a deep blue star field"
+          src="photo-2.webp"
+        />
+        <div class="sky-head">
+          <div class="sky-eyebrow">James Webb Space Telescope</div>
+          <h1>Through Webb’s eyes</h1>
+          <div class="sky-sub">
+            A field guide to the first images &nbsp;·&nbsp; July 2022
+          </div>
+        </div>
+      </header>
+      <div class="sky-tabs" role="group" aria-label="Jump to a chapter">
+        <button data-jump="0">Deep field</button>
+        <button data-jump="1">Southern Ring</button>
+        <button data-jump="2">Quintet</button>
+        <button data-jump="3">Cosmic Cliffs</button>
+        <select aria-label="Jump to a chapter">
+          <option value="0">Deep field</option>
+          <option value="1">Southern Ring</option>
+          <option value="2">Quintet</option>
+          <option value="3">Cosmic Cliffs</option>
+        </select>
+        <span class="sky-percent" aria-label="Reading progress">0%</span>
+        <div class="sky-progress"></div>
+      </div>
+      <div class="sky-content">
+        <section data-chapter="0" data-spot>
+          <div class="sky-eyebrow">SMACS 0723</div>
+          <h2>One sky, two telescopes</h2>
+          <p>
+            Drag the divider across the bright central galaxy. Watch the faint
+            orange arcs come into view on Webb’s side.
+          </p>
+          <div class="sky-compare" data-spot>
+            <img
+              src="photo-webb.webp"
+              alt="Webb’s view of the galaxy cluster, with orange arcs and faint distant galaxies"
+            />
+            <img
+              src="photo-hubble.webp"
+              alt="Hubble’s view of the same field, approximately aligned with Webb’s"
+            />
+            <span class="sky-label sky-left">Hubble</span>
+            <span class="sky-label sky-right">Webb</span>
+            <div class="sky-divider" aria-hidden="true"><span></span></div>
+            <input
+              type="range"
+              aria-label="Hubble and Webb image divider"
+              min="0"
+              max="100"
+              value="44"
+            />
+          </div>
+          <p class="sky-note" data-spot>
+            <b>Why the arcs?</b> The mass of the foreground cluster bends light
+            from more distant galaxies. Gravity stretches their images into
+            curves that follow the shape of the cluster.
+          </p>
+        </section>
+        <section data-chapter="1" data-spot>
+          <div class="sky-eyebrow">NGC 3132 · Southern Ring Nebula</div>
+          <h2>The hidden star</h2>
+          <p>
+            Look into the center of the nebula. Switch cameras and count how
+            many stars you can make out there.
+          </p>
+          <div class="sky-options" role="group" aria-label="Infrared camera">
+            <button data-lens="0">Near-infrared</button
+            ><button data-lens="1">Mid-infrared</button>
+          </div>
+          <div class="sky-ring" data-spot>
+            <img
+              src="photo-4.webp"
+              alt="A bright blue oval surrounded by a shell of rippling orange dust"
+            />
+            <img
+              src="photo-3.webp"
+              alt="A red oval with a blue rim and two points of light in its center"
+              hidden
+            />
+            <span class="sky-label sky-left">NIRCam</span>
+          </div>
+          <p class="sky-note sky-camera" aria-live="polite" data-spot></p>
+        </section>
+        <section data-chapter="2" data-spot>
+          <div class="sky-eyebrow">HCG 92 · Stephan’s Quintet</div>
+          <h2>Five in the frame</h2>
+          <p>
+            Only four of these galaxies are close together in space. Select a
+            marker to find the one that’s much closer to us.
+          </p>
+          <div class="sky-group" data-spot>
+            <img
+              src="photo-5.webp"
+              alt="Five galaxies in a cluster. One is at left, two overlap in the center, one is above them and one is below."
+            />
+            <button
+              data-gal="0"
+              style="left: 61%; top: 51%"
+              aria-label="A, the bright pair in the center"
+            >
+              A
+            </button>
+            <button
+              data-gal="1"
+              style="left: 23%; top: 39%"
+              aria-label="B, the galaxy on the left"
+            >
+              B
+            </button>
+            <button
+              data-gal="2"
+              style="left: 62%; top: 21%"
+              aria-label="C, the upper galaxy"
+            >
+              C
+            </button>
+            <button
+              data-gal="3"
+              style="left: 43%; top: 84%"
+              aria-label="D, the lower galaxy"
+            >
+              D
+            </button>
+          </div>
+          <p class="sky-note sky-answer" aria-live="polite" data-spot></p>
+        </section>
+        <section data-chapter="3" data-spot>
+          <div class="sky-eyebrow">NGC 3324 · Carina Nebula</div>
+          <h2>Along the Cosmic Cliffs</h2>
+          <p>
+            The tallest peaks here rise about seven light-years. Ultraviolet
+            light and winds from young stars have hollowed out a cavity in the
+            gas. This ridge marks its edge.
+          </p>
+          <div class="sky-options" role="group" aria-label="Cliff detail">
+            <button data-zoom="0">Wide view</button
+            ><button data-zoom="1">Pillar</button
+            ><button data-zoom="2">Ridge</button
+            ><button data-zoom="3">Star</button>
+          </div>
+          <div class="sky-cliffs" data-spot>
+            <img
+              src="photo-2.webp"
+              alt="Star-studded gas pillars at the edge of a cavity in the Carina Nebula"
+            />
+          </div>
+          <p class="sky-note sky-detail" aria-live="polite" data-spot></p>
+        </section>
+        <footer data-spot>
+          <button data-top>
+            Back to top <i data-pl-symbol="up" aria-hidden="true"></i>
+          </button>
+          <div class="sky-credit">
+            Webb images by NASA, ESA, CSA and STScI. Hubble image by NASA and
+            ESA. The telescope comparison is approximately aligned.
+          </div>
+        </footer>
+      </div>
+    </article>
+    <script src="guide.js"></script>
+  </body>
+</html>

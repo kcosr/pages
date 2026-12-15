@@ -1,10 +1,10 @@
 # Pages — design and requirements
 
-Working draft · 15 December 2026 · **Pages** is the working name.
+15 December 2026 · Product requirements
 
 An agent submits a static web page and gets a stable address. A person can browse it, review changes, publish a revision and decide who can see it. While reading, the page gets almost the entire window.
 
-Start with the [end-to-end implementation plan](PLAN.md) for the branch sequence, engineering tasks, tests and completion criteria. This document describes the intended product. The interactive mockup runs locally with sample data. The technical designs and [reference SQL](design/schema.sql) are proposals for implementation. No publishing service is running as part of this work.
+Start with the [end-to-end implementation plan](PLAN.md) for the branch sequence, engineering tasks, tests and completion criteria. This document describes the intended product. For the implemented service see the [user guide](docs/guide/start.md), [operating instructions](docs/operators/installation.md) and [migrations](migrations/). The [reference SQL](design/schema.sql) records the original design exercise.
 
 [Browse and search](#reading-and-browsing) · [Projects and sharing](#projects-people-and-links) · [Publishing](#agent-submissions-and-human-review) · [Architecture](#architecture) · [Delivery](#implementation-order-and-acceptance) · [Decisions](#decisions-to-review)
 

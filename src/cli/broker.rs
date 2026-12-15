@@ -63,14 +63,13 @@ impl Broker {
                 .stderr(Stdio::null())
                 .stdout(Stdio::piped());
             // Leave agent-access's own connection and identity variables intact.
-            for key in [
-                "PAGES_TOKEN",
-                "PAGES_TOKEN_FILE",
-                "DATABASE_URL",
-                "PAGES_CONFIG",
-                "PAGES_PROFILE",
-            ] {
-                cmd.env_remove(key);
+            for (key, _) in std::env::vars_os() {
+                let name = key.to_string_lossy();
+                if name.starts_with("PAGES_")
+                    || matches!(name.as_ref(), "DATABASE_URL" | "DATABASE_URL_FILE")
+                {
+                    cmd.env_remove(key);
+                }
             }
             if let Some(path) = &self.config {
                 cmd.arg("--config").arg(path);
@@ -115,8 +114,10 @@ impl Broker {
             }
             // Only the Broker's admission throttle is safe for automatic retry.
             // Never replay an upstream write or an uncertain dispatch.
-            let unknown = reply["result"]["mutationStatus"] == "unknown";
-            if !unknown && reply["reasonCode"] == "rate_limited" && attempts < 2 {
+            let dispatched = reply["result"]["mutationStatus"] == "unknown"
+                || reply["result"]["toolDispatched"] == true
+                || reply["result"]["retrySafe"] == false;
+            if !dispatched && reply["reasonCode"] == "rate_limited" && attempts < 2 {
                 let delay = reply["result"]["retryAfterSeconds"]
                     .as_u64()
                     .unwrap_or(1 << attempts)
@@ -166,24 +167,16 @@ fn response(
     // errors such as operation_mismatch instead of returning an old receipt.
     if upstream["isError"] == true && upstream["structuredContent"]["error"]["code"].is_string() {
         let body = &upstream["structuredContent"];
-        let status = match body["error"]["code"].as_str() {
-            Some("unauthorized") => 401,
-            Some("forbidden" | "microsoft_sign_in_required") => 403,
-            Some("not_found") => 404,
-            Some(
-                "revision_conflict" | "title_unavailable" | "operation_mismatch" | "review_stale"
-                | "upload_consumed" | "upload_expired" | "chunk_conflict",
-            ) => 409,
-            Some("rate_limited") => 429,
-            Some("commit_unknown" | "unavailable" | "internal") => {
-                return Err(unavailable(t.write));
-            }
-            _ if body["error"]["retryable"] == true => 503,
-            _ => 400,
+        let Some(status @ 400..=499) = body["error"]["status"].as_u64() else {
+            return Err(unavailable(t.write));
         };
-        return Err(domain_error(body, status));
+        return Err(domain_error(body, status as u16));
     }
-    if t.write && envelope["result"]["mutationStatus"] == "unknown" {
+    if t.write
+        && (envelope["result"]["mutationStatus"] == "unknown"
+            || envelope["result"]["toolDispatched"] == true
+            || envelope["result"]["retrySafe"] == false)
+    {
         return Err(unavailable(true));
     }
     if code == Some(7) {

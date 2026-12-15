@@ -121,7 +121,12 @@ impl Connection {
                 })?;
                 let parsed =
                     url::Url::parse(&url).map_err(|_| Error::bad("Invalid management origin."))?;
-                let local = matches!(parsed.host_str(), Some("localhost" | "[::1]" | "127.0.0.1"));
+                let local = match parsed.host() {
+                    Some(url::Host::Domain("localhost")) => true,
+                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                    _ => false,
+                };
                 if !(parsed.scheme() == "https" || (parsed.scheme() == "http" && local))
                     || parsed.host_str().is_none()
                     || parsed.path() != "/"

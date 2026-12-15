@@ -123,8 +123,10 @@ In **Reassign project**, verify the project and previous owner. Choose the **Pro
 
 ### Follow up on either request
 
-![Pending recovery dialog showing where to copy the request identifier for the independent operator.](images/recovery/pending.png)
+Check the proposed handover before closing the dialog. Review the number of pages, folders and published revisions. Check how many memberships, grants and links are affected. If the project, recipient or scope looks wrong, ask the operator to reject the request.
 
-*Give the independent operator your request identifier (1). The example identifier is masked.*
+![Pending recovery with the request identifier, expiration, content and access counts and a warning about conversion.](images/recovery/pending.png)
+
+*Copy the request identifier (1), note the deadline (2), review the scope (3) and read the consequence for this project (4). The example identifier is masked.*
 
 Send the identifier through your approved internal channel. An independently authorized operator must inspect and apply or reject the request within 24 hours. Neither the requester nor either owner can approve it. If the account or project changes, ask the operator to check the request before submitting another. After approval, have the new owner open the project and review its members and sharing settings.

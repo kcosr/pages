@@ -239,6 +239,73 @@ fn operator_digest() -> Result<Vec<u8>> {
     Ok(digest(text.as_bytes()))
 }
 
+/// The database administrator enrolls keys in the protected operator
+/// environment. Only the digest enters PostgreSQL. Revocation remains possible
+/// after a key is lost or a person loses their administrator privilege.
+pub(crate) async fn manage_operator(pool: &PgPool, action: &str, user: Uuid) -> Result<Value> {
+    let (state, hash) = match action {
+        "enroll" => ("enrolled", Some(operator_digest()?)),
+        "replace" => ("replaced", Some(operator_digest()?)),
+        "disable" => ("disabled", None),
+        _ => return Err(Error::bad("Choose enroll, replace or disable.")),
+    };
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT singleton FROM site WHERE multi_user FOR UPDATE")
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(Error::missing)?;
+    let changed = if let Some(digest) = hash {
+        let version: i64 = sqlx::query_scalar(
+            "SELECT security_version FROM users u
+            WHERE id=$1 AND administrator AND EXISTS(
+                SELECT FROM effective_principals(u.id) WHERE id=u.id)
+            FOR SHARE",
+        )
+        .bind(user)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| Error::bad("Select a current, admitted administrator."))?;
+        let sql = if action == "enroll" {
+            "INSERT INTO recovery_operators(user_id,token_hash,security_version)
+             VALUES($1,$2,$3) ON CONFLICT DO NOTHING"
+        } else {
+            "UPDATE recovery_operators SET token_hash=$2,security_version=$3,disabled_at=NULL
+             WHERE user_id=$1 AND token_hash<>$2"
+        };
+        sqlx::query(sql)
+            .bind(user)
+            .bind(digest)
+            .bind(version)
+            .execute(&mut *tx)
+            .await?
+    } else {
+        sqlx::query(
+            "UPDATE recovery_operators SET disabled_at=clock_timestamp()
+            WHERE user_id=$1 AND disabled_at IS NULL",
+        )
+        .bind(user)
+        .execute(&mut *tx)
+        .await?
+    };
+    if changed.rows_affected() != 1 {
+        return Err(Error::conflict(
+            "operator_unchanged",
+            "Check the existing binding and use a fresh key for enrollment or replacement.",
+        ));
+    }
+    let result = json!({"user_id":user,"state":state});
+    crate::audit(
+        &mut tx,
+        None,
+        None,
+        &format!("recovery_operator.{state}"),
+        &result,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
 /// Called only by the operator CLI. A key is bound by the database owner to a
 /// specific current administrator. Neither input nor environment selects a UUID.
 pub async fn decide(pool: &PgPool, action: &str, id: Uuid) -> Result<Value> {
@@ -312,6 +379,14 @@ pub async fn decide(pool: &PgPool, action: &str, id: Uuid) -> Result<Value> {
         result["decided_by"] = json!(request.decided_by);
         result["decided_at"] = json!(request.decided_at);
     }
+    let mut evidence = json!({"request_id":id,"kind":request.kind,"old_owner_id":request.old_owner_id,
+        "new_owner_id":request.new_owner_id,"requested_by":request.requested_by});
+    if next == Some("applied") {
+        evidence["target_kind"] = json!("project");
+        evidence["target_id"] = json!(request.project_id);
+        evidence["added"] = json!([{"principal_id":request.new_owner_id,"role":"owner"}]);
+        evidence["removed"] = json!([{"principal_id":request.old_owner_id,"role":"owner"}]);
+    }
     sqlx::query(
         "INSERT INTO audit_events(actor_id,project_id,event,details)
           VALUES($1,$2,$3,$4)",
@@ -319,10 +394,7 @@ pub async fn decide(pool: &PgPool, action: &str, id: Uuid) -> Result<Value> {
     .bind(operator)
     .bind(request.project_id)
     .bind(format!("recovery.{}", next.unwrap_or("inspected")))
-    .bind(
-        json!({"request_id":id,"kind":request.kind,"old_owner_id":request.old_owner_id,
-            "new_owner_id":request.new_owner_id,"requested_by":request.requested_by}),
-    )
+    .bind(evidence)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

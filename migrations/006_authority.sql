@@ -380,13 +380,14 @@ GRANT UPDATE (review_new,review_updates,public_links,direct_agents,index_text,in
     directory_key_hash,directory_version) ON site TO pages_runtime;
 GRANT SELECT, INSERT ON principals, users, groups, entra_users, entra_groups, projects, items,
     trash_batches, credentials, page_heads, packages, blobs, package_files, submissions,
-    publications, withdrawals, share_links, link_recipients, receipts, audit_events TO pages_runtime;
+    publications, withdrawals, share_links, link_recipients, receipts, audit_events,
+    audit_project_impact TO pages_runtime;
 GRANT SELECT (id,expires_at), INSERT (id,project_id,requested_by,old_owner_id,new_owner_id,kind,reason,
     "authorization",owner_version,owner_security_version,new_owner_version,new_owner_security_version,
     requester_security_version,access_version,tree_version,created_at,expires_at)
     ON recovery_requests TO pages_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON local_members, entra_members, oidc_flows, project_members,
-    item_grants, recent_items, page_text, uploads, upload_chunks, rate_windows TO pages_runtime;
+    item_grants, recent_items, page_text, page_text_errors, uploads, upload_chunks, rate_windows TO pages_runtime;
 GRANT SELECT, INSERT, DELETE ON credential_projects, view_tickets TO pages_runtime;
 GRANT UPDATE (expires_at) ON view_tickets TO pages_runtime;
 GRANT UPDATE (version,display_name,disabled_at) ON principals TO pages_runtime;

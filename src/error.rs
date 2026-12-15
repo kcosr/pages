@@ -62,7 +62,9 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let request_id = Uuid::new_v4();
+        let request_id = crate::server::REQUEST_ID
+            .try_with(|id| *id)
+            .unwrap_or_else(|_| Uuid::new_v4());
         tracing::info!(%request_id, code=%self.code, status=self.status.as_u16(), "request declined");
         (self.status,Json(json!({"error":{"code":self.code,"message":self.message,"request_id":request_id,"retryable":self.retryable}}))).into_response()
     }

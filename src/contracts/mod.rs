@@ -1,7 +1,9 @@
 //! Closed, versioned agent surface. REST, CLI, MCP and the generated browser
 //! client all take method, route, permission and wire shapes from this table.
 pub mod input;
+mod json;
 mod output;
+pub use json::parse_json;
 
 use crate::{Actor, Error, Result};
 use serde::Serialize;
@@ -17,6 +19,7 @@ pub struct Tool {
     pub scope: &'static str,
     pub minimum_role: &'static str,
     pub write: bool,
+    pub destructive: bool,
     pub credential_classes: &'static [&'static str],
     pub idempotency: &'static str,
     pub input_schema: Value,
@@ -66,6 +69,8 @@ macro_rules! entry {
             scope: $scope,
             minimum_role: $role,
             write,
+            // These can replace a live package if policy permits immediately.
+            destructive: matches!(stringify!($name), "update_page" | "restore_revision"),
             credential_classes: &["session", "direct_agent", "broker_agent"],
             idempotency: match method {
                 "GET" => "read",

@@ -1,3 +1,5 @@
+#[path = "../../tests/microsoft/acceptance.rs"]
+mod acceptance;
 #[path = "../../tests/microsoft/provider.rs"]
 pub(super) mod peer;
 
@@ -90,6 +92,12 @@ async fn signed_exchange_key_rollover_and_graph_bounds() {
     );
     mock.lock().unwrap().fail_user = 404;
     assert!(provider.person(reg, id.object, &[]).await.is_err());
+    mock.lock().unwrap().fail_user = 0;
+    mock.lock().unwrap().missing = Some(id.object);
+    assert!(matches!(
+        provider.person(reg, id.object, &[]).await,
+        Ok(Person::Blocked)
+    ));
 }
 
 async fn request(app: &App, path: &str, cookie: &str) -> Response {
@@ -405,12 +413,18 @@ impl<'a> Admin<'a> {
         } else {
             "POST"
         };
+        let mut body = body.clone();
+        if method != "GET" && path != "/test" && body.get("operation_id").is_none() {
+            body["operation_id"] = json!(Uuid::new_v4());
+        }
         let mut req = Request::builder()
             .method(method)
             .uri(format!("/api/v1/admin/directory{path}"))
             .body(Body::from(body.to_string()))
             .unwrap();
         *req.headers_mut() = self.headers.clone();
+        req.headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
         let response = crate::server::management(self.app.clone())
             .oneshot(req)
             .await
@@ -459,7 +473,12 @@ async fn directory_settings_version_mappings_timers_and_revocation() {
         verified["callback"],
         "https://pages.example.test/auth/microsoft/callback"
     );
-    let claims = admin.request("", &update, 200).await;
+    let mut exact = update.clone();
+    exact["operation_id"] = json!(Uuid::new_v4());
+    let claims = admin.request("", &exact, 200).await;
+    assert_eq!(claims, admin.request("", &exact, 200).await);
+    exact["settings"]["enabled"] = json!(false);
+    admin.request("", &exact, 409).await;
     admin.request("", &update, 409).await;
     update["version"] = claims["version"].clone();
     let object = mock.lock().unwrap().object;
@@ -503,7 +522,8 @@ async fn directory_settings_version_mappings_timers_and_revocation() {
     admin.request("/refresh", &refresh, 200).await;
     directory::tick(&app, false).await.unwrap();
     update["settings"]["directory_refresh_interval"] = json!("5m");
-    let graph = admin.request("", &update, 200).await;
+    admin.request("", &update, 200).await;
+    let graph = admin.request("", &Value::Null, 200).await;
     assert_eq!(graph["users"][0]["source"], "graph");
     assert!(!graph["users"][0]["stale"].as_bool().unwrap());
     assert_eq!(

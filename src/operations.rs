@@ -34,9 +34,6 @@ pub async fn guard(
     input: &Value,
 ) -> Result<()> {
     if spec.mode == Mode::Read {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *db)
-            .await?;
         return auth::recheck(db, a).await;
     }
     if spec.idempotent() {
@@ -179,6 +176,7 @@ async fn record(
     key: Uuid,
     fingerprint: &[u8],
     result: &Value,
+    change: Option<crate::audit::Change>,
 ) -> Result<()> {
     let mut safe = result.clone();
     let map = safe.as_object_mut().ok_or_else(Error::internal)?;
@@ -222,6 +220,12 @@ async fn record(
         "source_project_id",
         "access_version",
         "policy_version",
+        "user_id",
+        "source",
+        "group_count",
+        "generation_changed",
+        "membership_ttl",
+        "interval",
         "review_new",
         "review_updates",
         "version",
@@ -242,8 +246,26 @@ async fn record(
             details[field] = val.clone();
         }
     }
-    sqlx::query("INSERT INTO audit_events(actor_id,credential_id,operation_id,event,project_id,item_id,submission_id,details)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(a.user_id).bind(a.credential_id).bind(key).bind(op).bind(project).bind(item).bind(submission).bind(details).execute(db).await?;
+    let group = if let Some(change) = change {
+        change.finish(db, op, &safe, &mut details).await?
+    } else if matches!(
+        op,
+        "set_members" | "set_grants" | "transfer_owner" | "revoke_link"
+    ) {
+        // Authority appeared after the pre-mutation read. A successful write
+        // without its original grant set could produce an incomplete history.
+        return Err(Error::conflict(
+            "version_conflict",
+            "Project access changed. Reload before saving.",
+        ));
+    } else {
+        None
+    };
+    let event=sqlx::query_scalar("INSERT INTO audit_events(actor_id,credential_id,operation_id,event,project_id,item_id,submission_id,details)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id").bind(a.user_id).bind(a.credential_id).bind(key).bind(op).bind(project).bind(item).bind(submission).bind(details).fetch_one(&mut *db).await?;
+    if let Some(group) = group {
+        crate::audit::impact(db, event, group).await?;
+    }
     Ok(())
 }
 
@@ -260,12 +282,45 @@ pub async fn commit(tx: Transaction<'_, Postgres>) -> Result<()> {
 }
 
 pub async fn execute(app: &App, a: &Actor, op: &str, input: Value) -> Result<Value> {
+    let start = std::time::Instant::now();
+    let key = id(&input, "operation_id");
+    let result = execute_with_retry(app, a, op, input).await;
+    if let Ok(request_id) = crate::server::REQUEST_ID.try_with(|id| *id) {
+        let count = result
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("items")?.as_array())
+            .map(Vec::len);
+        let status = result.as_ref().err().map_or(200, |e| e.status.as_u16());
+        if key.is_some() || status >= 400 || matches!(op, "search_pages" | "list_items") {
+            tracing::info!(%request_id,operation_id=?key,operation=op,status,item_count=?count,
+                elapsed_us=start.elapsed().as_micros() as u64, pool_size=app.pool.size(),pool_idle=app.pool.num_idle(),"operation");
+        }
+    }
+    result
+}
+async fn execute_with_retry(app: &App, a: &Actor, op: &str, input: Value) -> Result<Value> {
     for attempt in 0..3 {
         let outcome = Box::pin(attempt_operation(app, a, op, input.clone())).await;
         match &outcome {
             Err(e) if e.code == "retry_transaction" && attempt < 2 => {
                 let wait = 20 * (attempt + 1) + u64::from(rand::random::<u8>() % 30);
                 tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            }
+            Err(e)
+                if !a.session
+                    && matches!(e.status.as_u16(), 403 | 404)
+                    && matches!(e.code.as_str(), "not_found" | "forbidden") =>
+            {
+                // Give the same hint for every inaccessible ID. The response
+                // depends only on this caller, never on hidden resources.
+                if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM entra_users e
+                    CROSS JOIN site s WHERE e.user_id=$1 AND e.blocked_at IS NULL AND
+                    s.microsoft_enabled AND NOT s.directory_enabled AND e.valid_until<=statement_timestamp())")
+                    .bind(a.user_id).fetch_one(&app.pool).await?{
+                    return Err(auth::microsoft_sign_in_required(app))
+                }
+                return outcome;
             }
             _ => return outcome,
         }
@@ -299,9 +354,9 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
     {
         let mut tx = app.pool.begin().await?;
         guard(&mut tx, a, spec, &input).await?;
-        return lookup(&mut tx, a, key, Some((op, hash)))
-            .await?
-            .ok_or_else(Error::missing);
+        let result = lookup(&mut tx, a, key, Some((op, hash))).await;
+        tx.rollback().await?;
+        return result?.ok_or_else(Error::missing);
     }
     match op {
         "create_token" | "start_upload" | "password" => {
@@ -317,6 +372,11 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
     app.config.check_sizes(op, &input)?;
     let prepared = if spec.domain == Domain::Publishing {
         Box::pin(publishing::prepare(app, a, op, &input)).await?
+    } else {
+        None
+    };
+    let directory = if spec.domain == Domain::Directory {
+        Some(Box::pin(crate::microsoft::admin::prepare(app, op, &input)).await?)
     } else {
         None
     };
@@ -347,7 +407,13 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
             verifier = Some(auth::hash_password(v.as_str().ok_or_else(Error::forbidden)?).await?)
         }
     }
-    let mut tx = app.pool.begin().await?;
+    let mut tx = if spec.mode == Mode::Read {
+        app.pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?
+    } else {
+        app.pool.begin().await?
+    };
     guard(&mut tx, a, spec, &input).await?;
     if let Some(previous) = previous
         && !sqlx::query_scalar::<_, bool>(
@@ -361,22 +427,32 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
         return Err(Error::forbidden());
     }
     if op == "get_operation" {
-        return lookup(&mut tx, a, parse(&input["operation_id"])?, None)
-            .await?
-            .ok_or_else(Error::missing);
+        let result = lookup(&mut tx, a, parse(&input["operation_id"])?, None).await;
+        tx.rollback().await?;
+        return result?.ok_or_else(Error::missing);
     }
     if let Some((key, ref hash)) = key
         && let Some(value) = lookup(&mut tx, a, key, Some((op, hash))).await?
     {
+        tx.rollback().await?;
         return Ok(value);
     }
     if spec.domain != Domain::Publishing && spec.idempotent() {
         input.as_object_mut().unwrap().remove("operation_id");
     }
     let db = &mut *tx;
+    let change = crate::audit::before(db, a, op, &input).await?;
     let mut result = match spec.domain {
         Domain::Library => Box::pin(library::run(app, db, a, op, &input)).await?,
         Domain::Publishing => Box::pin(publishing::run(app, db, a, op, &input, prepared)).await?,
+        Domain::Directory => {
+            Box::pin(crate::microsoft::admin::run(
+                app,
+                db,
+                directory.ok_or_else(Error::internal)?,
+            ))
+            .await?
+        }
         Domain::Recovery => crate::recovery::run(db, a, op, &input).await?,
         Domain::Account if spec.access == Access::TeamAdmin => {
             crate::people::run(db, a, op, &input, verifier.as_deref()).await?
@@ -391,8 +467,11 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
         result["upload_id"] = upload.clone();
     }
     if let Some((key, hash)) = key {
-        record(db, a, op, key, &hash, &result).await?;
+        record(db, a, op, key, &hash, &result, change).await?;
     }
     commit(tx).await?;
+    if spec.domain == Domain::Directory && spec.idempotent() {
+        app.microsoft.wake.notify_one();
+    }
     Ok(result)
 }

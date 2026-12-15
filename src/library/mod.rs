@@ -9,7 +9,7 @@ mod search;
 use crate::{Actor, App, Error, Result, Role, parse};
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 /// The strongest currently applicable role, including item grants. An unlisted
@@ -40,6 +40,20 @@ fn as_role(rank: i32) -> Role {
         4 => Role::Owner,
         _ => Role::None,
     }
+}
+
+/// Eligible for management from Closed drafts. This never grants access by
+/// itself. The caller must establish the project owner and hold the project
+/// lock for any mutation. Include already trashed items for restoration.
+pub async fn rejected_only(db: &mut PgConnection, page: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM page_heads h JOIN submissions s ON s.page_id=h.page_id
+            WHERE h.page_id=$1 AND h.live_no IS NULL AND s.state='rejected')
+         AND NOT EXISTS (SELECT FROM submissions WHERE page_id=$1 AND state IN ('pending','working'))",
+    )
+    .bind(page)
+    .fetch_one(db)
+    .await?)
 }
 
 async fn require(
@@ -96,14 +110,7 @@ struct Page {
     page_id: Uuid,
 }
 
-/// Rebuild from missing projections. Each batch rechecks the setting and live
-/// revision so a restart cannot reintroduce stale text.
-pub async fn rebuild(pool: &PgPool) -> Result<()> {
-    while crate::publishing::backfill(pool, 32).await? > 0 {
-        tokio::task::yield_now().await;
-    }
-    Ok(())
-}
+pub use crate::publishing::rebuild;
 
 pub async fn run(
     app: &App,

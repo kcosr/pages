@@ -42,6 +42,12 @@ pub enum Admin {
         action: String,
         id: Uuid,
     },
+    /// Bind or disable an independent recovery operator's protected key.
+    RecoveryOperator {
+        #[arg(value_parser=["enroll","replace","disable"])]
+        action: String,
+        user_id: Uuid,
+    },
     /// Index missing current publications while text indexing is enabled.
     RebuildSearch,
 }
@@ -72,6 +78,13 @@ pub async fn run(action: Admin) -> Result<()> {
     postgres::verify_owner(&pool).await?;
     if let Admin::Recovery { action, id } = action {
         println!("{}", recovery::decide(&pool, &action, id).await?);
+        return Ok(());
+    }
+    if let Admin::RecoveryOperator { action, user_id } = action {
+        println!(
+            "{}",
+            recovery::manage_operator(&pool, &action, user_id).await?
+        );
         return Ok(());
     }
     let password = match &action {

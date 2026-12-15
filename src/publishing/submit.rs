@@ -5,7 +5,7 @@ use super::{
 use crate::contracts::input::{Create, File, Restore, Update};
 use serde::Deserialize;
 
-const RETAINED_LIMIT: i64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const RETAINED_LIMIT: i64 = 2 * 1024 * 1024 * 1024;
 const SUBMISSIONS_PER_MINUTE: i64 = 120;
 
 #[derive(Deserialize)]
@@ -315,7 +315,7 @@ pub(super) async fn publish_locked(
     page: Uuid,
     base: Option<i64>,
     submission: Uuid,
-    text: Option<&str>,
+    text: Option<&index::Projection>,
 ) -> Result<()> {
     let next = base.unwrap_or(0) + 1;
     sqlx::query("INSERT INTO publications(page_id,revision_no,submission_id) VALUES($1,$2,$3)")
@@ -373,11 +373,11 @@ pub(super) async fn publish_locked(
     Ok(())
 }
 
-pub(super) fn projection(prepared: &Prepared, enabled: bool) -> Result<Option<&str>> {
+pub(super) fn projection(prepared: &Prepared, enabled: bool) -> Result<Option<&index::Projection>> {
     if !enabled {
         return Ok(None);
     }
-    prepared.body.as_deref().map(Some).ok_or_else(|| {
+    prepared.body.as_ref().map(Some).ok_or_else(|| {
         Error::conflict(
             "index_changed",
             "Search indexing changed. Retry this operation.",

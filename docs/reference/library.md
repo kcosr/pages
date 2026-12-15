@@ -20,6 +20,8 @@ A project has `id`, `kind` (personal or shared), `name`, `owner_id`, `role`, `ac
 
 Search favors exact, prefix, all words, substring and similar title matches, then indexed live page text if enabled and requested. Search rows add `match_reason` and a nullable plain text `excerpt` for body matches. Always render the excerpt as text. Only active published and authorized content is searched.
 
+The server folds Unicode case and normalizes to NFC before matching. Excerpts use the original text and stop at 320 characters. A browser session with Contributor or higher access can still request a known page address after its current package is withdrawn. In that case `GET /pages/{page_id}` returns `live_withdrawn=true` and the last `live_no` for recovery. Earlier unaffected revisions remain available in History. There is no current view. Viewer and agent requests return 404. The withdrawn head disappears from browsing, Recent and search for everyone.
+
 ## Organize
 
 | Route | Input in addition to operation ID |
@@ -35,17 +37,23 @@ Except for folder creation, these actions require a session. A preview omits the
 
 Only the owner may change an audience, send a subtree to Trash or recover it. A transfer requires ownership of both projects. It preserves published history, drops direct grants and revokes links. Resolve open drafts, active uploads and independent trash batches in that subtree first. Restoring a trash batch preserves earlier independent deletions. Old sharing links stay revoked. Emptying Trash permanently removes all active batches in that project. Reclaiming unreferenced blob storage happens separately. Copies already downloaded and backups may survive.
 
+For a move, inherited access comparisons omit disabled principals. Transfers count all retained package bytes in the destination quota. Trash clears text projections and indexing errors atomically. Restored titles return immediately. A background worker rebuilds body text outside the tree mutation, checking the live revision again before writing it.
+
+The Owner can also trash a never-published page with at least one rejected submission and no working or pending proposals. The browser review exposes `can_trash` and `expected_version`. The same confirmation flow applies. Restoring this record leaves it unlisted and reserves no title.
+
 ## Local query measurements
 
-Run `cargo test --locked --test library_plans -- --nocapture` with the PostgreSQL test fixture configured. It creates 500 branches with 50,000 synthetic folder titles below a group grant. An inaccessible sibling also matches the selective prefix. The test uses `EXPLAIN (ANALYZE, FORMAT JSON)` for both prefixes and verifies use of the title prefix index for the selective query. The broad query matches 49,999 candidates. The test also removes the local group membership and checks the same selective query returns nothing.
+Run `cargo test --locked --test library_plans -- --nocapture` with the PostgreSQL test fixture configured. It creates 50,000 published pages in 500 branches below a shared root and 1,001 overlapping group memberships. Inaccessible siblings match the selective prefix and the body query. The test runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` and checks that the selective queries use `item_title_prefix` and the `published_words` GIN index. Only the authorized page contributes an excerpt. Removing the memberships makes both queries return zero rows.
 
 On 15 December 2026, PostgreSQL 16.16 on a local AMD EPYC 7543P development host gave these times. Each row represents 20 sequential requests through the Rust library handler and transaction, with zero errors. Values exclude HTTP, authentication middleware, browser rendering and network time.
 
 | Request | p50 | p95 |
 | --- | ---: | ---: |
-| Selective title prefix `qu` | 6.4 ms | 12.5 ms |
-| Broad title prefix `re`, first 50 | 174.0 ms | 201.3 ms |
-| First 50 of 500 child folders | 31.3 ms | 42.8 ms |
-| Selective title prefix after access loss | 8.1 ms | 31.4 ms |
+| Selective title prefix `qu` | 8.9 ms | 11.6 ms |
+| Body search `zirconium` | 9.8 ms | 11.7 ms |
+| Broad title prefix `re`, first 50 of 49,999 | 205.8 ms | 213.2 ms |
+| First 50 child folders | 35.7 ms | 44.7 ms |
+| Selective title prefix after access loss | 5.9 ms | 6.1 ms |
+| Body search after access loss | 6.8 ms | 7.0 ms |
 
-These figures apply to warm local title queries. Measure published page data, text search, overlapping groups and concurrent users separately before sizing a deployment.
+See the [HTTP and browser workload](performance.md) for response times with authentication, parallel reads, reviews, publication and asset delivery.
