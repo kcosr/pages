@@ -74,7 +74,8 @@ impl Guard {
             .and_then(|s| s.parse::<std::net::IpAddr>().ok())
             .ok_or_else(Error::forbidden)?;
         let (purpose, max) = match (path, method.as_str()) {
-            ("/oauth/authorize", "GET" | "HEAD") => ("oauth-authorization", 120),
+            // Authorization also bounds anonymous requests without a proxy IP.
+            // Its handler can distinguish a verified session behind a shared address.
             ("/oauth/token" | "/oauth/revoke", "POST") => ("oauth-tokens", 600),
             ("/auth/microsoft/start", "GET") => ("oidc-start", 120),
             ("/auth/microsoft/callback", "GET") => ("oidc-callback", 120),

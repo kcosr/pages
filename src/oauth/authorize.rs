@@ -15,7 +15,44 @@ use url::Url;
 use uuid::Uuid;
 
 pub(super) async fn start(State(app): State<App>, request: Request) -> Response {
+    if let Err(e) = admit(&app, request.headers()).await {
+        return response(Err(if e.status.as_u16() == 429 {
+            Error::new(
+                429,
+                "temporarily_unavailable",
+                "Too many authorization starts.",
+            )
+        } else {
+            e
+        }));
+    }
     response(begin(&app, request.uri().query().unwrap_or_default()).await)
+}
+
+// The listener rejects client addresses unless supplied by the trusted proxy.
+// Unattributed loopback traffic shares one anonymous bucket. Even straddling
+// eleven rate windows, one anonymous source can occupy at most 330 of 1,024
+// slots. A signed-in person behind a busy address can still authorize an app.
+async fn admit(app: &App, h: &HeaderMap) -> Result<()> {
+    let source = h
+        .get("x-pages-client-ip")
+        .and_then(|ip| ip.to_str().ok()?.parse::<std::net::IpAddr>().ok())
+        .map_or_else(|| "local".to_owned(), |ip| ip.to_canonical().to_string());
+    match crate::auth::throttle(&app.pool, "oauth-authorization", &source, 30, 60).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.code == "rate_limited" => {
+            if let Ok(Some(_)) = crate::auth::cookie(h)
+                && let Ok(a) = crate::auth::authenticate(app, h, false, "/api/v1").await
+                && a.session
+            {
+                crate::auth::throttle(&app.pool, "oauth-signed-in", &a.user_id.to_string(), 10, 60)
+                    .await?;
+                return Ok(());
+            }
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 // RFC 8252 permits the ephemeral port selected by a native client to

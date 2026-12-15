@@ -126,7 +126,7 @@ Authorization, token and revocation responses use OAuth error names. For example
 | `invalid_scope` | Request distinct space-separated scopes the registration permits. Include `submit` with `publish` and both with `publish_shared`. |
 | `invalid_target` | Use the exact management origin followed by `/api/v1` for REST or `/mcp` for MCP throughout the grant. |
 | `invalid_grant` | A code or refresh token may have expired, been revoked or already been used. Check the callback and PKCE verifier, then start a new authorization. A confirmed replay of a code or rotated refresh token revokes the connection. |
-| `temporarily_unavailable` | HTTP 429 when the site has 1,024 pending authorizations. Complete existing requests or wait for one to expire. |
+| `temporarily_unavailable` | HTTP 429 when the source exceeds 30 starts per minute or the site has 1,024 pending authorizations. Sign in to Pages first if you share a busy address. Otherwise wait for the limit to reset or a pending request to expire. |
 | `server_error` | Check site readiness. Reconnect if a code or refresh token may have been consumed. |
 
 For OAuth `invalid_request`, check duplicate or missing fields, S256 PKCE, the registered callback and the form encoding. The CLI translates a rejected grant to `unauthorized`, a denied connection to `forbidden` and malformed requests to `invalid_request`. Retry a refused connection or throttled request after the service recovers. If a response was lost and the CLI cannot tell whether the token rotated, run `pages login` again and check **Connected apps** for any unused grant. If logout cannot confirm revocation, the saved connection remains available for a logout retry.

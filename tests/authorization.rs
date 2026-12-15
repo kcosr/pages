@@ -660,3 +660,43 @@ async fn operator_password_reset_revokes_connections_and_unredeemed_codes() {
     send(rotate(&s, &grant), 400).await;
     send(exchange(&s, &code), 400).await;
 }
+
+#[tokio::test]
+async fn anonymous_loopback_cannot_exhaust_consent_or_lock_out_signed_in_users() {
+    let s = site().await;
+    let params = parameters(&s, &secret());
+    let bucket = digest(b"pages/oauth-authorization/local");
+    // Advance the rate window without expiring any pending requests. This
+    // covers the worst boundary overlap in a ten-minute consent lifetime.
+    for _ in 0..11 {
+        sqlx::query("UPDATE rate_windows SET opens_at=now() WHERE bucket=$1")
+            .bind(&bucket)
+            .execute(&s.pg.owner)
+            .await
+            .unwrap();
+        for _ in 0..30 {
+            send(start(&s, &params), 303).await;
+        }
+        let busy = json(start(&s, &params), 429).await;
+        assert_eq!(busy["error"], "temporarily_unavailable");
+    }
+    send(
+        start(&s, &params).header("cookie", "__Host-pages=unverified"),
+        429,
+    )
+    .await;
+    send(
+        start(&s, &params).header("x-pages-client-ip", "192.0.2.10"),
+        403,
+    )
+    .await;
+    let occupied: i64 = sqlx::query_scalar("SELECT count(*) FROM oauth_requests")
+        .fetch_one(&s.pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(occupied, 330);
+    for _ in 0..10 {
+        send(start(&s, &params).header("cookie", SESSION), 303).await;
+    }
+    send(start(&s, &params).header("cookie", SESSION), 429).await;
+}

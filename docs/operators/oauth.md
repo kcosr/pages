@@ -15,7 +15,7 @@ Use the exact management origin as the issuer, with no trailing slash. These exa
 | `GET /.well-known/oauth-protected-resource/api/v1` | The resource is `https://pages.example.org/api/v1`. |
 | `GET /api/v1/projects` without a bearer or cookies | Look for HTTP 401 and a Bearer challenge in `WWW-Authenticate` pointing to the appropriate `resource_metadata` URL. |
 
-Across all instances, Pages accepts up to 1,024 pending authorizations, including unredeemed codes. A decision clears the binding cookie. A completed exchange releases the slot immediately. With trusted proxy client addresses, each source has a limit of 120 authorization requests per minute and 600 combined token and revocation requests per minute. Check the proxy address mapping if many users receive HTTP 429 together.
+Across all instances, Pages accepts up to 1,024 pending authorizations, including unredeemed codes. A decision clears the binding cookie. A completed exchange releases the slot immediately. Pages allows 30 authorization starts per minute per verified proxy address across all instances. Requests without a verified address share a local bucket. If the source reaches its limit, an already signed-in user can still start up to ten connections a minute. Each verified source can also make 600 combined token and revocation requests per minute. Check the proxy address mapping if many users receive HTTP 429 together.
 
 For the built-in public client `pages-cli`, run `pages login --url https://pages.example.org` and select **My pages**. Use `pages projects --url https://pages.example.org --json` to check the result. The default scopes allow browsing and submission for review. The CLI uses the REST resource.
 

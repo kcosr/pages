@@ -856,11 +856,12 @@ async fn oauth_on_two_workers(a: &Node, b: &Node, owner: &Auth, project: &str) {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest(verifier.as_bytes()));
     let redirect = "http://127.0.0.1:54321/oauth/callback";
     let resource = format!("{ORIGIN}/api/v1");
-    let begin = response(
-        a.client
-            .get(format!("http://{}/oauth/authorize", a.web))
+    let start = |node: &Node, source: &str| {
+        node.client
+            .get(format!("http://{}/oauth/authorize", node.web))
             .header("host", HOST)
-            .header("x-pages-proxy-key", &a.proxy)
+            .header("x-pages-proxy-key", &node.proxy)
+            .header("x-pages-client-ip", source)
             .query(&[
                 ("response_type", "code"),
                 ("client_id", "pages-cli"),
@@ -869,9 +870,13 @@ async fn oauth_on_two_workers(a: &Node, b: &Node, owner: &Auth, project: &str) {
                 ("scope", "browse"),
                 ("code_challenge_method", "S256"),
                 ("code_challenge", &challenge),
-            ]),
-    )
-    .await;
+            ])
+    };
+    for _ in 0..30 {
+        expect(start(b, "192.0.2.10"), 303).await;
+    }
+    expect(start(a, "::ffff:192.0.2.10"), 429).await;
+    let begin = response(start(a, "192.0.2.20")).await;
     assert_eq!(begin.status(), 303);
     let id = begin.headers()["location"]
         .to_str()
