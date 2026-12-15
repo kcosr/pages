@@ -70,8 +70,10 @@ pub async fn guard(
         "SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR SHARE"
     };
     sqlx::query(select).bind(users).fetch_all(&mut *db).await?;
-    if spec.name == "revoke_token" {
-        creds.push(parse(&input["token_id"])?);
+    match spec.name {
+        "revoke_token" => creds.push(parse(&input["token_id"])?),
+        "disconnect" => creds.push(parse(&input["id"])?),
+        _ => (),
     }
     sqlx::query(if exclusive {
         "SELECT id FROM credentials WHERE id=ANY($1) ORDER BY id FOR UPDATE"

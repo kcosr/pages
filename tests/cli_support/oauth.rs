@@ -99,15 +99,36 @@ impl Server {
         let log = Shared::default();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = Self::serve(listener, log.clone());
+        Self { url, log, handle }
+    }
+
+    fn serve(listener: TcpListener, log: Shared) -> JoinHandle<()> {
         let app = Router::new()
             .route("/oauth/token", post(exchange))
             .route("/oauth/revoke", post(revoke))
             .route("/api/v1/projects", get(projects))
-            .with_state(log.clone());
-        let handle = tokio::spawn(async move {
+            .with_state(log);
+        tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
-        });
-        Self { url, log, handle }
+        })
+    }
+
+    fn offline_origin(&mut self, home: &Path) -> tokio::net::TcpSocket {
+        // Move the synthetic grant to a fresh, reserved port. Nothing can
+        // listen there until the test starts the server on this same socket.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        self.handle.abort();
+        let original = self.credential(home);
+        self.url = format!("http://{}", socket.local_addr().unwrap());
+        let path = self.credential(home);
+        fs::rename(original, &path).unwrap();
+        let mut grant: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        grant["resource"] = json!(format!("{}/api/v1", self.url));
+        grant["expires_at"] = json!(1);
+        fs::write(path, serde_json::to_vec(&grant).unwrap()).unwrap();
+        socket
     }
 
     fn credential(&self, home: &Path) -> PathBuf {
@@ -316,6 +337,77 @@ async fn login_is_bound_to_origin_and_proof_then_refreshes_once_across_processes
     assert_eq!(revoke["client_id"], "pages-cli");
     assert_eq!(revoke["token"], "hidden-refresh-2");
     assert_eq!(revoke["token_type_hint"], "refresh_token");
+}
+
+#[tokio::test]
+async fn a_refused_refresh_can_resume_on_the_next_command() {
+    let mut site = Server::start().await;
+    let root = tempdir().unwrap();
+    let home = root.path();
+    site.login(home, &[], "allow", 0).await;
+    let socket = site.offline_origin(home);
+    let error = site.run(home, &["projects"], 5).await;
+    assert_eq!(error["error"]["retryable"], true);
+    site.handle = Server::serve(socket.listen(16).unwrap(), site.log.clone());
+    site.run(home, &["projects"], 0).await;
+    let log = site.log.lock().unwrap();
+    assert_eq!(log.exchanges.len(), 2);
+    assert_eq!(log.exchanges[1]["refresh_token"], "hidden-refresh-1");
+    assert_eq!(log.requests, ["Bearer hidden-access-2"]);
+}
+
+#[tokio::test]
+async fn a_rejected_refresh_is_retried_only_by_a_later_command() {
+    for (status, error, exit) in [
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited", 5),
+        (StatusCode::BAD_REQUEST, "invalid_scope", 2),
+        (StatusCode::UNAUTHORIZED, "invalid_client", 3),
+    ] {
+        let site = Server::start().await;
+        let root = tempdir().unwrap();
+        let home = root.path();
+        site.login(home, &[], "allow", 0).await;
+        site.expire(home);
+        site.log.lock().unwrap().response = Some((status, json!({"error":error})));
+        let failure = site.run(home, &["projects"], exit).await;
+        if exit == 5 {
+            assert_eq!(failure["error"]["code"], "rate_limited");
+            assert_eq!(failure["error"]["retryable"], true);
+        }
+        assert_eq!(site.log.lock().unwrap().exchanges.len(), 2);
+        site.log.lock().unwrap().response = None;
+        site.run(home, &["projects"], 0).await;
+        let log = site.log.lock().unwrap();
+        assert_eq!(log.exchanges.len(), 3);
+        assert_eq!(log.exchanges[1], log.exchanges[2]);
+        assert_eq!(log.requests, ["Bearer hidden-access-3"]);
+    }
+}
+
+#[tokio::test]
+async fn a_lost_refresh_response_does_not_permit_retry_of_the_same_token() {
+    let mut site = Server::start().await;
+    let root = tempdir().unwrap();
+    let home = root.path();
+    site.login(home, &[], "allow", 0).await;
+    let listener = site.offline_origin(home).listen(16).unwrap();
+    let drop_response = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut data = [0; 5];
+        stream.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"POST ");
+    };
+    let ((), failure) = timeout(Duration::from_secs(10), async {
+        tokio::join!(drop_response, site.run(home, &["projects"], 5))
+    })
+    .await
+    .unwrap();
+    assert_eq!(failure["error"]["retryable"], false);
+    site.handle = Server::serve(listener, site.log.clone());
+    site.run(home, &["projects"], 3).await;
+    let log = site.log.lock().unwrap();
+    assert_eq!(log.exchanges.len(), 1);
+    assert!(log.requests.is_empty());
 }
 
 #[tokio::test]

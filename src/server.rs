@@ -359,10 +359,21 @@ async fn api(State(app): State<App>, req: Request) -> Result<Response> {
         return Ok(Json(viewer::view(&app, a.as_ref(), op, &input).await?).into_response());
     }
     let a = auth::authenticate(&app, headers, write, "/api/v1").await?;
-    if matches!(op, "consent" | "consent_decision") {
-        crate::oauth::bind_browser(&app, headers, &mut input)?;
-    }
+    let consent = if matches!(op, "consent" | "consent_decision") {
+        Some(crate::oauth::bind_browser(&app, headers, &mut input)?)
+    } else {
+        None
+    };
     let data = Box::pin(execute(&app, &a, op, input)).await?;
+    if let Some(id) = consent
+        && op == "consent_decision"
+    {
+        return Ok((
+            [(header::SET_COOKIE, crate::oauth::clear_browser(id))],
+            Json(data),
+        )
+            .into_response());
+    }
     Ok(Json(data).into_response())
 }
 async fn tool(State(app): State<App>, request: Request) -> Result<Response> {

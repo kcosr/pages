@@ -17,7 +17,7 @@ use sqlx::PgConnection;
 use std::collections::HashSet;
 use url::Url;
 
-pub(crate) use authorize::bind_browser;
+pub(crate) use authorize::{bind_browser, clear_browser};
 const SCOPES: [&str; 6] = [
     "browse",
     "source",

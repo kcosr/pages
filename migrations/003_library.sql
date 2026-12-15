@@ -161,6 +161,7 @@ CREATE TABLE oauth_requests (
 );
 CREATE INDEX oauth_request_expiry ON oauth_requests(expires_at);
 CREATE INDEX oauth_request_client ON oauth_requests(client_id);
+CREATE INDEX oauth_pending ON oauth_requests(expires_at) WHERE redeemed_by IS NULL;
 
 -- A credential is one consent grant. Refresh rotates both secrets without
 -- changing the attribution of submissions or ownership of an upload.

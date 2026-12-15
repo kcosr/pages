@@ -121,6 +121,27 @@ async fn begin(app: &App, query: &str) -> Result<Response> {
             );
         }
     };
+    // Bound anonymous state across workers even without a terminating proxy.
+    // Serialize only admission. Successful exchanges leave this window immediately.
+    sqlx::query("SELECT pg_advisory_xact_lock(170113,2)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM oauth_requests WHERE id IN
+        (SELECT id FROM oauth_requests WHERE redeemed_by IS NULL AND expires_at<=statement_timestamp()
+        ORDER BY expires_at LIMIT 16 FOR UPDATE SKIP LOCKED)").execute(&mut *tx).await?;
+    let full: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM oauth_requests WHERE
+        redeemed_by IS NULL AND expires_at>statement_timestamp() OFFSET 1023)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if full {
+        return Err(Error::new(
+            429,
+            "temporarily_unavailable",
+            "Too many pending connections.",
+        ));
+    }
     let binding = secret();
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO oauth_requests
@@ -149,7 +170,7 @@ async fn begin(app: &App, query: &str) -> Result<Response> {
 
 // The opaque request ID in the return path survives either login method.
 // Possession of the path alone never authorizes a consent response.
-pub(crate) fn bind_browser(app: &App, headers: &HeaderMap, input: &mut Value) -> Result<()> {
+pub(crate) fn bind_browser(app: &App, headers: &HeaderMap, input: &mut Value) -> Result<Uuid> {
     let id: Uuid = parse(&input["id"])?;
     if input.get("binding").is_some() || input.get("issuer").is_some() {
         return Err(Error::forbidden());
@@ -167,7 +188,7 @@ pub(crate) fn bind_browser(app: &App, headers: &HeaderMap, input: &mut Value) ->
     }
     input["binding"] = json!(digest(binding.as_bytes()));
     input["issuer"] = json!(app.config.management_origin);
-    Ok(())
+    Ok(id)
 }
 
 #[derive(Deserialize)]
@@ -264,4 +285,8 @@ pub(super) async fn consent(
         result,
     );
     Ok(json!({"redirect_uri":url}))
+}
+
+pub(crate) fn clear_browser(id: Uuid) -> String {
+    format!("__Host-pages-oauth-{id}=; Max-Age=0; Secure; HttpOnly; SameSite=Lax; Path=/")
 }

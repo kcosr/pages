@@ -112,7 +112,18 @@ impl Flow {
             .json(&json!({"approve":true,"project_ids":projects}))
     }
     async fn approve(&self, s: &Site) -> Value {
-        let reply = json(self.decide(s, &[PROJECT]), 200).await;
+        self.approve_project(s, PROJECT).await
+    }
+    async fn approve_project(&self, s: &Site, project: Uuid) -> Value {
+        let r = send(self.decide(s, &[project]), 200).await;
+        let expired = r.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(
+            expired.contains("Max-Age=0")
+                && expired.contains("Secure")
+                && expired.contains("HttpOnly")
+        );
+        assert!(self.cookie.contains(expired.split('=').next().unwrap()));
+        let reply: Value = r.json().await.unwrap();
         let url = reply["redirect_uri"].as_str().unwrap();
         assert!(url.starts_with(self.params["redirect_uri"].as_str().unwrap()));
         let query = callback(url);
@@ -237,12 +248,19 @@ async fn discovery_exact_redirects_proof_and_browser_binding() {
     send(flow.decide(&s, &[]), 400).await;
     send(flow.decide(&s, &[PROJECT, PROJECT]), 400).await;
     send(flow.decide(&s, &[Uuid::new_v4()]), 404).await;
-    let denied = json(
+    let denied = send(
         session(&s, s.client.post(&flow.path), &flow.cookie)
             .json(&json!({"approve":false,"project_ids":[]})),
         200,
     )
     .await;
+    assert!(
+        denied.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    let denied: Value = denied.json().await.unwrap();
     let result = callback(denied["redirect_uri"].as_str().unwrap());
     assert_eq!(result["error"], "access_denied");
     assert!(!result.contains_key("code"));
@@ -515,4 +533,130 @@ async fn registration_confidential_exchange_and_permanent_grant_invalidation() {
     .await
     .unwrap();
     send(change(false), 403).await;
+}
+
+#[tokio::test]
+async fn anonymous_requests_are_bounded_across_concurrent_starts() {
+    let s = site().await;
+    // A consumed request retained for replay detection takes no slot.
+    let _grant = connect(&s).await;
+    sqlx::query(
+        "INSERT INTO oauth_requests
+        (client_id,redirect_uri,resource,scopes,challenge,browser_hash,expires_at)
+        SELECT 'pages-cli',$1,$2,ARRAY['browse'],sha256('v'),sha256('b'),now()+interval '10 minutes'
+        FROM generate_series(1,1023)",
+    )
+    .bind(REDIRECT)
+    .bind(format!("{}/mcp", s.public))
+    .execute(&s.pg.runtime)
+    .await
+    .unwrap();
+    let args = parameters(&s, &secret());
+    let (a, b) = tokio::join!(start(&s, &args).send(), start(&s, &args).send());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let (ok, busy) = if a.status() == 303 { (a, b) } else { (b, a) };
+    assert_eq!(ok.status(), 303);
+    assert_eq!(busy.status(), 429);
+    let message: Value = busy.json().await.unwrap();
+    assert_eq!(message["error"], "temporarily_unavailable");
+    sqlx::query(
+        "UPDATE oauth_requests SET expires_at=now() WHERE id IN
+        (SELECT id FROM oauth_requests WHERE redeemed_by IS NULL LIMIT 1)",
+    )
+    .execute(&s.pg.owner)
+    .await
+    .unwrap();
+    send(start(&s, &args), 303).await;
+}
+
+#[tokio::test]
+async fn redeemed_secrets_signal_reuse_even_if_other_fields_change() {
+    let s = site().await;
+    for field in ["code_verifier", "redirect_uri", "scope", "resource"] {
+        let mut code = Flow::new(&s, None).await.approve(&s).await;
+        let tokens = json(exchange(&s, &code), 200).await;
+        let retained: bool = sqlx::query_scalar(
+            "SELECT r.state IS NULL AND r.expires_at=c.expires_at
+            AND r.expires_at>now()+interval '29 days' FROM oauth_requests r
+            JOIN credentials c ON c.id=r.redeemed_by WHERE r.code_hash=$1",
+        )
+        .bind(digest(code["code"].as_str().unwrap().as_bytes()))
+        .fetch_one(&s.pg.runtime)
+        .await
+        .unwrap();
+        assert!(retained);
+        code[field] = json!("altered");
+        assert_eq!(
+            json(exchange(&s, &code), 400).await["error"],
+            "invalid_grant"
+        );
+        send(api(&s, "projects", &tokens), 401).await;
+    }
+    for field in ["scope", "resource"] {
+        let first = connect(&s).await;
+        let second = json(rotate(&s, &first), 200).await;
+        let mut altered = json!({"client_id":"pages-cli","grant_type":"refresh_token","refresh_token":first["refresh_token"]});
+        altered[field] = json!("altered");
+        assert_eq!(
+            json(exchange(&s, &altered), 400).await["error"],
+            "invalid_grant"
+        );
+        send(api(&s, "projects", &second), 401).await;
+        send(rotate(&s, &second), 400).await;
+    }
+}
+
+#[tokio::test]
+async fn a_grant_cannot_preserve_lost_membership_after_refresh() {
+    let s = site().await;
+    let reader = Uuid::from_u128(2);
+    let team = Uuid::from_u128(7);
+    sqlx::query("INSERT INTO credentials(user_id,kind,label,secret_hash,security_version,csrf_hash,expires_at)
+        VALUES ($1,'session','Member',sha256('member'),1,sha256('csrf'),now()+interval '1 hour')")
+        .bind(reader).execute(&s.pg.runtime).await.unwrap();
+    let mut f = Flow::new(&s, None).await;
+    f.cookie = f.cookie.replace(SESSION, "__Host-pages=member");
+    let code = f.approve_project(&s, team).await;
+    let tokens = json(exchange(&s, &code), 200).await;
+    let items = format!("items?project_id={team}");
+    send(api(&s, &items, &tokens), 200).await;
+    s.remove_group_membership().await;
+    send(api(&s, &items, &tokens), 404).await;
+    let again = json(rotate(&s, &tokens), 200).await;
+    send(api(&s, &items, &again), 404).await;
+    let visible = json(api(&s, "projects", &again), 200).await;
+    assert_eq!(visible["items"], json!([]));
+    let mut tx = s.pg.runtime.begin().await.unwrap();
+    pages::auth::invalidate(&mut tx, reader, "security")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    send(api(&s, "projects", &again), 401).await;
+    send(rotate(&s, &again), 400).await;
+}
+
+#[tokio::test]
+async fn operator_password_reset_revokes_connections_and_unredeemed_codes() {
+    let s = site().await;
+    let grant = connect(&s).await;
+    let code = Flow::new(&s, None).await.approve(&s).await;
+    let password = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(password.path(), secret()).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pages"))
+        .env_clear()
+        .env("PAGES_OWNER_DATABASE_URL", &s.pg.owner_url)
+        .args([
+            "admin",
+            "reset-admin-password",
+            "--login",
+            "ada",
+            "--password-file",
+        ])
+        .arg(password.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    send(api(&s, "projects", &grant), 401).await;
+    send(rotate(&s, &grant), 400).await;
+    send(exchange(&s, &code), 400).await;
 }

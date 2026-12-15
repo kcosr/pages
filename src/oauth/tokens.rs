@@ -173,6 +173,9 @@ struct Code {
     security_version: i64,
     resource: String,
     redeemed_by: Option<Uuid>,
+    redirect_uri: String,
+    challenge: Vec<u8>,
+    expired: bool,
 }
 #[derive(sqlx::FromRow)]
 struct Grant {
@@ -189,15 +192,6 @@ async fn redeem(
     args: &Params,
 ) -> Result<Option<Grant>> {
     let code = digest(required(args, "code")?.as_bytes());
-    let redirect = required(args, "redirect_uri")?;
-    let verifier = required(args, "code_verifier")?;
-    if !(43..=128).contains(&verifier.len())
-        || !verifier
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
-    {
-        return Err(invalid("invalid_grant"));
-    }
     let user: Uuid = sqlx::query_scalar(
         "SELECT user_id FROM oauth_requests WHERE client_id=$1 AND code_hash=$2",
     )
@@ -208,26 +202,39 @@ async fn redeem(
     .ok_or_else(|| invalid("invalid_grant"))?;
     let version = lock_user(db, user).await?;
     let r = sqlx::query_as::<_, Code>(
-        "SELECT id,scopes,project_ids,security_version,resource,redeemed_by
-        FROM oauth_requests WHERE client_id=$1 AND code_hash=$2 AND user_id=$3 AND redirect_uri=$4
-        AND challenge=$5 AND expires_at>statement_timestamp() FOR UPDATE",
+        "SELECT id,scopes,project_ids,security_version,resource,redeemed_by,redirect_uri,
+        challenge::bytea AS challenge,expires_at<=statement_timestamp() AS expired
+        FROM oauth_requests WHERE client_id=$1 AND code_hash=$2 AND user_id=$3 FOR UPDATE",
     )
     .bind(&c.client_id)
     .bind(code)
     .bind(user)
-    .bind(redirect)
-    .bind(digest(verifier.as_bytes()))
     .fetch_optional(&mut *db)
     .await?
     .ok_or_else(|| invalid("invalid_grant"))?;
-    check_request(issuer, args, &r.resource, &r.scopes)?;
+    // After client authentication, knowledge of a redeemed high-entropy
+    // code is enough to detect reuse, even with other malformed parameters.
     if let Some(id) = r.redeemed_by {
         invalidate(db, id, true).await?;
         return Ok(None);
     }
-    if r.security_version != version {
+    let redirect = required(args, "redirect_uri")?;
+    let verifier = required(args, "code_verifier")?;
+    if !(43..=128).contains(&verifier.len())
+        || !verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+    {
         return Err(invalid("invalid_grant"));
     }
+    if r.expired
+        || redirect != r.redirect_uri
+        || !bool::from(r.challenge.ct_eq(&digest(verifier.as_bytes())))
+        || r.security_version != version
+    {
+        return Err(invalid("invalid_grant"));
+    }
+    check_request(issuer, args, &r.resource, &r.scopes)?;
     admitted(db, user).await?;
     let g = sqlx::query_as::<_, Grant>(
         "INSERT INTO credentials
@@ -251,9 +258,12 @@ async fn redeem(
     .bind(r.project_ids)
     .execute(&mut *db)
     .await?;
-    sqlx::query("UPDATE oauth_requests SET redeemed_by=$2 WHERE id=$1")
+    // A redeemed code can never be exchanged again. Discard the caller's
+    // state and keep the digest for reuse detection until the grant ends.
+    sqlx::query("UPDATE oauth_requests SET redeemed_by=$2,expires_at=$3,state=NULL WHERE id=$1")
         .bind(r.id)
         .bind(g.id)
+        .bind(g.expires_at)
         .execute(&mut *db)
         .await?;
     event(db, g.id, "oauth_connected").await?;
@@ -281,7 +291,6 @@ async fn rotate(
     .fetch_optional(&mut *db)
     .await?
     .ok_or_else(|| invalid("invalid_grant"))?;
-    check_request(issuer, args, &g.resource, &g.scopes)?;
     let current: bool = sqlx::query_scalar(
         "SELECT rotated_at IS NULL FROM oauth_tokens
         WHERE refresh_hash=$1 AND expires_at>statement_timestamp() FOR UPDATE",
@@ -294,6 +303,7 @@ async fn rotate(
         invalidate(db, id, true).await?;
         return Ok(None);
     }
+    check_request(issuer, args, &g.resource, &g.scopes)?;
     admitted(db, user).await?;
     sqlx::query("UPDATE oauth_tokens SET rotated_at=statement_timestamp() WHERE refresh_hash=$1")
         .bind(hash)

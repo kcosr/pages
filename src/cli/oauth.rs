@@ -40,12 +40,30 @@ struct Tokens {
     resource: String,
 }
 
+// Only an explicit rejection or a failure before dispatch leaves the grant safe to reuse.
+enum ExchangeFailure {
+    NotConsumed(Error),
+    InvalidGrant,
+    Ambiguous,
+}
+
+impl ExchangeFailure {
+    fn login_error(self) -> Error {
+        match self {
+            Self::NotConsumed(error) => error,
+            Self::InvalidGrant => sign_in(),
+            Self::Ambiguous => invalid_response(),
+        }
+    }
+}
+
 async fn exchange(
     http: &Client,
     origin: &str,
     scope: &str,
     fields: &[(&str, &str)],
-) -> Result<Grant> {
+) -> std::result::Result<Grant, ExchangeFailure> {
+    use ExchangeFailure::*;
     let resource = format!("{origin}/api/v1");
     let mut body = vec![("client_id", CLIENT_ID), ("resource", resource.as_str())];
     body.extend_from_slice(fields);
@@ -55,23 +73,39 @@ async fn exchange(
         .form(&body)
         .send()
         .await
-        .map_err(|_| Error::unavailable())?;
+        .map_err(|error| {
+            if error.is_connect() && !error.is_timeout() {
+                NotConsumed(Error::unavailable())
+            } else {
+                Ambiguous
+            }
+        })?;
     let status = response.status();
-    if status.is_redirection() || status.is_server_error() {
-        return Err(invalid_response());
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(NotConsumed(Error::new(
+            429,
+            "rate_limited",
+            "Too many authorization requests. Retry later.",
+        )));
+    }
+    if status.is_redirection()
+        || status.is_server_error()
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
+    {
+        return Err(Ambiguous);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| invalid_response())? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| Ambiguous)? {
         if bytes.len() + chunk.len() > 64 * 1024 {
-            return Err(invalid_response());
+            return Err(Ambiguous);
         }
         bytes.extend_from_slice(&chunk);
     }
     if !status.is_success() {
         let data = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
         // OAuth failure payloads can include sensitive details. Never copy them into a log.
-        return Err(match data["error"].as_str() {
-            Some("invalid_grant") => sign_in(),
+        let rejection = match data["error"].as_str() {
+            Some("invalid_grant") => return Err(InvalidGrant),
             Some("access_denied" | "unauthorized_client" | "invalid_client") => Error::new(
                 403,
                 "forbidden",
@@ -80,10 +114,11 @@ async fn exchange(
             Some("invalid_request" | "invalid_scope" | "invalid_target") => {
                 Error::bad("Check the Pages origin, CLI client and requested scopes.")
             }
-            _ => invalid_response(),
-        });
+            _ => Error::bad("The Pages authorization server rejected this request."),
+        };
+        return Err(NotConsumed(rejection));
     }
-    let reply: Tokens = serde_json::from_slice(&bytes).map_err(|_| invalid_response())?;
+    let reply: Tokens = serde_json::from_slice(&bytes).map_err(|_| Ambiguous)?;
     if !reply.token_type.eq_ignore_ascii_case("bearer")
         || !valid_token(&reply.access_token)
         || !valid_token(&reply.refresh_token)
@@ -93,7 +128,7 @@ async fn exchange(
             != scope.split(' ').collect::<BTreeSet<_>>()
         || !(1..=86400).contains(&reply.expires_in)
     {
-        return Err(invalid_response());
+        return Err(Ambiguous);
     }
     Ok(Grant {
         access_token: reply.access_token,
@@ -169,7 +204,8 @@ pub(super) async fn login(
             ("code_verifier", &verifier),
         ],
     )
-    .await?;
+    .await
+    .map_err(ExchangeFailure::login_error)?;
     if let Some(old) = previous
         && let Err(error) = revoke(&http, &origin, &old).await
     {
@@ -229,17 +265,23 @@ pub(super) async fn access_token(http: &Client, origin: &str) -> Result<String> 
         {
             new
         }
-        Err(error) if error.status.as_u16() == 401 => {
+        Err(ExchangeFailure::InvalidGrant) => {
             store.remove()?;
+            return Err(sign_in());
+        }
+        Err(ExchangeFailure::NotConsumed(error)) => {
+            grant.refreshing = false;
+            store.replace(&grant)?;
             return Err(error);
         }
-        Err(error) if error.status.is_client_error() => return Err(error),
         _ => {
-            return Err(Error::new(
+            let mut error = Error::new(
                 503,
                 "unavailable",
                 "Could not confirm token rotation. Run pages login again.",
-            ));
+            );
+            error.retryable = false;
+            return Err(error);
         }
     };
     if let Err(error) = store.replace(&rotated) {

@@ -389,7 +389,7 @@ GRANT SELECT (id,expires_at), INSERT (id,project_id,requested_by,old_owner_id,ne
 GRANT SELECT, INSERT, UPDATE, DELETE ON local_members, entra_members, oidc_flows, project_members,
     item_grants, recent_items, page_text, page_text_errors, uploads, upload_chunks, rate_windows TO pages_runtime;
 GRANT SELECT, INSERT, UPDATE (enabled) ON oauth_clients TO pages_runtime;
-GRANT SELECT, INSERT, DELETE, UPDATE (code_hash,user_id,security_version,project_ids,expires_at,redeemed_by)
+GRANT SELECT, INSERT, DELETE, UPDATE (code_hash,user_id,security_version,project_ids,expires_at,redeemed_by,state)
     ON oauth_requests TO pages_runtime;
 GRANT SELECT, INSERT, DELETE, UPDATE (rotated_at) ON oauth_tokens TO pages_runtime;
 GRANT SELECT, INSERT, DELETE ON credential_projects, view_tickets TO pages_runtime;

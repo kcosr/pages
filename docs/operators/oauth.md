@@ -15,13 +15,13 @@ Use the exact management origin as the issuer, with no trailing slash. These exa
 | `GET /.well-known/oauth-protected-resource/api/v1` | The resource is `https://pages.example.org/api/v1`. |
 | `GET /api/v1/projects` without a bearer or cookies | Look for HTTP 401 and a Bearer challenge in `WWW-Authenticate` pointing to the appropriate `resource_metadata` URL. |
 
-With trusted proxy client addresses, each source has a limit of 120 authorization requests per minute and 600 combined token and revocation requests per minute. Check the proxy address mapping if many users receive HTTP 429 together.
+Across all instances, Pages accepts up to 1,024 pending authorizations, including unredeemed codes. A decision clears the binding cookie. A completed exchange releases the slot immediately. With trusted proxy client addresses, each source has a limit of 120 authorization requests per minute and 600 combined token and revocation requests per minute. Check the proxy address mapping if many users receive HTTP 429 together.
 
 For the built-in public client `pages-cli`, run `pages login --url https://pages.example.org` and select **My pages**. Use `pages projects --url https://pages.example.org --json` to check the result. The default scopes allow browsing and submission for review. The CLI uses the REST resource.
 
 ## Register a client
 
-1. Sign in as a site administrator. Open **Settings → OAuth clients → Register client**. Registration and changes require a sign-in within the last five minutes. Dynamic registration is unavailable.
+1. Sign in as a site administrator. Open **Settings → OAuth clients → Register client**. Registration and changes require a sign-in within the last five minutes. Pages requires administrator registration so only approved callbacks and permission sets can receive authorization. Choose an MCP client that accepts a pre-registered client ID. Dynamic registration is unavailable.
 2. Choose a recognizable **Client name** of up to 100 characters and a **Client type**. The name **Pages CLI** is reserved. Use **Public** for an installed app that cannot keep a shared secret. Use **Confidential** for a server able to protect its secret. Both types must use S256 PKCE.
 3. Enter the application's exact **Redirect URI**. Use HTTPS with no fragment, embedded credentials or reserved OAuth response parameters. HTTP is limited to `127.0.0.1`, `[::1]` or `localhost`. A `localhost` callback must match exactly. A public client using HTTP on a literal loopback IP registered without a port can choose the port at runtime. The CLI registers `http://127.0.0.1/oauth/callback` and listens on a temporary port.
 4. Select the maximum **Permissions** needed and choose **Register client**. Give the client its ID. Copy a confidential client's secret directly to its protected configuration. Pages shows that secret once.
@@ -87,7 +87,7 @@ An example success response for MCP follows. Store both tokens privately. Send o
 
 Access tokens last up to 15 minutes. Before expiry, send `POST /oauth/token` with the same client authentication and form fields `grant_type=refresh_token` and `refresh_token`. Optional resource and scope fields must match the grant. Save the replacement pair atomically. Coordinate all workers using the same grant so only one refresh runs at a time.
 
-A confirmed replay of a code or refresh token revokes the grant. If a response is lost and the replacement cannot be recovered, reconnect through the browser. Check **Connected apps** for the previous grant and disconnect it if still active. The 30-day grant lifetime runs from the first exchange. Refresh preserves the credential identity for an in-progress upload. A new grant has its own identity. [Check the original receipt](../reference/errors.md#recover-a-write) before restarting an interrupted submission.
+Reusing an exchanged code or a spent refresh token revokes the grant, even if the caller changes the requested scope or callback. Pages keeps the spent digests for replay detection through the grant deadline. This design treats a lost response and theft the same once the secret has been consumed. The CLI retries on the next command when the request could not connect or was explicitly rejected before rotation. It never repeats a refresh whose outcome is unknown. If a response is lost and the replacement cannot be recovered, reconnect through the browser. Check **Connected apps** for the previous grant and disconnect it if still active. The 30-day grant lifetime runs from the first exchange. Refresh preserves the credential identity for an in-progress upload. A new grant has its own identity. [Check the original receipt](../reference/errors.md#recover-a-write) before restarting an interrupted submission.
 
 ## Revoke and recover
 

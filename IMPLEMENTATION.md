@@ -84,6 +84,12 @@ The later audits requested explicit regression evidence. The following additions
 
 The administration page reports build identity, database readiness and Microsoft state. The [error reference](docs/reference/errors.md) covers HTTP, MCP, CLI and authorization. The [UI evaluation](design/reuse.md) records the reasoning behind the current controls. The [guide](docs/guide/review.md) describes who can publish a submission and how a private working draft differs from a pending proposal.
 
+### OAuth review corrections
+
+Neon and Claude Fable checked the implementation against the revised milestone 12. The first pass identified four replay, lock ordering and cookie issues plus CLI recovery, a missing anonymous request limit and membership coverage. The corrected implementation caps pending authorizations at 1,024 per installation, clears cookies after decisions, locks both credentials in order on disconnect and retains consumed code digests until the grant deadline. Altered parameters cannot mask a spent secret. The CLI permits another attempt after a refused connection or explicit rejection. An ambiguous refresh requires new consent because the old secret may already have been spent.
+
+Administrator registration is deliberate. It limits callbacks and maximum permissions to apps approved by the operator. Clients that require dynamic registration cannot connect. Use a pre-registered public or confidential client as described in the [operator guide](docs/operators/oauth.md).
+
 ### Final audit
 
 Human acceptance of illustrations and a reader walkthrough are still open. See the [acceptance criteria](PLAN.md#final-acceptance-on-the-same-build) and [figure comparisons](docs/reference/guide-review.md).
