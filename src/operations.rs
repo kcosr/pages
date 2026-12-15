@@ -27,6 +27,116 @@ fn hash(app: &App, op: &str, input: &Value) -> Result<Vec<u8>> {
         Ok(digest(&data))
     }
 }
+/// Acquire the deterministic guard locks (`advisory` -> `site` -> `users ORDER BY id`
+/// -> `credentials ORDER BY id`) in one SQL statement before taking a fresh
+/// READ COMMITTED snapshot in `auth::recheck`.
+pub(crate) async fn lock_guard(
+    db: &mut PgConnection,
+    global: bool,
+    exclusive: bool,
+    advisory: Option<&str>,
+    users: &[Uuid],
+    creds: &[Uuid],
+) -> Result<()> {
+    let sql = match (global, exclusive) {
+        (false, false) => {
+            "WITH
+             adv AS MATERIALIZED (
+                 SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
+             ),
+             lock_site AS MATERIALIZED (
+                 SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 FOR SHARE
+             ),
+             lock_users AS MATERIALIZED (
+                 SELECT id FROM users
+                 WHERE id = ANY($2) AND (SELECT count(*) FROM lock_site) = 1
+                 ORDER BY id FOR SHARE
+             ),
+             lock_creds AS MATERIALIZED (
+                 SELECT id FROM credentials
+                 WHERE id = ANY($3) AND (SELECT count(*) FROM lock_users) >= 0
+                 ORDER BY id FOR SHARE
+             )
+             SELECT (SELECT count(*) FROM lock_site)
+                  + (SELECT count(*) FROM lock_users)
+                  + (SELECT count(*) FROM lock_creds)"
+        }
+        (true, false) => {
+            "WITH
+             adv AS MATERIALIZED (
+                 SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
+             ),
+             lock_site AS MATERIALIZED (
+                 SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 FOR UPDATE
+             ),
+             lock_users AS MATERIALIZED (
+                 SELECT id FROM users
+                 WHERE id = ANY($2) AND (SELECT count(*) FROM lock_site) = 1
+                 ORDER BY id FOR SHARE
+             ),
+             lock_creds AS MATERIALIZED (
+                 SELECT id FROM credentials
+                 WHERE id = ANY($3) AND (SELECT count(*) FROM lock_users) >= 0
+                 ORDER BY id FOR SHARE
+             )
+             SELECT (SELECT count(*) FROM lock_site)
+                  + (SELECT count(*) FROM lock_users)
+                  + (SELECT count(*) FROM lock_creds)"
+        }
+        (false, true) => {
+            "WITH
+             adv AS MATERIALIZED (
+                 SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
+             ),
+             lock_site AS MATERIALIZED (
+                 SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 FOR SHARE
+             ),
+             lock_users AS MATERIALIZED (
+                 SELECT id FROM users
+                 WHERE id = ANY($2) AND (SELECT count(*) FROM lock_site) = 1
+                 ORDER BY id FOR UPDATE
+             ),
+             lock_creds AS MATERIALIZED (
+                 SELECT id FROM credentials
+                 WHERE id = ANY($3) AND (SELECT count(*) FROM lock_users) >= 0
+                 ORDER BY id FOR UPDATE
+             )
+             SELECT (SELECT count(*) FROM lock_site)
+                  + (SELECT count(*) FROM lock_users)
+                  + (SELECT count(*) FROM lock_creds)"
+        }
+        (true, true) => {
+            "WITH
+             adv AS MATERIALIZED (
+                 SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
+             ),
+             lock_site AS MATERIALIZED (
+                 SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 FOR UPDATE
+             ),
+             lock_users AS MATERIALIZED (
+                 SELECT id FROM users
+                 WHERE id = ANY($2) AND (SELECT count(*) FROM lock_site) = 1
+                 ORDER BY id FOR UPDATE
+             ),
+             lock_creds AS MATERIALIZED (
+                 SELECT id FROM credentials
+                 WHERE id = ANY($3) AND (SELECT count(*) FROM lock_users) >= 0
+                 ORDER BY id FOR UPDATE
+             )
+             SELECT (SELECT count(*) FROM lock_site)
+                  + (SELECT count(*) FROM lock_users)
+                  + (SELECT count(*) FROM lock_creds)"
+        }
+    };
+    sqlx::query_scalar::<_, i64>(sql)
+        .bind(advisory)
+        .bind(users)
+        .bind(creds)
+        .fetch_one(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn guard(
     db: &mut PgConnection,
     a: &Actor,
@@ -36,21 +146,13 @@ pub async fn guard(
     if spec.mode == Mode::Read {
         return auth::recheck(db, a).await;
     }
-    if spec.idempotent() {
+    let advisory = if spec.idempotent() {
         let key: Uuid = parse(&input["operation_id"])?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,30))")
-            .bind(format!("{}/{}", a.user_id, key))
-            .execute(&mut *db)
-            .await?;
-    }
-    let global = spec.mode == Mode::Global;
-    sqlx::query(if global {
-        "SELECT singleton FROM site FOR UPDATE"
+        Some(format!("{}/{}", a.user_id, key))
     } else {
-        "SELECT singleton FROM site FOR SHARE"
-    })
-    .fetch_one(&mut *db)
-    .await?;
+        None
+    };
+    let global = spec.mode == Mode::Global;
     let exclusive = matches!(
         spec.name,
         "start_upload" | "password" | "revoke_token" | "disconnect"
@@ -59,30 +161,52 @@ pub async fn guard(
     let mut creds = vec![a.credential_id];
     if matches!(spec.name, "publish" | "reject") {
         let submission: Uuid = parse(&input["submission_id"])?;
-        if let Some((user,cred))=sqlx::query_as::<_,(Uuid,Uuid)>("SELECT c.user_id,c.id FROM submissions s JOIN credentials c ON c.id=s.submitted_by WHERE s.id=$1")
-            .bind(submission).fetch_optional(&mut *db).await?{
-            users.push(user);creds.push(cred);
+        // Lock advisory + site first, then resolve the author's user/credential
+        // before taking ordered user and credential locks in one statement.
+        if let Some((user, cred)) = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "WITH
+             adv AS MATERIALIZED (
+                 SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
+             ),
+             lock_site AS MATERIALIZED (
+                 SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 FOR SHARE
+             )
+             SELECT c.user_id, c.id
+             FROM submissions s JOIN credentials c ON c.id = s.submitted_by
+             WHERE s.id = $2 AND (SELECT count(*) FROM lock_site) = 1",
+        )
+        .bind(advisory.as_deref())
+        .bind(submission)
+        .fetch_optional(&mut *db)
+        .await?
+        {
+            users.push(user);
+            creds.push(cred);
         }
+        sqlx::query_scalar::<_, i64>(
+            "WITH
+             lock_users AS MATERIALIZED (
+                 SELECT id FROM users WHERE id = ANY($1) ORDER BY id FOR SHARE
+             ),
+             lock_creds AS MATERIALIZED (
+                 SELECT id FROM credentials
+                 WHERE id = ANY($2) AND (SELECT count(*) FROM lock_users) >= 0
+                 ORDER BY id FOR SHARE
+             )
+             SELECT (SELECT count(*) FROM lock_users) + (SELECT count(*) FROM lock_creds)",
+        )
+        .bind(&users)
+        .bind(&creds)
+        .fetch_one(&mut *db)
+        .await?;
+        return auth::recheck(db, a).await;
     }
-    let select = if exclusive {
-        "SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR UPDATE"
-    } else {
-        "SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR SHARE"
-    };
-    sqlx::query(select).bind(users).fetch_all(&mut *db).await?;
     match spec.name {
         "revoke_token" => creds.push(parse(&input["token_id"])?),
         "disconnect" => creds.push(parse(&input["id"])?),
         _ => (),
     }
-    sqlx::query(if exclusive {
-        "SELECT id FROM credentials WHERE id=ANY($1) ORDER BY id FOR UPDATE"
-    } else {
-        "SELECT id FROM credentials WHERE id=ANY($1) ORDER BY id FOR SHARE"
-    })
-    .bind(creds)
-    .fetch_all(&mut *db)
-    .await?;
+    lock_guard(db, global, exclusive, advisory.as_deref(), &users, &creds).await?;
     auth::recheck(db, a).await
 }
 

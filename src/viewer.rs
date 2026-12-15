@@ -360,20 +360,22 @@ async fn issue(db: &mut PgConnection, target: Target, session: Option<Uuid>) -> 
 /// capability. The outer management router checks Origin and cookie CSRF.
 pub async fn view(app: &App, actor: Option<&Actor>, op: &str, input: &Value) -> Result<Value> {
     let mut db = app.pool.begin().await?;
-    sqlx::query("SELECT singleton FROM site FOR SHARE")
-        .fetch_one(&mut *db)
-        .await?;
     if let Some(actor) = actor {
         actor.require_session()?;
-        sqlx::query("SELECT id FROM users WHERE id=$1 FOR SHARE")
-            .bind(actor.user_id)
-            .fetch_one(&mut *db)
-            .await?;
-        sqlx::query("SELECT id FROM credentials WHERE id=$1 FOR SHARE")
-            .bind(actor.credential_id)
-            .fetch_one(&mut *db)
-            .await?;
+        crate::operations::lock_guard(
+            &mut db,
+            false,
+            false,
+            None,
+            &[actor.user_id],
+            &[actor.credential_id],
+        )
+        .await?;
         auth::recheck(&mut db, actor).await?;
+    } else {
+        sqlx::query("SELECT singleton FROM site FOR SHARE")
+            .fetch_one(&mut *db)
+            .await?;
     }
     let session = actor.map(|a| a.credential_id);
     let ticket = match op {

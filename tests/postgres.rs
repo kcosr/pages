@@ -884,3 +884,91 @@ async fn db_commands_install_verify_and_require_separate_roles() {
         assert!(postgres::options(unsafe_url).is_err());
     }
 }
+
+#[tokio::test]
+async fn consolidated_guard_locks_all_rows_and_fences_concurrent_revocation() {
+    let pg = Postgres::new().await;
+    seed(&pg).await;
+    let login_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT authenticated_at FROM credentials WHERE id=$1")
+            .bind(id(4))
+            .fetch_one(&pg.runtime)
+            .await
+            .unwrap();
+    let actor = pages::Actor {
+        user_id: id(1),
+        credential_id: id(4),
+        session: true,
+        oauth: None,
+        admin: true,
+        multi_user: true,
+        scopes: Vec::new(),
+        projects: Vec::new(),
+        login_at,
+    };
+    let spec = pages::registry::lookup("create_folder").unwrap();
+    let op_id = Uuid::new_v4();
+    // 1. Verify guard holds row locks on site, users, and credentials simultaneously.
+    let mut held = pg.runtime.begin().await.unwrap();
+    pages::operations::guard(
+        &mut held,
+        &actor,
+        spec,
+        &serde_json::json!({"operation_id": op_id}),
+    )
+    .await
+    .unwrap();
+    let mut probe = pg.runtime.begin().await.unwrap();
+    for lock_check in [
+        "SELECT singleton FROM site FOR UPDATE NOWAIT",
+        "SELECT id FROM users WHERE id='00000000-0000-0000-0000-000000000001' FOR UPDATE NOWAIT",
+        "SELECT id FROM credentials WHERE id='00000000-0000-0000-0000-000000000004' FOR UPDATE NOWAIT",
+    ] {
+        let err = sqlx::query(lock_check)
+            .fetch_one(&mut *probe)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().code().as_deref(),
+            Some("55P03"),
+            "expected NOWAIT lock contention for {lock_check}"
+        );
+        probe.rollback().await.unwrap();
+        probe = pg.runtime.begin().await.unwrap();
+    }
+    probe.rollback().await.unwrap();
+    held.rollback().await.unwrap();
+
+    // 2. Verify a concurrent user invalidation blocks guard() until commit, and
+    // the fresh READ COMMITTED recheck immediately rejects the credential.
+    let mut revoker = pg.runtime.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(id(1))
+        .fetch_one(&mut *revoker)
+        .await
+        .unwrap();
+    let pool = pg.runtime.clone();
+    let waiter = tokio::spawn(async move {
+        let mut tx = pool.begin().await.unwrap();
+        let res = pages::operations::guard(
+            &mut tx,
+            &actor,
+            spec,
+            &serde_json::json!({"operation_id": Uuid::new_v4()}),
+        )
+        .await;
+        let _ = tx.rollback().await;
+        res
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(
+        !waiter.is_finished(),
+        "guard must block on users FOR UPDATE"
+    );
+    pages::auth::invalidate(&mut revoker, id(1), "test_revoke")
+        .await
+        .unwrap();
+    revoker.commit().await.unwrap();
+    let err = waiter.await.unwrap().unwrap_err();
+    assert_eq!(err.status.as_u16(), 401);
+}
