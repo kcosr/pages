@@ -80,5 +80,10 @@ case "${1:-}" in
     run_tests --test publishing indexing::
     npm run guide:capture --prefix web -- --check search
     ;;
+  14)
+    run_tests --test publishing editor::
+    run_tests --test publishing_http
+    npm run guide:capture --prefix web -- --check editing
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
