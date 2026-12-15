@@ -35,5 +35,10 @@ case "${1:-}" in
     run_tests --test publishing receipts::
     npm run guide:capture --prefix web -- --check publishing
     ;;
+  05)
+    run_tests --test viewer
+    export PAGES_BROWSER_ENGINES=${PAGES_BROWSER_ENGINES:-chromium,firefox,webkit}
+    browser_scenario browser
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
