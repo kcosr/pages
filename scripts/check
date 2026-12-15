@@ -60,5 +60,10 @@ case "${1:-}" in
     run_tests --test people --test audit
     npm run guide:capture --prefix web -- --check teams
     ;;
+  10)
+    run_tests --test sharing
+    browser_scenario team
+    npm run guide:capture --prefix web -- --check sharing
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
