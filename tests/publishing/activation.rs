@@ -14,7 +14,7 @@ async fn racing_saves_allocate_unique_versions_and_only_one_activation_wins() {
     assert_eq!(saved[1]["version_no"], 3);
     assert_ne!(saved[0]["submission_id"], saved[1]["submission_id"]);
     for version in &saved {
-        assert_eq!(version["live_revision"], 1);
+        assert_eq!(version["active_version"], 1);
         assert_eq!(version["status"], "saved");
     }
     let (a, b) = tokio::join!(
@@ -114,7 +114,7 @@ async fn queued_activation_rechecks_editor_access_and_author_security() {
         ("version_detail", target(&candidate)),
         ("submission_files", target(&candidate)),
         ("list_versions", json!({"page_id":id(9)})),
-        ("read_page_files", json!({"page_id":id(9),"revision":2})),
+        ("read_page_files", json!({"page_id":id(9),"version_no":2})),
         (
             "create_version",
             update(&candidate, Some(1), "No permission"),
@@ -148,7 +148,7 @@ async fn queued_activation_rechecks_editor_access_and_author_security() {
     let seen = detail(&app, &owner, &candidate).await;
     assert_eq!(seen["status"], "saved");
     assert_eq!(seen["can_activate"], false);
-    assert_eq!(seen["live_revision"], 1);
+    assert_eq!(seen["active_version"], 1);
     assert_eq!(seen["activation_no"], 1);
     // A human can still roll back to the already public first version, even
     // though it was originally supplied by the same now-revoked agent.

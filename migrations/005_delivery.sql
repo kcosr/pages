@@ -13,7 +13,7 @@ CREATE TABLE share_links (
     UNIQUE (id, restricted),
     UNIQUE (page_id, id, restricted),
     FOREIGN KEY (page_id, listed) REFERENCES page_heads (page_id, listed),
-    FOREIGN KEY (page_id, snapshot_no) REFERENCES publications (page_id, revision_no),
+    FOREIGN KEY (page_id, snapshot_no) REFERENCES publications (page_id, version_no),
     CHECK (expires_at > created_at)
 );
 CREATE INDEX active_links ON share_links (page_id) WHERE revoked_at IS NULL;
@@ -29,22 +29,22 @@ CREATE TABLE link_recipients (
 CREATE TABLE view_tickets (
     secret_hash hash32 PRIMARY KEY,
     page_id uuid NOT NULL REFERENCES page_heads,
-    revision_no bigint,
+    version_no bigint,
     draft_id uuid,
     session_id uuid,
     session_kind credential_kind NOT NULL DEFAULT 'session' CHECK (session_kind = 'session'),
     link_id uuid,
     link_restricted boolean,
-    history boolean NOT NULL DEFAULT false CHECK (NOT history OR (link_id IS NULL AND revision_no IS NOT NULL)),
+    history boolean NOT NULL DEFAULT false CHECK (NOT history OR (link_id IS NULL AND version_no IS NOT NULL)),
     issued_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL,
-    FOREIGN KEY (page_id, revision_no) REFERENCES publications (page_id, revision_no),
+    FOREIGN KEY (page_id, version_no) REFERENCES publications (page_id, version_no),
     FOREIGN KEY (page_id, draft_id) REFERENCES submissions (page_id, id),
     FOREIGN KEY (session_id, session_kind) REFERENCES credentials (id, kind),
     FOREIGN KEY (page_id, link_id, link_restricted) REFERENCES share_links (page_id, id, restricted),
     CHECK ((link_id IS NULL) = (link_restricted IS NULL)),
     CHECK (link_restricted IS NOT TRUE OR session_id IS NOT NULL),
-    CHECK (num_nonnulls(revision_no, draft_id) = 1),
+    CHECK (num_nonnulls(version_no, draft_id) = 1),
     CHECK (session_id IS NOT NULL OR link_id IS NOT NULL),
     CHECK (link_id IS NULL OR draft_id IS NULL),
     CHECK (expires_at > issued_at)
@@ -54,23 +54,23 @@ CREATE INDEX ticket_expiry ON view_tickets (expires_at);
 -- Optional page text, populated only for the current publication when enabled.
 CREATE TABLE page_text (
     page_id uuid PRIMARY KEY,
-    revision_no bigint NOT NULL,
+    version_no bigint NOT NULL,
     body text NOT NULL CHECK (octet_length(body) <= 262144),
     folded text NOT NULL CHECK (octet_length(folded) <= 786432),
     document tsvector GENERATED ALWAYS AS (to_tsvector('simple', folded)) STORED,
-    FOREIGN KEY (page_id, revision_no) REFERENCES page_heads (page_id, live_no)
+    FOREIGN KEY (page_id, version_no) REFERENCES page_heads (page_id, active_version)
         DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX published_words ON page_text USING gin (document);
 CREATE TABLE page_text_errors (
     page_id uuid PRIMARY KEY,
-    revision_no bigint NOT NULL CHECK (revision_no > 0),
+    version_no bigint NOT NULL CHECK (version_no > 0),
     generation bigint NOT NULL CHECK (generation > 0),
     attempts integer NOT NULL CHECK (attempts BETWEEN 1 AND 20),
     last_attempt_at timestamptz NOT NULL,
     retry_at timestamptz NOT NULL,
     reason text NOT NULL CHECK (reason IN ('extraction','write')),
-    FOREIGN KEY (page_id,revision_no) REFERENCES publications (page_id,revision_no) ON DELETE CASCADE
+    FOREIGN KEY (page_id,version_no) REFERENCES publications (page_id,version_no) ON DELETE CASCADE
 );
 CREATE INDEX page_text_retries ON page_text_errors (retry_at);
 
@@ -140,7 +140,11 @@ CREATE TABLE recovery_requests (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     project_id uuid NOT NULL REFERENCES projects,
     requested_by uuid NOT NULL REFERENCES users,
+    -- The custodian guards the original account version. Preserve all
+    -- affected owners for inspection even after the project changes hands.
     old_owner_id uuid NOT NULL REFERENCES users,
+    old_owner_ids uuid[] NOT NULL CHECK (array_position(old_owner_ids,NULL) IS NULL
+                                         AND old_owner_id = ANY(old_owner_ids)),
     new_owner_id uuid NOT NULL REFERENCES users,
     kind text NOT NULL CHECK (kind IN ('reassign','convert')),
     reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 2000),
@@ -157,12 +161,12 @@ CREATE TABLE recovery_requests (
     state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','applied','rejected','cancelled')),
     decided_by uuid REFERENCES users,
     decided_at timestamptz,
-    CHECK (old_owner_id <> new_owner_id),
+    CHECK (new_owner_id <> ALL(old_owner_ids)),
     CHECK (expires_at > created_at),
     CHECK (kind <> 'convert' OR length(btrim(coalesce("authorization", ''))) > 0),
     CHECK ((state = 'pending') = (decided_at IS NULL)),
     CHECK ((state = 'pending') = (decided_by IS NULL)),
-    CHECK (decided_by <> requested_by AND decided_by <> new_owner_id)
+    CHECK (decided_by <> requested_by AND decided_by <> new_owner_id AND decided_by <> ALL(old_owner_ids))
 );
 CREATE INDEX recovery_by_project ON recovery_requests (project_id, state);
 

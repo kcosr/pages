@@ -21,7 +21,7 @@ export type Item = {
   version: number
   project_id: string | null
   parent_id: string | null
-  live_no: number | null
+  active_version: number | null
   activation_no: number
   role: Role
   path: Segment[]
@@ -40,7 +40,7 @@ export type Batch = Pick<Item, 'title' | 'id' | 'kind' | 'parent_id'> & {
 }
 export type Destination = { project_id: string | null; parent_id: string | null; title: string }
 export type TrashItem = Pick<Item, 'id' | 'project_id' | 'title' | 'version'>
-export type HistoryTarget = Pick<Item, 'id' | 'title' | 'live_no' | 'live_withdrawn' | 'allowed_actions'>
+export type HistoryTarget = Pick<Item, 'id' | 'title' | 'active_version' | 'live_withdrawn' | 'allowed_actions'>
 export type Modal =
   | { type: 'policy'; target: PolicyTarget }
   | { type: 'history'; item: HistoryTarget }
@@ -55,14 +55,14 @@ export type Path = {
   url: string
   id: string
   type: string
-  revision: number | undefined
+  versionNo: number | undefined
   source?: string
   copy?: string
   parent?: string
   project?: string
 }
 export function parsePath(): Path {
-  const [, type, id, detail, revision] = location.pathname.split('/')
+  const [, type, id, detail, versionNo] = location.pathname.split('/')
   const params = new URLSearchParams(location.search)
   // Keep resource identifiers opaque and confined to a single path segment.
   const fields = [id, params.get('draft'), params.get('folder'), params.get('project')]
@@ -75,14 +75,14 @@ export function parsePath(): Path {
       (type === 'p' &&
         (detail === 'edit' ||
           (detail === 'history' &&
-            !!revision &&
-            /^[1-9][0-9]*$/.test(revision) &&
-            Number.isSafeInteger(Number(revision))))))
+            !!versionNo &&
+            /^[1-9][0-9]*$/.test(versionNo) &&
+            Number.isSafeInteger(Number(versionNo))))))
   return {
     type: !valid ? 'unavailable' : type === 'p' && detail === 'edit' ? 'editor' : type || 'home',
     url: location.pathname + location.search,
     id: id ?? '',
-    revision: detail === 'history' ? Number(revision) : undefined,
+    versionNo: detail === 'history' ? Number(versionNo) : undefined,
     copy: version ?? undefined,
     source: params.get('draft') ?? undefined,
     parent: params.get('folder') ?? undefined,

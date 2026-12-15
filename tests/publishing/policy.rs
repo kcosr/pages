@@ -122,7 +122,7 @@ async fn nearest_policy_applies_to_unactivated_pages_and_is_rechecked_at_activat
     .await
     .unwrap();
     assert_eq!(second["status"], "saved");
-    assert_eq!(second["live_revision"], 1);
+    assert_eq!(second["active_version"], 1);
     item_policy(&app, &owner, page, "inherit").await;
     denied(&app, &agent, &second).await;
     item_policy(&app, &owner, id(8), "inherit").await;

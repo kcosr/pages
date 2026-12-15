@@ -15,10 +15,10 @@ test('generated operations separate path, query and body', async () => {
   await callAgent(
     async (method, path, body) => {
       assert.equal(method, 'GET')
-      assert.equal(path, '/pages/abc/files?path=folder%2Fdata.json&revision=2')
+      assert.equal(path, '/pages/abc/files?path=folder%2Fdata.json&version_no=2')
       assert.equal(body, undefined)
     },
     'read_page_files',
-    { page_id: 'abc', path: 'folder/data.json', revision: 2 },
+    { page_id: 'abc', path: 'folder/data.json', version_no: 2 },
   )
 })

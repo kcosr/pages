@@ -50,8 +50,21 @@ async fn versions_and_activations_have_independent_order_and_rollback_never_copi
             first["submission_id"].as_str().unwrap()
         )
     );
-    assert!(first["live_revision"].is_null() && first["viewer_url"].is_null());
+    assert!(first["active_version"].is_null() && first["viewer_url"].is_null());
     assert!(!listed().await);
+    for caller in [&owner, &agent] {
+        assert_eq!(
+            call(&app, caller, "get_page", key.clone())
+                .await
+                .unwrap_err()
+                .status,
+            404
+        );
+        let versions = history(&app, caller, &first).await;
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0]["version_no"], 1);
+        assert!(versions[0]["active_version"].is_null());
+    }
     let inactive = call(&app, &owner, "drafts", json!({"status":"saved"}))
         .await
         .unwrap();
@@ -83,18 +96,18 @@ async fn versions_and_activations_have_independent_order_and_rollback_never_copi
     .await
     .unwrap();
     assert_eq!(third["version_no"], 3);
-    assert_eq!(third["base_revision"], 2);
-    assert_eq!(third["live_revision"], 2);
+    assert_eq!(third["base_version"], 2);
+    assert_eq!(third["active_version"], 2);
     assert_eq!(third["activation_no"], 1);
     assert_eq!(
-        call(&app, &owner, "get_page", key.clone()).await.unwrap()["live_no"],
+        call(&app, &owner, "get_page", key.clone()).await.unwrap()["active_version"],
         2
     );
     let bytes = call(
         &app,
         &agent,
         "read_page_files",
-        json!({"page_id":page_id,"revision":3,"path":"index.html"}),
+        json!({"page_id":page_id,"version_no":3,"path":"index.html"}),
     )
     .await
     .unwrap();
@@ -112,7 +125,7 @@ async fn versions_and_activations_have_independent_order_and_rollback_never_copi
     )
     .await
     .unwrap_err();
-    assert_eq!(stale.code, "revision_conflict");
+    assert_eq!(stale.code, "active_version_conflict");
     let fourth = call(
         &app,
         &agent,
@@ -122,10 +135,10 @@ async fn versions_and_activations_have_independent_order_and_rollback_never_copi
     .await
     .unwrap();
     assert_eq!(fourth["version_no"], 4);
-    assert_eq!(fourth["live_revision"], 2);
+    assert_eq!(fourth["active_version"], 2);
     assert_eq!(fourth["activation_no"], 3);
     let metadata = call(&app, &agent, "get_page", key.clone()).await.unwrap();
-    assert_eq!(metadata["live_no"], 2);
+    assert_eq!(metadata["active_version"], 2);
     assert_eq!(metadata["activation_no"], 3);
     let versions = pages(&app, &agent, &first, "list_versions").await;
     assert_eq!(versions.len(), 4);
@@ -135,12 +148,12 @@ async fn versions_and_activations_have_independent_order_and_rollback_never_copi
         (&second, "active"),
         (&first, "saved"),
     ]) {
-        assert_eq!(row["revision"], original["version_no"]);
+        assert_eq!(row["version_no"], original["version_no"]);
         assert_eq!(row["submission_id"], original["submission_id"]);
         assert_eq!(row["manifest_hash"], original["manifest_hash"]);
         assert_eq!(row["agent"], original["agent"]);
         assert_eq!(row["credential"], original["credential"]);
-        assert_eq!(row["live_revision"], 2);
+        assert_eq!(row["active_version"], 2);
         assert_eq!(row["activation_no"], 3);
         assert_eq!(row["status"], state);
     }
@@ -171,7 +184,7 @@ async fn versions_and_activations_have_independent_order_and_rollback_never_copi
     .unwrap();
     assert_eq!(counts, (4, 2, 3));
     let indexed: (i64, String) =
-        sqlx::query_as("SELECT revision_no,body FROM page_text WHERE page_id=$1")
+        sqlx::query_as("SELECT version_no,body FROM page_text WHERE page_id=$1")
             .bind(page_id)
             .fetch_one(&pg.runtime)
             .await
@@ -205,26 +218,26 @@ async fn withdrawing_identical_packages_covers_every_activation_and_prevents_reu
     assert_eq!(alias["manifest_hash"], page["manifest_hash"]);
     activate(&app, &owner, &page, 3, 2).await;
     activate(&app, &owner, &page, 1, 3).await;
-    for revision in [Some(1i64), Some(2), Some(3), None] {
+    for version_no in [Some(1i64), Some(2), Some(3), None] {
         sqlx::query(
             "INSERT INTO share_links(page_id,secret_hash,restricted,snapshot_no,created_by)
             VALUES($1,$2,false,$3,$4)",
         )
         .bind(page_id)
         .bind(digest(Uuid::new_v4().as_bytes()))
-        .bind(revision)
+        .bind(version_no)
         .bind(owner.user_id)
         .execute(&pg.runtime)
         .await
         .unwrap();
     }
-    let target = json!({"page_id":page_id,"revision":3});
+    let target = json!({"page_id":page_id,"version_no":3});
     let preview = call(&app, &owner, "withdraw_preview", target.clone())
         .await
         .unwrap();
-    assert_eq!(preview["revisions"], json!([1, 3]));
+    assert_eq!(preview["versions"], json!([1, 3]));
     assert_eq!(preview["link_count"], 3);
-    let mut withdraw = json!({"operation_id":Uuid::new_v4(),"page_id":page_id,"revision":3,
+    let mut withdraw = json!({"operation_id":Uuid::new_v4(),"page_id":page_id,"version_no":3,
         "reason":"Remove unwanted data","preconditions":preview["preconditions"]});
     assert_eq!(
         call(&app, &agent, "withdraw", withdraw.clone())
@@ -262,15 +275,15 @@ async fn withdrawing_identical_packages_covers_every_activation_and_prevents_reu
     .await
     .unwrap();
     assert_eq!(counts, (0, 1));
-    for revision in 1..=3 {
+    for version_no in 1..=3 {
         let read = call(
             &app,
             &agent,
             "read_page_files",
-            json!({"page_id":page_id,"revision":revision}),
+            json!({"page_id":page_id,"version_no":version_no}),
         )
         .await;
-        assert_eq!(read.is_ok(), revision == 2);
+        assert_eq!(read.is_ok(), version_no == 2);
     }
     assert!(
         call(&app, &owner, "activate_version", activation(&page, 3, 4))
@@ -384,13 +397,13 @@ async fn agent_source_access_uses_version_number_editor_rights_and_current_proje
 
     let rows = history(&app, &reader, &page).await;
     assert_eq!(rows.len(), 3);
-    let files = |revision: i64| json!({"page_id":id(9),"revision":revision});
+    let files = |version_no: i64| json!({"page_id":id(9),"version_no":version_no});
     for (row, (number, state, expected)) in rows.iter().zip([
         (3, "saved", "New entry"),
         (2, "active", "Current entry"),
         (1, "previous", "<h1>Common content</h1>"),
     ]) {
-        assert_eq!(row["revision"], number);
+        assert_eq!(row["version_no"], number);
         assert_eq!(row["status"], state);
         let manifest = call(&app, &reader, "read_page_files", files(number))
             .await
@@ -457,7 +470,7 @@ async fn agent_source_access_uses_version_number_editor_rights_and_current_proje
         &app,
         &owner,
         "withdraw",
-        json!({"page_id":id(9),"revision":1,"operation_id":Uuid::new_v4(),
+        json!({"page_id":id(9),"version_no":1,"operation_id":Uuid::new_v4(),
         "reason":"Withdraw an old entry","preconditions":preview["preconditions"]}),
     )
     .await
@@ -489,4 +502,64 @@ async fn agent_source_access_uses_version_number_editor_rights_and_current_proje
             .status,
         403
     );
+}
+
+#[tokio::test]
+async fn second_editors_agent_can_target_a_saved_version_but_never_a_private_working_copy() {
+    let (_pg, app, owner, _) = setup().await;
+    let editor = secondary(&app).await;
+    let writer = token(&app, &editor, id(6), &["source", "submit"]).await;
+    let mut input = create("Shared notes");
+    input["parent_id"] = json!(id(8));
+    let work = call(&app, &owner, "editor_save", input).await.unwrap();
+    let upload = || {
+        json!({"operation_id":Uuid::new_v4(), "project_id":id(6), "target_page_id":work["page_id"],
+        "manifest":[{"path":"index.html","size":5,"sha256":hex::encode(digest(b"hello"))}]})
+    };
+    for (op, req) in [
+        ("create_version", update(&work, None, "Agent")),
+        ("start_upload", upload()),
+    ] {
+        assert_eq!(call(&app, &writer, op, req).await.unwrap_err().status, 404);
+    }
+    let saved = call(&app, &owner, "editor_version", editor_version(&work, false))
+        .await
+        .unwrap();
+    assert_eq!(history(&app, &writer, &saved).await.len(), 1);
+    let started = call(&app, &writer, "start_upload", upload()).await.unwrap();
+    assert!(started["upload_id"].is_string());
+    let next = call(
+        &app,
+        &writer,
+        "create_version",
+        update(&work, None, "Agent"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(next["version_no"], 2);
+    assert_eq!(next["status"], "saved");
+    assert!(next["active_version"].is_null());
+    assert_eq!(next["can_activate"], false);
+}
+
+#[tokio::test]
+async fn unlisted_owner_actions_match_available_policy_and_publication_targets() {
+    let (_pg, app, owner, _) = setup().await;
+    let saved = call(&app, &owner, "create_page", create("Unlisted"))
+        .await
+        .unwrap();
+    assert_eq!(saved["can_withdraw"], false);
+    assert_eq!(saved["can_manage_policy"], true);
+    let discarded = call(&app, &owner, "discard_version", discard(&saved))
+        .await
+        .unwrap();
+    for result in [discarded, detail(&app, &owner, &saved).await] {
+        assert_eq!(result["status"], "discarded");
+        assert_eq!(result["can_manage_policy"], false);
+        assert_eq!(result["can_withdraw"], false);
+        assert_eq!(result["can_trash"], true);
+    }
+    let active = active_page(&app, &owner, &owner, create("Listed")).await;
+    assert_eq!(active["can_manage_policy"], true);
+    assert_eq!(active["can_withdraw"], true);
 }

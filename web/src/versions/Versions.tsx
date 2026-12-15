@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { ArrowLeft, Bot, ChevronRight, Eye, FilePenLine, History, Layers, ShieldAlert, Trash2 } from 'lucide-react'
 import { mutate, query } from '../app/api'
 import { useApp } from '../app/model'
@@ -98,8 +98,8 @@ export function Drafts() {
                 <span className="sub touch-hide">
                   {row.status === 'working'
                     ? 'Continue draft'
-                    : row.live_revision
-                      ? 'Active v' + row.live_revision
+                    : row.active_version
+                      ? 'Active v' + row.active_version
                       : 'New page'}
                 </span>
                 <ChevronRight />
@@ -115,16 +115,50 @@ export function Drafts() {
 }
 
 export function VersionScreen() {
-  const { route, go, open, refresh, change } = useApp()
-  const [modal, set] = useState<'preview' | 'activate' | 'discard'>()
-  const task = useAction()
+  const { route, change } = useApp()
   const source = useRead<Numbered>(detail(route.id), change)
   const version = source.data
   if (!version) return source.status
+
+  // Keep the current preview, file readers and focus on an unchanged refresh.
+  // A changed activation or access decision must invalidate pending actions
+  // instead of silently changing the counter a person is about to confirm.
+  const snapshot = JSON.stringify([
+    version.submission_id,
+    version.status,
+    version.withdrawn,
+    version.live_withdrawn,
+    version.activation_no,
+    version.expected_version,
+    version.can_edit,
+    version.can_activate,
+    version.can_discard,
+    version.can_manage_policy,
+    version.can_withdraw,
+    version.can_trash,
+    version.audience,
+  ])
+  return <VersionDetails key={snapshot} version={version} checking={source.refreshing} retry={source.retry} />
+}
+
+function VersionDetails({
+  version,
+  checking,
+  retry,
+}: {
+  version: Numbered
+  checking: boolean
+  retry: () => void
+}) {
+  const { go, open, refresh } = useApp()
+  const [modal, set] = useState<'preview' | 'activate' | 'discard'>()
+  const task = useAction()
+  // History, policy and Trash dialogs live above this component in the shell.
+  useLayoutEffect(() => () => open(null), [open])
   const discarded = version.status === 'discarded'
   const unavailable = discarded || version.withdrawn
   const current = version.status === 'active'
-  const active = version.live_revision && !version.live_withdrawn
+  const active = version.active_version && !version.live_withdrawn
   function close() {
     task.clear()
     set(undefined)
@@ -152,9 +186,9 @@ export function VersionScreen() {
           date={version.submitted_at}
         />
         <small>
-          {version.base_revision ? 'Based on v' + version.base_revision : 'New page'} ·{' '}
+          {version.base_version ? 'Based on v' + version.base_version : 'New page'} ·{' '}
           {active
-            ? 'Active v' + version.live_revision
+            ? 'Active v' + version.active_version
             : version.live_withdrawn
               ? 'Active version withdrawn'
               : 'No active version'}
@@ -191,29 +225,31 @@ export function VersionScreen() {
             Edit a copy
           </button>
         )}
-        <button
-          onClick={() =>
-            open({
-              type: 'history',
-              item: {
-                id: version.page_id,
-                title: version.title,
-                live_no: version.live_revision,
-                live_withdrawn: version.live_withdrawn,
-                allowed_actions: [
-                  ...(version.can_withdraw ? ['withdraw'] : []),
-                  ...(version.can_edit ? ['activate'] : []),
-                ],
-              },
-            })
-          }
-        >
-          <History />
-          Version history
-        </button>
+        {(!discarded || version.active_version !== null) && (
+          <button
+            onClick={() =>
+              open({
+                type: 'history',
+                item: {
+                  id: version.page_id,
+                  title: version.title,
+                  active_version: version.active_version,
+                  live_withdrawn: version.live_withdrawn,
+                  allowed_actions: [
+                    ...(version.can_withdraw ? ['withdraw'] : []),
+                    ...(version.can_edit ? ['activate'] : []),
+                  ],
+                },
+              })
+            }
+          >
+            <History />
+            Version history
+          </button>
+        )}
         {!!active && <button onClick={() => go('/p/' + version.page_id)}>Open current</button>}
         {!unavailable && version.can_activate && !current && (
-          <button className="primary" disabled={source.refreshing} onClick={() => set('activate')}>
+          <button className="primary" aria-disabled={checking} onClick={() => !checking && set('activate')}>
             Activate
           </button>
         )}
@@ -221,7 +257,7 @@ export function VersionScreen() {
       {!unavailable && !current && <Audience version={version} />}
       {!unavailable && version.files && (
         <section className="stack compact">
-          <h2>{active && !current ? 'Compare with active v' + version.live_revision : 'Source files'}</h2>
+          <h2>{active && !current ? 'Compare with active v' + version.active_version : 'Source files'}</h2>
           <small>Check the source before running a preview. Large text files show a partial comparison.</small>
           {version.files.map((file) => (
             <Changes
@@ -232,7 +268,7 @@ export function VersionScreen() {
               before={
                 file.old_size != null && file.old_sha256 && active
                   ? {
-                      url: query('/pages/' + version.page_id + '/files', { revision: version.live_revision }),
+                      url: query('/pages/' + version.page_id + '/files', { version_no: version.active_version }),
                       file: { path: file.path, size: file.old_size, sha256: file.old_sha256 },
                     }
                   : undefined
@@ -263,7 +299,7 @@ export function VersionScreen() {
             Discard version
           </button>
         )}
-        {version.can_trash && !version.live_revision && (
+        {version.can_trash && !version.active_version && (
           <button
             className="danger"
             onClick={() =>
@@ -289,7 +325,7 @@ export function VersionScreen() {
             target={
               version.status === 'saved'
                 ? { submission_id: version.submission_id }
-                : { page_id: version.page_id, revision: version.version_no }
+                : { page_id: version.page_id, version_no: version.version_no }
             }
           />
         </Dialog>
@@ -297,10 +333,11 @@ export function VersionScreen() {
       {modal === 'activate' && (
         <ActivateDialog
           version={version}
+          checking={checking}
           close={close}
           reload={() => {
             close()
-            source.retry()
+            retry()
           }}
         />
       )}
@@ -319,7 +356,9 @@ export function VersionScreen() {
               <button
                 className="primary danger"
                 disabled={task.busy}
+                aria-disabled={checking || task.busy}
                 onClick={() =>
+                  !checking &&
                   task.run(async () => {
                     await mutate('/submissions/' + version.submission_id + '/discard', {})
                     go('/drafts', true)

@@ -14,12 +14,12 @@ export async function capture({ page, figure, api, agent, guide, folder, project
   const base = '/pages/' + guide.page_id
   const version = await agent(base + '/versions', {
     files,
-    expected_revision: 1,
+    expected_active_version: 1,
     message: 'Use 20 seconds for each exposure in the calculator.',
   })
   assert.equal(version.status, 'saved')
   assert.equal(version.version_no, 2)
-  assert.equal((await api(base)).live_no, 1)
+  assert.equal((await api(base)).active_version, 1)
   await page.setViewportSize({ width: 390, height: 844 })
   await button('Management menu').click()
   await figure(page, 'versions/mobile', [button('Drafts', dialog)])
@@ -89,7 +89,7 @@ export async function capture({ page, figure, api, agent, guide, folder, project
   await button('Activate v2').click()
   const field = page.frameLocator('iframe').locator('main[data-ready="true"]')
   await field.waitFor()
-  assert.equal((await api(base)).live_no, 2)
+  assert.equal((await api(base)).active_version, 2)
   await page.locator('.toast').waitFor({ state: 'hidden' })
   await button('Version history').click()
   await row(2).getByText('Active', { exact: true }).waitFor()
@@ -123,7 +123,7 @@ export async function capture({ page, figure, api, agent, guide, folder, project
   await field.waitFor()
   await field.getByRole('button', { name: 'Calculate' }).click()
   await field.getByText('45 seconds', { exact: true }).waitFor()
-  assert.equal((await api(base)).live_no, 1)
+  assert.equal((await api(base)).active_version, 1)
   const { items } = await api(base + '/activations')
   assert.deepEqual(
     items.map((item) => item.version_no),
@@ -152,7 +152,7 @@ export async function capture({ page, figure, api, agent, guide, folder, project
   const text = JSON.stringify({ exposure: 20, notes, total: 3600 }, null, 2)
   const longer = await agent(base + '/versions', {
     files: files.map((f) => (f.path === 'data.json' ? { path: f.path, text } : f)),
-    expected_revision: 1,
+    expected_active_version: 1,
     message: 'Include the full observing log.',
   })
   assert.equal(longer.version_no, 3)
@@ -194,7 +194,7 @@ export async function capture({ page, figure, api, agent, guide, folder, project
   ])
   await button('Discard version', dialog).click()
   await page.waitForURL('**/drafts')
-  assert.equal((await api(base)).live_no, 2)
+  assert.equal((await api(base)).active_version, 2)
 
   // A discarded first version has no reader address. Its Owner can still
   // find the page and move it to Trash from the Discarded tab.

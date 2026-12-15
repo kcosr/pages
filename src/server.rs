@@ -195,7 +195,7 @@ async fn bounded_request(g: Guard, request: Request, next: Next) -> Response {
 
 fn typed(key: &str, raw: &str) -> Result<Value> {
     match key {
-        "limit" | "index" | "offset" | "revision" => raw
+        "limit" | "index" | "offset" | "version_no" => raw
             .parse::<u64>()
             .map(Value::from)
             .map_err(|_| Error::bad("Expected an unsigned integer.")),

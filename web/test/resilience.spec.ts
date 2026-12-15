@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { preview, type PreviewServer } from 'vite'
 import { createHash } from 'node:crypto'
 import { install } from './shell'
@@ -141,7 +141,7 @@ test('a late search response cannot replace results from the next debounced quer
       id: q,
       kind: 'page',
       path: [],
-      live_no: 1,
+      active_version: 1,
       role: 'viewer',
       allowed_actions: ['view'],
       title: q === 'lunar' ? 'Moon log' : 'Sun log',
@@ -186,8 +186,8 @@ test('a version shows signed lines and explicitly loads full inert source only o
         title: 'A draft',
         author: 'Ada',
         status: 'saved',
-        base_revision: 2,
-        live_revision: 2,
+        base_version: 2,
+        active_version: 2,
         submission_id: 'saved',
         version_no: 3,
         page_id: 'guide',
@@ -235,8 +235,8 @@ test('discarded inactive page uses owner trash confirmation and its current vers
         status: 'discarded',
         version_no: 1,
         title: 'Never active',
-        live_revision: null,
-        base_revision: null,
+        active_version: null,
+        base_version: null,
         expected_version: 17,
         can_trash: true,
         author: 'Ada',
@@ -265,7 +265,7 @@ test('a withdrawn head offers activating an older version and never reads the bl
         id: 'guide',
         kind: 'page',
         title: 'Example',
-        live_no: 2,
+        active_version: 2,
         live_withdrawn: true,
         project_id: 'project',
         path: [],
@@ -277,8 +277,8 @@ test('a withdrawn head offers activating an older version and never reads the bl
     route.fulfill({
       json: {
         items: [
-          { revision: 2, withdrawn: true, status: 'active', submission_id: 'two', live_revision: 2 },
-          { revision: 1, withdrawn: false, status: 'previous', submission_id: 'one', live_revision: 2 },
+          { version_no: 2, withdrawn: true, status: 'active', submission_id: 'two', active_version: 2 },
+          { version_no: 1, withdrawn: false, status: 'previous', submission_id: 'one', active_version: 2 },
         ],
         next_cursor: null,
       },
@@ -327,7 +327,7 @@ test('page operations wait for refreshed version metadata', async ({ page }) => 
         title: 'Updated',
         project_id: 'project',
         version: 12,
-        live_no: 3,
+        active_version: 3,
         path: [],
         allowed_actions: ['view', 'trash'],
       },
@@ -510,7 +510,7 @@ test('saving a stale working draft compares all three sources and keeps choices 
     status: 'working',
     warnings: [],
     manifest_hash: 'old',
-    base_revision: 2,
+    base_version: 2,
     base_activation: 2,
   }
   await page.route('**/api/v1/editor/drafts/private', (route) =>
@@ -534,14 +534,14 @@ test('saving a stale working draft compares all three sources and keeps choices 
   }
   await page.route('**/api/v1/editor/drafts/private/files?*', (route) => readFile(route, saved))
   await page.route('**/api/v1/pages/guide/files?*', (route) =>
-    readFile(route, new URL(route.request().url()).searchParams.get('revision') === '2' ? old : latest),
+    readFile(route, new URL(route.request().url()).searchParams.get('version_no') === '2' ? old : latest),
   )
   const writes: Record<string, unknown>[] = []
   await page.route('**/api/v1/editor/drafts', (route) => {
     writes.push(route.request().postDataJSON())
     return writes.length === 1
-      ? route.fulfill({ status: 409, json: { error: { code: 'revision_conflict', message: 'Changed' } } })
-      : route.fulfill({ json: { ...draft, submission_id: 'fresh', base_revision: 3 } })
+      ? route.fulfill({ status: 409, json: { error: { code: 'active_version_conflict', message: 'Changed' } } })
+      : route.fulfill({ json: { ...draft, submission_id: 'fresh', base_version: 3 } })
   })
   await page.goto(origin + '/p/guide/edit?draft=private')
   const text = page.getByLabel('File contents')
@@ -578,7 +578,7 @@ test('saving a stale working draft compares all three sources and keeps choices 
   await expect(page).toHaveURL(origin + '/p/guide/edit?draft=fresh')
   expect(writes[1]).toMatchObject({
     page_id: 'guide',
-    expected_revision: 3,
+    expected_active_version: 3,
     expected_activation: 5,
     replaces_submission_id: 'private',
     files: [
@@ -639,8 +639,8 @@ test('distinct URLs sharing a data key revalidate without refetching projects', 
     route.fulfill({
       json: {
         items: [
-          { revision: 3, withdrawn: false },
-          { revision: 2, withdrawn: false },
+          { version_no: 3, withdrawn: false },
+          { version_no: 2, withdrawn: false },
         ],
         next_cursor: null,
       },
@@ -680,7 +680,7 @@ test('revocation clears stale sidebar items and focus refreshes library routes',
               project_id: 'project',
               parent_id: null,
               path: [{ id: 'project', kind: 'project', title: 'My pages' }],
-              live_no: 1,
+              active_version: 1,
               role: 'owner',
               version: 1,
               changed_at: '2026-12-15T09:42:00Z',
@@ -736,7 +736,7 @@ test('focus refreshes standalone search results and sidebar after revocation', a
                 project_id: 'project',
                 parent_id: 'folder',
                 path: [{ id: 'project', kind: 'project', title: 'My pages' }],
-                live_no: 3,
+                active_version: 3,
                 role: 'viewer',
                 changed_at: '2026-12-15T09:42:00Z',
                 allowed_actions: ['view'],
@@ -782,9 +782,7 @@ test('focus refreshes standalone search results and sidebar after revocation', a
   data.verify()
 })
 
-test('owner changes guard the last owner, show self-demotion and save the complete membership once', async ({
-  page,
-}) => {
+async function manageNorth(page: Page, stale = false) {
   const data = await install(page, { team: true })
   const project = {
     id: 'north',
@@ -800,43 +798,174 @@ test('owner changes guard the last owner, show self-demotion and save the comple
     { principal_id: 'bea', display_name: 'Bea', kind: 'user', role: 'editor', disabled: false },
     { principal_id: 'group', display_name: 'Space club', kind: 'group', role: 'viewer', disabled: false },
   ]
-  const writes: unknown[] = []
+  if (stale) grants.push({ principal_id: 'dan', display_name: 'Dan', kind: 'user', role: 'owner', disabled: true })
+  const writes: Record<string, unknown>[] = []
+  const previews: unknown[] = []
+  let version = 2
   await page.route('**/api/v1/items?project_id=north', (r) =>
     r.fulfill({ json: { items: [], next_cursor: null, project, folder: null, path: [] } }),
   )
   await page.route('**/api/v1/projects/north/members', (r) => {
     if (r.request().method() === 'PUT') {
       writes.push(r.request().postDataJSON())
+      if (stale && version === 2) {
+        version++
+        return r.fulfill({
+          status: 409,
+          json: { error: { code: 'preview_stale', message: 'The preview changed or expired.' } },
+        })
+      }
     }
-    return r.fulfill({ json: { access_version: 2, grants, inherited: [] } })
+    return r.fulfill({ json: { access_version: version, grants, inherited: [] } })
+  })
+  await page.route('**/api/v1/projects/north/members-preview', (r) => {
+    expect(r.request().method()).toBe('POST')
+    expect(r.request().headers()['x-csrf-token']).toBe('fixture')
+    const change = r.request().postDataJSON()
+    previews.push(change)
+    function owners(entries: { principal_id: string; role: string }[]) {
+      return entries
+        .filter((e) => e.role === 'owner')
+        .map(({ principal_id: id }) => {
+          const { display_name, disabled } = grants.find((g) => g.principal_id === id)!
+          return { id, display_name, disabled }
+        })
+    }
+    return r.fulfill({
+      json: {
+        project_id: 'north',
+        name: 'North',
+        access_version: version,
+        tree_version: 9,
+        owners_before: owners(grants),
+        owners_after: owners(change.grants),
+        remaining_role: stale ? null : 'editor',
+        pages: 12,
+        folders: 5,
+        project_members: 3,
+        item_grants: 8,
+        active_links: 4,
+        confirmation: 'confirmed-' + previews.length,
+      },
+    })
   })
   await page.setViewportSize({ width: 380, height: 610 })
   await page.goto(origin + '/projects/north')
   await page.getByRole('main').getByRole('button', { name: 'Members' }).click()
   const dialog = page.getByRole('dialog')
+  const save = dialog.getByRole('button', { name: 'Save access' })
+  return { data, dialog, save, previews, writes }
+}
+
+test('owner changes guard the last owner and confirm the previewed handover once', async ({ page }) => {
+  const { data, dialog, save, previews, writes } = await manageNorth(page)
   await expect(dialog.getByLabel('Role for Space club').locator('option')).toHaveText(['Viewer', 'Editor'])
   await dialog.getByLabel('Role for Ada').selectOption('editor')
   await expect(dialog.getByRole('alert')).toContainText('at least one active owner')
-  const save = dialog.getByRole('button', { name: 'Save access' })
   await expect(save).toBeDisabled()
   await dialog.getByLabel('Role for Bea').selectOption('owner')
+  const change = {
+    access_version: 2,
+    grants: [
+      { principal_id: 'ada', role: 'editor' },
+      { principal_id: 'bea', role: 'owner' },
+      { principal_id: 'group', role: 'viewer' },
+    ],
+  }
   await save.click()
+  await expect(dialog.getByRole('heading', { name: 'Change project owners?' })).toBeFocused()
+  await expect(dialog.locator('.owners-before')).toContainText('Ada (you)')
+  await expect(dialog.locator('.owners-after')).toContainText('Bea')
+  await expect(dialog.locator('.owner-impact')).toContainText('Pages · 12 Folders · 5')
+  await expect(dialog.locator('.owner-impact')).toContainText(
+    'Project members · 3 Direct grants · 8 Active links · 4',
+  )
+  await expect(dialog.locator('.owner-role')).toHaveText('Your project role after saving · Editor')
   await expect(dialog).toContainText('You will lose owner access')
-  await expect(dialog).toContainText('Bea')
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  expect(previews).toEqual([change])
   expect(writes).toEqual([])
   await dialog.getByRole('button', { name: 'Back' }).click()
   await save.click()
   await dialog.getByRole('button', { name: 'Save owner changes' }).click()
   await expect(page).toHaveURL(origin + '/')
+  expect(previews).toEqual([change, change])
+  expect(writes).toEqual([{ operation_id: expect.any(String), ...change, confirmation: 'confirmed-2' }])
+  data.verify()
+})
+
+test('stale owner confirmations require reloading before any further membership change', async ({ page }) => {
+  const { data, dialog, save, previews, writes } = await manageNorth(page, true)
+  await dialog.getByRole('button', { name: 'Remove Ada' }).click()
+  await expect(save).toBeDisabled()
+  await dialog.getByLabel('Role for Bea').selectOption('owner')
+  await save.click()
+  await expect(dialog.locator('.owners-after')).toContainText('Disabled')
+  await expect(dialog.locator('.owner-role')).toContainText('No project access')
+  await expect(dialog).toContainText('Individual grants and links')
+  const commit = dialog.getByRole('button', { name: 'Save owner changes' })
+  await commit.click()
+  await expect(dialog.getByRole('alert')).toContainText('preview changed')
+  await expect(commit).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Reload members' }).click()
+  await expect(dialog.getByLabel('Role for Ada')).toHaveValue('owner')
+  await expect(dialog.getByLabel('Role for Bea')).toHaveValue('editor')
+  await expect(save).toBeDisabled()
+  await dialog.getByLabel('Role for Bea').selectOption('viewer')
+  await save.click()
+  await expect(dialog).toHaveCount(0)
+  expect(previews).toHaveLength(1)
+  expect(writes).toHaveLength(2)
+  expect(writes[0]).toMatchObject({ confirmation: 'confirmed-1', access_version: 2 })
+  expect(writes[1]).toMatchObject({ access_version: 3 })
+  expect(writes[1]).not.toHaveProperty('confirmation')
+  data.verify()
+})
+
+test('recovery shows all suspended owners and sends the original project preconditions', async ({ page }) => {
+  const data = await install(page, { team: true })
+  const owners = [
+    { id: 'ada', display_name: 'Ada', disabled: true },
+    { id: 'dan', display_name: 'Dan', disabled: true },
+  ]
+  const guards = { project_id: 'north', owner_id: 'ada', owner_version: 2, access_version: 3, tree_version: 9 }
+  const writes: unknown[] = []
+  await page.route('**/api/v1/admin/recoveries', (r) => {
+    if (r.request().method() === 'GET')
+      return r.fulfill({ json: { items: [{ ...guards, owners, name: 'North', shared: true }] } })
+    writes.push(r.request().postDataJSON())
+    return r.fulfill({
+      json: {
+        id: 'receipt',
+        expires_at: '2026-12-15T22:10:11Z',
+        impact: { pages: 3, folders: 2, publications: 4, memberships: 4, item_grants: 2, active_links: 1 },
+      },
+    })
+  })
+  await page.route('**/api/v1/principals?**', (r) =>
+    r.fulfill({
+      json: { items: [...owners, { id: 'bea', display_name: 'Bea' }].map((u) => ({ ...u, kind: 'user' })) },
+    }),
+  )
+  await page.goto(origin + '/admin/recovery')
+  await expect(page.getByText('Ada · ada')).toBeVisible()
+  await expect(page.getByText('Dan · dan')).toBeVisible()
+  await page.getByRole('button', { name: 'Request recovery' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Ada (ada), Dan (dan)')
+  await dialog.getByRole('searchbox').fill('Bea')
+  await expect(dialog.locator('.results button')).toHaveCount(1)
+  await dialog.getByRole('button', { name: /Bea/ }).click()
+  await dialog.getByLabel('Reason').fill('Both owners have left')
+  await dialog.getByRole('button', { name: 'Request recovery' }).click()
+  await expect(dialog).toContainText('North · Ada, Dan → Bea')
   expect(writes).toEqual([
     {
+      ...guards,
       operation_id: expect.any(String),
-      access_version: 2,
-      grants: [
-        { principal_id: 'ada', role: 'editor' },
-        { principal_id: 'bea', role: 'owner' },
-        { principal_id: 'group', role: 'viewer' },
-      ],
+      kind: 'reassign',
+      new_owner_id: 'bea',
+      reason: 'Both owners have left',
     },
   ])
   data.verify()

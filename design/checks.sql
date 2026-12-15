@@ -208,7 +208,7 @@ BEGIN
     INSERT INTO submissions (id, page_id, package_id, submitted_by, version_no, state)
         VALUES (draft, page_a, bundle, agent, 1, 'saved');
     BEGIN
-        INSERT INTO publications (page_id, revision_no, submission_id) VALUES (page_a, 1, draft);
+        INSERT INTO publications (page_id, version_no, submission_id) VALUES (page_a, 1, draft);
         RAISE EXCEPTION 'A saved version was recorded as active';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
@@ -217,6 +217,12 @@ BEGIN
             VALUES (page_a, bundle, browser, 1, 'saved');
         RAISE EXCEPTION 'A version number was reused on the same page';
     EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO submissions (page_id, package_id, submitted_by, base_activation, version_no, state)
+            VALUES (page_a, bundle, browser, 1, 2, 'saved');
+        RAISE EXCEPTION 'A base activation was accepted without its version';
+    EXCEPTION WHEN check_violation THEN NULL;
     END;
     BEGIN
         UPDATE submissions SET version_no = 2 WHERE id = draft;
@@ -237,11 +243,11 @@ BEGIN
     END;
     SET CONSTRAINTS ALL DEFERRED;
     UPDATE submissions SET state = 'activated' WHERE id = draft;
-    INSERT INTO publications (page_id, revision_no, submission_id) VALUES (page_a, 1, draft);
+    INSERT INTO publications (page_id, version_no, submission_id) VALUES (page_a, 1, draft);
     INSERT INTO activations (page_id, activation_no, version_no, activated_by)
         VALUES (page_a, 1, 1, browser);
     UPDATE items SET listed = true WHERE id = page_a;
-    UPDATE page_heads SET live_no = 1, activation_no = 1 WHERE page_id = page_a;
+    UPDATE page_heads SET active_version = 1, activation_no = 1 WHERE page_id = page_a;
     SET CONSTRAINTS ALL IMMEDIATE;
     BEGIN
         INSERT INTO activations (page_id, activation_no, version_no, activated_by)
@@ -270,9 +276,9 @@ BEGIN
         RAISE EXCEPTION 'An activated version was discarded';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
-    INSERT INTO page_text (page_id, revision_no, body, folded) VALUES (page_a, 1, 'Star atlas', 'star atlas');
+    INSERT INTO page_text (page_id, version_no, body, folded) VALUES (page_a, 1, 'Star atlas', 'star atlas');
     BEGIN
-        UPDATE page_text SET revision_no = 2 WHERE page_id = page_a;
+        UPDATE page_text SET version_no = 2 WHERE page_id = page_a;
         RAISE EXCEPTION 'A non-current body was indexed';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
@@ -282,7 +288,7 @@ BEGIN
         VALUES (restricted_link, page_a, sha256('restricted'::bytea), true, person);
     INSERT INTO link_recipients (link_id, principal_id) VALUES (restricted_link, person);
     BEGIN
-        INSERT INTO view_tickets (secret_hash, page_id, revision_no, link_id, link_restricted, expires_at)
+        INSERT INTO view_tickets (secret_hash, page_id, version_no, link_id, link_restricted, expires_at)
             VALUES (sha256('anonymous'::bytea), page_a, 1, restricted_link, true, now() + interval '1 minute');
         RAISE EXCEPTION 'A restricted link got an anonymous ticket';
     EXCEPTION WHEN check_violation THEN NULL;
@@ -306,12 +312,12 @@ BEGIN
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
     BEGIN
-        UPDATE page_heads SET live_no = 1, activation_no = 1 WHERE page_id = page_b;
-        RAISE EXCEPTION 'A different page used the revision';
+        UPDATE page_heads SET active_version = 1, activation_no = 1 WHERE page_id = page_b;
+        RAISE EXCEPTION 'A different page used the version_no';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
     BEGIN
-        INSERT INTO view_tickets (secret_hash, page_id, revision_no, session_id, expires_at)
+        INSERT INTO view_tickets (secret_hash, page_id, version_no, session_id, expires_at)
             VALUES (sha256('ticket'::bytea), page_a, 1, agent, now() + interval '10 minutes');
         RAISE EXCEPTION 'A bearer token became the session on a view ticket';
     EXCEPTION WHEN foreign_key_violation THEN NULL;

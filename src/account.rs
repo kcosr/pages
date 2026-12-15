@@ -115,14 +115,18 @@ pub async fn run(
             }
             let owned:Vec<Value>=sqlx::query_scalar(
                 "SELECT jsonb_build_object('id',j.id,'name',j.name,'bytes',coalesce(sum(octet_length(b.bytes)),0))
-                 FROM projects j LEFT JOIN items i ON j.id=i.project_id
+                 FROM projects j CROSS JOIN site s LEFT JOIN items i ON j.id=i.project_id
                  LEFT JOIN packages p ON p.page_id=i.id LEFT JOIN package_files f ON f.package_id=p.id
                  LEFT JOIN blobs b ON b.digest=f.digest
-                 WHERE EXISTS (SELECT FROM project_owners po WHERE po.user_id=$1 AND po.project_id=j.id) AND j.suspended_at IS NULL GROUP BY j.id ORDER BY j.name,j.id")
+                 WHERE EXISTS (SELECT FROM project_owners po WHERE po.user_id=$1 AND po.project_id=j.id)
+                   AND j.suspended_at IS NULL AND (s.multi_user OR NOT j.shared)
+                 GROUP BY j.id ORDER BY j.name,j.id")
                  .bind(a.user_id).fetch_all(&mut *db).await?;
             let (reserved, open): (i64, i64) = sqlx::query_as(
                 "SELECT coalesce(sum(total_bytes),0)::bigint,count(*)
-                FROM uploads WHERE user_id=$1 AND consumed_by IS NULL AND expires_at>now()",
+                FROM uploads u JOIN projects j ON j.id=u.project_id CROSS JOIN site s
+                WHERE u.user_id=$1 AND u.consumed_by IS NULL AND u.expires_at>now()
+                  AND (s.multi_user OR (NOT j.shared AND j.owner_id=$1))",
             )
             .bind(a.user_id)
             .fetch_one(db)
@@ -204,10 +208,10 @@ pub async fn run(
                 'allow_empty_trash',allow_empty_trash,'public_links',public_links,'allow_api_tokens',allow_api_tokens,
                 'active_public_links',(SELECT count(*) FROM share_links WHERE NOT restricted AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())),
                 'active_api_tokens',(SELECT count(*) FROM credentials WHERE kind='agent' AND revoked_at IS NULL AND expires_at>now()),
-                'index_errors',(SELECT count(*) FROM page_text_errors e JOIN page_heads h ON h.page_id=e.page_id AND h.live_no=e.revision_no
+                'index_errors',(SELECT count(*) FROM page_text_errors e JOIN page_heads h ON h.page_id=e.page_id AND h.active_version=e.version_no
                 JOIN items i ON i.id=h.page_id WHERE site.index_text AND i.trash_id IS NULL AND e.generation=site.index_generation),
                 'index_count',(SELECT count(*) FROM page_text),'index_total',(SELECT count(*) FROM page_heads h JOIN items i ON i.id=h.page_id
-                JOIN publications v ON v.page_id=i.id AND v.revision_no=h.live_no JOIN submissions sub ON sub.id=v.submission_id
+                JOIN publications v ON v.page_id=i.id AND v.version_no=h.active_version JOIN submissions sub ON sub.id=v.submission_id
                 WHERE i.trash_id IS NULL AND NOT EXISTS(SELECT FROM withdrawals w WHERE w.package_id=sub.package_id))) FROM site").fetch_one(db).await?)
         }
         _ => Err(Error::missing()),

@@ -45,14 +45,20 @@ pub(super) fn folder() -> Value {
 pub(super) fn item() -> Value {
     let mut i = folder();
     i["properties"].as_object_mut().unwrap().extend(json!({
-        "live_no":nullable("integer"), "role":text(),"allowed_actions":array(text()),
+        "active_version":nullable("integer"), "role":text(),"allowed_actions":array(text()),
         "changed_at":text(),"path":array(object(&["id","kind","title"],json!({"id":id(),"kind":text(),"title":text()}))),
         "match_reason":text(), "excerpt":nullable("string")
     }).as_object().unwrap().clone());
-    i["required"]
-        .as_array_mut()
-        .unwrap()
-        .extend(["live_no", "changed_at", "role", "allowed_actions", "path"].map(Value::from));
+    i["required"].as_array_mut().unwrap().extend(
+        [
+            "active_version",
+            "changed_at",
+            "role",
+            "allowed_actions",
+            "path",
+        ]
+        .map(Value::from),
+    );
     i
 }
 
@@ -96,7 +102,7 @@ pub(super) fn list(row: Value) -> Value {
 pub(super) fn version() -> Value {
     object(
         &[
-            "revision",
+            "version_no",
             "submission_id",
             "author",
             "credential",
@@ -107,14 +113,14 @@ pub(super) fn version() -> Value {
             "manifest_hash",
             "status",
             "activation_no",
-            "live_revision",
+            "active_version",
         ],
         json!({
-            "revision":number(), "submission_id":id(), "author":text(), "credential":text(),
+            "version_no":number(), "submission_id":id(), "author":text(), "credential":text(),
             "agent":{"type":"boolean"}, "submitted_at":text(), "message":nullable("string"),
             "withdrawn":{"type":"boolean"}, "manifest_hash":text(),
             "status":{"enum":["saved","active","previous"]},
-            "activation_no":number(), "live_revision":nullable("integer")
+            "activation_no":number(), "active_version":nullable("integer")
         }),
     )
 }
@@ -157,10 +163,10 @@ pub(super) fn submission() -> Value {
             "status",
             "version_no",
             "activation_no",
-            "base_revision",
+            "base_version",
             "base_activation",
             "can_activate",
-            "live_revision",
+            "active_version",
             "manifest_hash",
             "version_url",
             "viewer_url",
@@ -173,7 +179,7 @@ pub(super) fn submission() -> Value {
             "message":nullable("string"),"project_id":nullable("string"),"parent_id":nullable("string"),
             "title":text(),"submitted_at":text(),"author":text(),"credential":text(),"agent":{"type":"boolean"},
             "withdrawn":{"type":"boolean"},"manifest_hash":text(),"version_no":number(),"activation_no":number(),
-            "base_revision":nullable("integer"),"base_activation":number(),"live_revision":nullable("integer"),
+            "base_version":nullable("integer"),"base_activation":number(),"active_version":nullable("integer"),
             "live_withdrawn":{"type":"boolean"},"expected_version":number(),
             "can_edit":{"type":"boolean"},"can_activate":{"type":"boolean"},
             "can_discard":{"type":"boolean"},"can_manage_policy":{"type":"boolean"},

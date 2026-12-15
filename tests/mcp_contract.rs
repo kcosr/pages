@@ -184,7 +184,7 @@ fn creation_and_activation_are_distinct_operations() {
     let t = contracts::tool("create_version").unwrap();
     let mut body = json!({"operation_id":Uuid::new_v4(),"page_id":Uuid::new_v4(),"files":[{"path":"index.html","text":"hello"}]});
     assert!(t.validate(&body).is_err());
-    body["expected_revision"] = Value::Null;
+    body["expected_active_version"] = Value::Null;
     t.validate(&body).unwrap();
     body["activate"] = json!(true);
     assert!(t.validate(&body).is_err());
@@ -215,7 +215,7 @@ fn input_limits_match_service_bounds() {
     assert!(!accepted("get_page", json!({"page_id":"not a UUID"})));
     assert!(!accepted(
         "read_page_files",
-        json!({"page_id":id,"path":"","revision":1})
+        json!({"page_id":id,"path":"","version_no":1})
     ));
     for n in [0, 1, 180, 181] {
         assert_eq!(
@@ -226,9 +226,19 @@ fn input_limits_match_service_bounds() {
             (1..=180).contains(&n)
         )
     }
-    let mut update = json!({"page_id":id,"operation_id":id,"upload_id":id,"expected_revision":0});
+    // Old names must fail validation instead of selecting a default or an unintended version.
+    assert!(
+        contracts::tools()
+            .iter()
+            .find(|tool| tool.name == "read_page_files")
+            .unwrap()
+            .validate(&json!({"page_id":id, "revision":1}))
+            .is_err()
+    );
+    let mut update =
+        json!({"page_id":id,"operation_id":id,"upload_id":id,"expected_active_version":0});
     assert!(!accepted("create_version", update.clone()));
-    update["expected_revision"] = json!(1);
+    update["expected_active_version"] = json!(1);
     update["message"] = json!("x".repeat(2000));
     assert!(accepted("create_version", update.clone()));
     update["message"] = json!("x".repeat(2001));

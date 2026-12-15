@@ -39,9 +39,9 @@ input!(Search {
     kind: Option<Kind>, include_text: Option<bool>, #[schemars(range(min=1, max=100))] limit: Option<u32>, #[schemars(length(min=1, max=8192))] cursor: Option<String>
 });
 input!(Page { page_id: Uuid });
-input!(Revisions { page_id: Uuid, #[schemars(range(min=1, max=100))] limit: Option<u32>, #[schemars(length(min=1, max=8192))] cursor: Option<String> });
+input!(Versions { page_id: Uuid, #[schemars(range(min=1, max=100))] limit: Option<u32>, #[schemars(length(min=1, max=8192))] cursor: Option<String> });
 input!(Files {
-    page_id: Uuid, #[schemars(range(min=1))] revision: u64, #[schemars(length(min=1,max=512))] path: Option<String>, #[schemars(range(max=10485760))] offset: Option<u64>, #[schemars(range(min=1, max=49152))] limit: Option<u32>
+    page_id: Uuid, #[schemars(range(min=1))] version_no: u64, #[schemars(length(min=1,max=512))] path: Option<String>, #[schemars(range(max=10485760))] offset: Option<u64>, #[schemars(range(min=1, max=49152))] limit: Option<u32>
 });
 input!(Folder {
     operation_id: Uuid, project_id: Option<Uuid>, parent_id: Option<Uuid>, #[schemars(length(min=1,max=180))] title: String
@@ -98,7 +98,7 @@ input!(Create {
     #[schemars(length(max=2000))] message: Option<String>
 });
 input!(Update {
-    operation_id: Uuid, page_id: Uuid, #[schemars(range(min=1))] expected_revision: Option<u64>,
+    operation_id: Uuid, page_id: Uuid, #[schemars(range(min=1))] expected_active_version: Option<u64>,
     files: Option<Vec<File>>, upload_id: Option<Uuid>,
     #[schemars(length(max=2000))] message: Option<String>
 });
@@ -134,8 +134,8 @@ pub(super) fn package_schema<T: JsonSchema>(update: bool) -> Value {
         s["required"]
             .as_array_mut()
             .unwrap()
-            .push(json!("expected_revision"));
-        s["properties"]["expected_revision"]["description"] =
+            .push(json!("expected_active_version"));
+        s["properties"]["expected_active_version"]["description"] =
             json!("Required active version number. Use null when the page has no active version.");
     }
     s

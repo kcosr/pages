@@ -192,9 +192,9 @@ fn files(word: &str) -> Value {
     set
 }
 
-async fn preview(anon: &Api, redeem: &Value, revision: i64, expected: &str) {
+async fn preview(anon: &Api, redeem: &Value, version_no: i64, expected: &str) {
     let grant = ok(anon.post("/links/redeem", redeem)).await;
-    assert_eq!(grant["revision"], revision);
+    assert_eq!(grant["version_no"], version_no);
     let html = anon.http.get(field(&grant, "url")).send().await.unwrap();
     assert_eq!(html.status(), 200);
     assert!(html.text().await.unwrap().contains(expected));
@@ -223,7 +223,7 @@ async fn deny_editor_and_management(
         client.post(
             "/editor/drafts",
             &json!({"operation_id":Uuid::new_v4(),"replaces_submission_id":id,
-            "page_id":page,"expected_revision":1,"files":files("Bypass")}),
+            "page_id":page,"expected_active_version":1,"files":files("Bypass")}),
         ),
         client.post(
             &format!("/editor/drafts/{id}/version"),
@@ -233,7 +233,7 @@ async fn deny_editor_and_management(
         client.post(&format!("/editor/drafts/{id}/discard"), &action()),
         client.post(&format!("/submissions/{numbered}/discard"), &action()),
         client.post(
-            &format!("/pages/{page}/revisions/1/withdraw-preview"),
+            &format!("/pages/{page}/versions/1/withdraw-preview"),
             &json!({}),
         ),
         client.post("/views", &json!({"submission_id":id})),
@@ -307,7 +307,7 @@ async fn sessions_restart_compete_activate_roll_back_and_advance_the_version_seq
 
     let save = |word: &str| {
         json!({"operation_id":Uuid::new_v4(),"page_id":id,
-        "expected_revision":1,"expected_activation":1,"files":files(word)})
+        "expected_active_version":1,"expected_activation":1,"files":files(word)})
     };
     let a_request = save("Andromeda");
     let b_request = save("Perseus");
@@ -348,8 +348,7 @@ async fn sessions_restart_compete_activate_roll_back_and_advance_the_version_seq
         "activate",
         "activation_no",
     ] {
-        let mut extra =
-            json!({"operation_id":Uuid::new_v4(),"expected_revision":1,"files":files("Bypass")});
+        let mut extra = json!({"operation_id":Uuid::new_v4(),"expected_active_version":1,"files":files("Bypass")});
         extra[key] = json!(a_id);
         refused(agent.post(&versions, &extra), 400).await;
     }
@@ -364,7 +363,7 @@ async fn sessions_restart_compete_activate_roll_back_and_advance_the_version_seq
         assert_eq!(detail["status"], "saved");
         assert_eq!(detail["agent"], false);
         assert_eq!(detail["can_activate"], true);
-        assert_eq!(detail["live_revision"], 1);
+        assert_eq!(detail["active_version"], 1);
         let rows = detail["files"].as_array().unwrap();
         let changed = |name: &str| rows.iter().find(|r| r["path"] == name).unwrap();
         assert_eq!(changed("old.txt")["change"], "removed");
@@ -421,7 +420,7 @@ async fn sessions_restart_compete_activate_roll_back_and_advance_the_version_seq
     inspect_preview(
         &one,
         &anonymous,
-        &json!({"page_id":id,"revision":live}),
+        &json!({"page_id":id,"version_no":live}),
         word,
     )
     .await;
@@ -438,14 +437,14 @@ async fn sessions_restart_compete_activate_roll_back_and_advance_the_version_seq
     let fourth = ok(agent.post(
         &versions,
         &json!({"operation_id":Uuid::new_v4(),
-        "expected_revision":1,"files":files("Draco")}),
+        "expected_active_version":1,"files":files("Draco")}),
     ))
     .await;
     assert_eq!(fourth["version_no"], 4);
     assert_eq!(fourth["status"], "saved");
     preview(&anonymous, &redeem, 1, "Cygnus").await;
     let active = ok(agent.post(&activations, &activation(4, 3))).await;
-    assert_eq!(active["live_revision"], 4);
+    assert_eq!(active["active_version"], 4);
     assert_eq!(active["activation_no"], 4);
     preview(&anonymous, &redeem, 4, "Draco").await;
     assert_eq!(one.count("Draco").await, 1);

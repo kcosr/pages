@@ -101,6 +101,20 @@
   min-height: 40px;
   padding-inline: 14px;
 }
+.owner-preview {
+  overflow-wrap: anywhere;
+}
+.owner-preview .columns {
+  border-block: 1px solid var(--line);
+  padding-block: 12px;
+}
+.owner-identifier {
+  font-size: 11px;
+}
+.owner-impact {
+  color: var(--sub);
+  font-size: 13px;
+}
 .role-row {
   min-height: 52px;
   border-bottom: 1px solid var(--line);

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    contracts::input::{Files, Revisions, Submission},
+    contracts::input::{Files, Submission, Versions},
     library::confirmation,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -18,8 +18,8 @@ pub(super) struct Draft {
     pub manifest_hash: String,
     pub user_id: Uuid,
     pub status: String,
-    pub base_revision: Option<i64>,
-    pub live_revision: Option<i64>,
+    pub base_version: Option<i64>,
+    pub active_version: Option<i64>,
     pub version_no: Option<i64>,
     pub activation_no: i64,
     pub base_activation: i64,
@@ -47,10 +47,11 @@ impl Draft {
         let version_url = self
             .version_no
             .map(|_| format!("{origin}/versions/{}", self.submission_id));
-        let viewer = (self.live_revision.is_some() && !self.live_withdrawn)
+        let viewer = (self.active_version.is_some() && !self.live_withdrawn)
             .then(|| format!("{origin}/p/{}", self.page_id));
         let available = !self.withdrawn && self.status != "discarded";
         let own = self.user_id == actor.user_id;
+        let owner = actor.session && self.is_owner;
         let can_activate = available
             && match self.status.as_str() {
                 "saved" => {
@@ -68,13 +69,14 @@ impl Draft {
             "project_id":self.project_visible.then_some(self.project_id),"parent_id":self.parent_id,
             "page_id":self.page_id,"title":self.title,"submission_id":self.submission_id,
             "status":self.status,"author":self.author,"credential":self.credential,"message":self.message,
-            "base_revision":self.base_revision,"base_activation":self.base_activation,
-            "version_no":self.version_no,"live_revision":self.live_revision,"activation_no":self.activation_no,
+            "base_version":self.base_version,"base_activation":self.base_activation,
+            "version_no":self.version_no,"active_version":self.active_version,"activation_no":self.activation_no,
             "submitted_at":self.submitted_at,"manifest_hash":self.manifest_hash,"agent":self.agent,
             "can_edit":actor.session && available,"can_activate":can_activate,
             "can_discard":actor.session && self.status=="saved" && (own || self.is_owner),
-            "can_manage_policy":actor.session && self.is_owner,"can_withdraw":actor.session && self.is_owner,
-            "can_trash":actor.session && self.is_owner && self.live_revision.is_none() && self.version_no.is_some(),
+            "can_manage_policy":owner && (self.active_version.is_some() || self.status=="saved"),
+            "can_withdraw":owner && self.active_version.is_some(),
+            "can_trash":owner && self.active_version.is_none() && self.version_no.is_some(),
             "expected_version":self.expected_version,"live_withdrawn":self.live_withdrawn,
             "version_url":version_url,"viewer_url":viewer,"withdrawn":self.withdrawn
         })
@@ -86,9 +88,9 @@ impl Draft {
 // remain limited to submissions on behalf of the agent's user.
 const DRAFT:&str="SELECT i.project_id,i.id AS page_id,s.id AS submission_id,s.package_id,
     encode(pkg.manifest_hash,'hex') AS manifest_hash,c.user_id,s.submitted_by,c.kind<>'session' AS agent,
-    CASE WHEN s.state='activated' THEN CASE WHEN h.live_no=s.version_no THEN 'active' ELSE 'previous' END
+    CASE WHEN s.state='activated' THEN CASE WHEN h.active_version=s.version_no THEN 'active' ELSE 'previous' END
          ELSE s.state::text END AS status, i.version AS expected_version,
-    s.base_no AS base_revision,h.live_no AS live_revision,s.version_no,s.base_activation,h.activation_no,
+    s.base_version AS base_version,h.active_version AS active_version,s.version_no,s.base_activation,h.activation_no,
     s.submitted_at, (a.disabled_at IS NOT NULL OR e.blocked_at IS NOT NULL
        OR coalesce(c.revocation_reason='security',false)) AS blocked,
     EXISTS(SELECT 1 FROM withdrawals WHERE package_id=s.package_id) AS withdrawn,
@@ -96,7 +98,7 @@ const DRAFT:&str="SELECT i.project_id,i.id AS page_id,s.id AS submission_id,s.pa
     CASE WHEN $2 THEN false ELSE effective_activation_policy(i.project_id,i.id)='allow' END AS policy_allows,
     (item_role(c.user_id,i.project_id,i.id)>=3) AS author_authorized,
     EXISTS(SELECT 1 FROM publications lp JOIN submissions ls ON ls.id=lp.submission_id
-      JOIN withdrawals w ON w.package_id=ls.package_id WHERE lp.page_id=i.id AND lp.revision_no=h.live_no) AS live_withdrawn,
+      JOIN withdrawals w ON w.package_id=ls.package_id WHERE lp.page_id=i.id AND lp.version_no=h.active_version) AS live_withdrawn,
     item_role($1,i.project_id,NULL)>0 AS project_visible,
     CASE WHEN i.parent_id IS NOT NULL AND item_role($1,i.project_id,i.parent_id)>0 THEN i.parent_id END AS parent_id,
     i.title,a.display_name AS author,c.label AS credential,s.message
@@ -180,12 +182,12 @@ async fn drafts(app: &App, db: &mut PgConnection, actor: &Actor, input: &Value) 
 pub(super) async fn publication(
     db: &mut PgConnection,
     page: Uuid,
-    revision: i64,
+    version_no: i64,
 ) -> Result<(Uuid, bool)> {
     Ok(sqlx::query_as("SELECT s.package_id,w.package_id IS NOT NULL FROM publications p
         JOIN submissions s ON p.submission_id=s.id LEFT JOIN withdrawals w ON w.package_id=s.package_id
-        WHERE p.page_id=$1 AND p.revision_no=$2")
-        .bind(page).bind(revision).fetch_one(db).await?)
+        WHERE p.page_id=$1 AND p.version_no=$2")
+        .bind(page).bind(version_no).fetch_one(db).await?)
 }
 
 async fn source(db: &mut PgConnection, actor: &Actor, page: Uuid) -> Result<()> {
@@ -204,7 +206,7 @@ async fn history(
     app: &App,
     db: &mut PgConnection,
     actor: &Actor,
-    r: Revisions,
+    r: Versions,
     events: bool,
 ) -> Result<Value> {
     source(db, actor, r.page_id).await?;
@@ -219,7 +221,7 @@ async fn history(
         .cursor
         .map(|s| {
             confirmation::decode(mac.clone(), &s)
-                .ok_or_else(|| Error::bad("Invalid revision cursor."))
+                .ok_or_else(|| Error::bad("Invalid version cursor."))
         })
         .transpose()?;
     let sql = if events {
@@ -230,11 +232,11 @@ async fn history(
          ORDER BY e.activation_no DESC LIMIT $3"
     } else {
         "SELECT jsonb_build_object(
-         'revision',s.version_no,'submission_id',s.id,'author',a.display_name,'credential',c.label,
+         'version_no',s.version_no,'submission_id',s.id,'author',a.display_name,'credential',c.label,
          'agent',c.kind<>'session','submitted_at',s.submitted_at,'message',CASE WHEN w.package_id IS NULL THEN s.message END,
          'withdrawn',w.package_id IS NOT NULL,'manifest_hash',encode(pkg.manifest_hash,'hex'),
-         'status',CASE WHEN h.live_no=s.version_no THEN 'active' WHEN s.state='activated' THEN 'previous' ELSE 'saved' END,
-         'activation_no',h.activation_no,'live_revision',h.live_no)
+         'status',CASE WHEN h.active_version=s.version_no THEN 'active' WHEN s.state='activated' THEN 'previous' ELSE 'saved' END,
+         'activation_no',h.activation_no,'active_version',h.active_version)
          FROM submissions s JOIN page_heads h ON s.page_id=h.page_id
          JOIN packages pkg ON s.package_id=pkg.id LEFT JOIN withdrawals w ON w.package_id=pkg.id
          JOIN credentials c ON c.id=s.submitted_by JOIN principals a ON c.user_id=a.id
@@ -249,11 +251,14 @@ async fn history(
         .await?;
     let next = if rows.len() > limit as usize {
         rows.pop();
-        let revision = rows.last().ok_or_else(Error::internal)?
-            [if events { "activation_no" } else { "revision" }]
+        let version_no = rows.last().ok_or_else(Error::internal)?[if events {
+            "activation_no"
+        } else {
+            "version_no"
+        }]
         .as_i64()
         .ok_or_else(Error::internal)?;
-        Some(confirmation::encode(mac, &revision)?)
+        Some(confirmation::encode(mac, &version_no)?)
     } else {
         None
     };
@@ -342,7 +347,7 @@ pub(super) async fn handle(
                 AND NOT EXISTS (SELECT FROM withdrawals w WHERE w.package_id=s.package_id)",
             )
             .bind(r.page_id)
-            .bind(parse::<i64>(&input["revision"])?)
+            .bind(parse::<i64>(&input["version_no"])?)
             .fetch_one(&mut *db)
             .await?;
             files(db, package, r.path, r.offset, r.limit).await

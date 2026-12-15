@@ -120,7 +120,7 @@ async fn stopped_backup_and_rollback_restore_matching_state() {
         count(
             &runtime,
             "SELECT count(*) FROM publications p
-        JOIN page_heads h ON p.page_id=h.page_id AND h.live_no=p.revision_no
+        JOIN page_heads h ON p.page_id=h.page_id AND h.active_version=p.version_no
         JOIN submissions s ON p.submission_id=s.id JOIN packages k ON s.package_id=k.id
         WHERE k.sealed AND k.manifest_hash=sha256('fixture manifest'::bytea)"
         )

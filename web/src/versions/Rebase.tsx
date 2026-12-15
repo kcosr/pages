@@ -8,8 +8,8 @@ type Choice = 'mine' | 'live'
 type Row = { path: string; original?: FullSource; mine?: FullSource; live?: FullSource }
 type Comparison = { differences: Row[]; identical: FullSource[]; baseHidden: boolean }
 
-async function revision(pageId: string, number: number) {
-  const url = query('/pages/' + pageId + '/files', { revision: number })
+async function versionFiles(pageId: string, number: number) {
+  const url = query('/pages/' + pageId + '/files', { version_no: number })
   const { files } = await get<Package>(url)
   return files.map((file) => ({ file, url }))
 }
@@ -31,14 +31,14 @@ async function compare(
   let baseHidden = false
   if (base !== null) {
     try {
-      for (const original of await revision(pageId, base)) add('original', original)
+      for (const original of await versionFiles(pageId, base)) add('original', original)
     } catch (e) {
       // Withdrawn sources are never available for comparison.
       if (!(e instanceof Failure && e.status === 404)) throw e
       baseHidden = true
     }
   }
-  for (const live of await revision(pageId, current)) add('live', live)
+  for (const live of await versionFiles(pageId, current)) add('live', live)
   for (const source of files) {
     const file = source.bytes ? { ...source, sha256: await digest(source.bytes) } : source
     add('mine', { file, url: readUrl })

@@ -11,12 +11,12 @@ The management origin accepts JSON at the following paths under `/api/v1`. Suppl
 | Request | Access required |
 | --- | --- |
 | `POST /views` with `page_id` | Viewer, Editor or Owner. Selects the active version. |
-| `POST /views` with `page_id` and `revision` | Editor or Owner. Pins an active or previously active version by number. |
+| `POST /views` with `page_id` and `version_no` | Editor or Owner. Pins an active or previously active version by number. |
 | `POST /views` with `submission_id` | Editors and Owners can preview an inactive numbered version. Only the author with current editing access can preview a private working draft. |
 | `POST /links/redeem` with `secret` | An active link. A restricted link also requires a signed-in current recipient, including eligible group members. Links for anyone require public links to be enabled. |
 | `POST /views/renew` with `ticket` | An unexpired ticket and continuing permission. Session-bound tickets require the same browser session. |
 
-Successful responses include `url`, `ticket`, `expires_at` in UTC, `page_id`, `title` and `revision`. A ticket created with `submission_id` has a null `revision` even when previewing a numbered inactive version. Get its `version_no` from `GET /submissions/{submission_id}/version`. Load the URL in a single persistent iframe. Keep controls for activation and sharing in the management UI outside that frame.
+Successful responses include `url`, `ticket`, `expires_at` in UTC, `page_id`, `title` and `version_no`. A ticket created with `submission_id` has a null `version_no` even when previewing a numbered inactive version. Get its `version_no` from `GET /submissions/{submission_id}/version`. Load the URL in a single persistent iframe. Keep controls for activation and sharing in the management UI outside that frame.
 
 Pass the secret from `/s#<secret>` only to the redemption endpoint. Remove it from the address bar promptly. A restricted link without a session returns HTTP 401. During sign-in keep the secret only in temporary tab state, separate from return URLs and identity provider requests.
 
@@ -24,7 +24,7 @@ Pass the secret from `/s#<secret>` only to the redemption endpoint. Remove it fr
 
 Pages stores the ticket digest and pins one immutable package. The lifetime is up to 15 minutes, capped by session, session idle and link expiry as applicable. Asset reads never extend it. Renew the same ticket from the shell before the deadline to preserve scroll position, form inputs and script state.
 
-When the active version changes, including a rollback, existing page and live-link tickets can finish loading the original files. While a different version is active, renewal returns HTTP 409 with `revision_changed`. Offer to reload the active version. A history view or snapshot link can still renew its chosen version.
+When the active version changes, including a rollback, existing page and live-link tickets can finish loading the original files until the ticket expires, for at most 15 minutes. Withdrawal immediately blocks further requests for the withdrawn files. While a different version is active, renewal returns HTTP 409 with `active_version_changed`. Offer to reload the active version. A history view or snapshot link can still renew its chosen version.
 
 Replacing a working draft, discarding it or saving it as a numbered version closes the working preview. Activating or discarding an inactive version closes its preview. Request a new ticket for the new target. A view-only link cannot open a working draft or an inactive version.
 

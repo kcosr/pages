@@ -144,13 +144,13 @@ async fn staged_uploads_are_checked_bound_and_consumed_once() {
     )
     .await
     .unwrap();
-    let replace = json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"expected_revision":1,"upload_id":upload_id});
+    let replace = json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"expected_active_version":1,"upload_id":upload_id});
     assert!(call(&app, &agent, "create_version", replace).await.is_err());
-    let replace = json!({"operation_id":Uuid::new_v4(),"page_id":published["page_id"],"expected_revision":1,"upload_id":upload_id});
+    let replace = json!({"operation_id":Uuid::new_v4(),"page_id":published["page_id"],"expected_active_version":1,"upload_id":upload_id});
     let uploaded = call(&app, &agent, "create_version", replace).await.unwrap();
     assert_eq!(uploaded["status"], "saved");
     assert_eq!(uploaded["version_no"], 2);
-    assert_eq!(uploaded["live_revision"], 1);
+    assert_eq!(uploaded["active_version"], 1);
     assert_eq!(uploaded["manifest_hash"], published["manifest_hash"]);
     assert_eq!(history(&app, &owner, &published).await.len(), 2);
     // Wrong bytes cannot be sealed even with valid length and entry point.

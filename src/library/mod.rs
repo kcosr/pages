@@ -47,7 +47,7 @@ fn as_role(rank: i32) -> Role {
 pub async fn unlisted_saved(db: &mut PgConnection, page: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM page_heads h JOIN submissions s ON s.page_id=h.page_id
-            WHERE h.page_id=$1 AND h.live_no IS NULL AND s.version_no IS NOT NULL
+            WHERE h.page_id=$1 AND h.active_version IS NULL AND s.version_no IS NOT NULL
             AND s.state IN ('saved','discarded'))",
     )
     .bind(page)

@@ -22,7 +22,7 @@ async fn migration_and_constraints() {
     // Bootstrap assertions include the deliberately owner-only mode change.
     // Repeat the remaining checks with the actual service grants.
     let all = include_str!("../design/checks.sql");
-    check_negatives(&pg.owner, all, 40).await;
+    check_negatives(&pg.owner, all, 41).await;
     sqlx::query("UPDATE site SET multi_user=true")
         .execute(&pg.owner)
         .await
@@ -31,7 +31,7 @@ async fn migration_and_constraints() {
     check_negatives(
         &pg.runtime,
         &format!("BEGIN; SET LOCAL search_path=pages,pg_temp; {checks}"),
-        38,
+        39,
     )
     .await;
 }
@@ -142,11 +142,11 @@ async fn runtime_privileges_and_schema_drift() {
         "UPDATE packages SET manifest_hash=sha256('different'::bytea)",
         "UPDATE submissions SET package_id=gen_random_uuid()",
         "UPDATE submissions SET submitted_at=now()",
-        "UPDATE submissions SET base_no=NULL",
+        "UPDATE submissions SET base_version=NULL",
         "UPDATE submissions SET base_activation=2",
         "UPDATE activations SET version_no=2",
         "DELETE FROM activations",
-        "UPDATE publications SET revision_no=42",
+        "UPDATE publications SET version_no=42",
         "DELETE FROM publications",
         "DELETE FROM submissions",
         "DELETE FROM items",
@@ -275,7 +275,7 @@ async fn editor_transfer_and_confirmed_purge() {
     let mut last = None::<Uuid>;
     let mut manifest = serde_json::Value::Null;
     for _ in 0..3 {
-        let mut input = json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"expected_revision":1,
+        let mut input = json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"expected_active_version":1,
             "files":[{"path":"index.html","text":"<h1>Common content</h1>"}]});
         if let Some(prior) = last {
             input["replaces_submission_id"] = json!(prior);
@@ -286,7 +286,7 @@ async fn editor_transfer_and_confirmed_purge() {
         if let Some(replaced) = last {
             // The database also rejects a competing successor to this draft.
             let duplicate = sqlx::query("INSERT INTO submissions
-                (page_id,package_id,base_no,base_activation,submitted_by,state,replaces_submission_id)
+                (page_id,package_id,base_version,base_activation,submitted_by,state,replaces_submission_id)
                 VALUES ($1,$2,1,1,$3,'working',$4)")
                 .bind(id(9)).bind(id(11)).bind(id(4)).bind(replaced)
                 .execute(db).await.unwrap_err();
@@ -529,7 +529,7 @@ async fn concurrent_activations_serialize_at_head_and_keep_the_projection_consis
         &actor,
         "create_version",
         json!({
-            "operation_id":Uuid::new_v4(),"page_id":id(9),"expected_revision":1,
+            "operation_id":Uuid::new_v4(),"page_id":id(9),"expected_active_version":1,
             "files":[{"path":"index.html","text":"<h1>Updated atlas</h1>"}]
         }),
     )
@@ -540,7 +540,7 @@ async fn concurrent_activations_serialize_at_head_and_keep_the_projection_consis
     // Force overlapping real requests. The page row remains locked until
     // both independent database sessions have reached a lock in the write.
     let mut gate = pg.owner.begin().await.unwrap();
-    sqlx::query("SELECT live_no FROM page_heads WHERE page_id=$1 FOR UPDATE")
+    sqlx::query("SELECT active_version FROM page_heads WHERE page_id=$1 FOR UPDATE")
         .bind(id(9))
         .execute(&mut *gate)
         .await
@@ -572,7 +572,7 @@ async fn concurrent_activations_serialize_at_head_and_keep_the_projection_consis
         match request.await.unwrap() {
             Ok(receipt) => {
                 assert_eq!(receipt["activation_no"], 2);
-                assert_eq!(receipt["live_revision"], 2);
+                assert_eq!(receipt["active_version"], 2);
                 winner += 1;
             }
             Err(error) => {
@@ -584,7 +584,7 @@ async fn concurrent_activations_serialize_at_head_and_keep_the_projection_consis
     }
     assert_eq!((winner, conflict), (1, 1));
     assert_eq!(
-        count(db, "SELECT count(*) FROM publications WHERE revision_no=2").await,
+        count(db, "SELECT count(*) FROM publications WHERE version_no=2").await,
         1
     );
     assert_eq!(
@@ -609,12 +609,12 @@ async fn concurrent_activations_serialize_at_head_and_keep_the_projection_consis
     );
     // A stale body projection cannot survive even a deferred transaction.
     let mut tx = db.begin().await.unwrap();
-    sqlx::query("UPDATE page_text SET revision_no=1")
+    sqlx::query("UPDATE page_text SET version_no=1")
         .execute(&mut *tx)
         .await
         .unwrap();
     assert!(tx.commit().await.is_err());
-    assert_eq!(count(db, "SELECT revision_no FROM page_text").await, 2);
+    assert_eq!(count(db, "SELECT version_no FROM page_text").await, 2);
 }
 
 #[tokio::test]

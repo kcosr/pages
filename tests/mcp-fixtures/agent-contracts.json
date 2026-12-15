@@ -212,6 +212,12 @@
               "items": {
                 "items": {
                   "properties": {
+                    "active_version": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
                     "allowed_actions": {
                       "items": {
                         "type": "string"
@@ -233,12 +239,6 @@
                     },
                     "kind": {
                       "type": "string"
-                    },
-                    "live_no": {
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
                     },
                     "match_reason": {
                       "type": "string"
@@ -295,7 +295,7 @@
                     "version",
                     "parent_id",
                     "project_id",
-                    "live_no",
+                    "active_version",
                     "changed_at",
                     "role",
                     "allowed_actions",
@@ -455,6 +455,12 @@
               "items": {
                 "items": {
                   "properties": {
+                    "active_version": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
                     "allowed_actions": {
                       "items": {
                         "type": "string"
@@ -476,12 +482,6 @@
                     },
                     "kind": {
                       "type": "string"
-                    },
-                    "live_no": {
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
                     },
                     "match_reason": {
                       "type": "string"
@@ -538,7 +538,7 @@
                     "version",
                     "parent_id",
                     "project_id",
-                    "live_no",
+                    "active_version",
                     "changed_at",
                     "role",
                     "allowed_actions",
@@ -610,7 +610,7 @@
         "agent",
         "oauth"
       ],
-      "description": "Read visible metadata, the active version (live_no) and the activation counter (activation_no).",
+      "description": "Read a listed page’s active_version and activation_no. Before first activation this returns 404. Use get_submission or list_versions with the IDs from creation.",
       "destructive": false,
       "idempotency": "read",
       "input_schema": {
@@ -636,6 +636,12 @@
               "activation_no": {
                 "type": "integer"
               },
+              "active_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "allowed_actions": {
                 "items": {
                   "type": "string"
@@ -657,12 +663,6 @@
               },
               "kind": {
                 "type": "string"
-              },
-              "live_no": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
               },
               "match_reason": {
                 "type": "string"
@@ -719,7 +719,7 @@
               "version",
               "parent_id",
               "project_id",
-              "live_no",
+              "active_version",
               "changed_at",
               "role",
               "allowed_actions",
@@ -777,7 +777,7 @@
         "agent",
         "oauth"
       ],
-      "description": "List numbered versions of a page. The revision field identifies the version.",
+      "description": "List the page’s numbered versions, including inactive ones. Use version_no to read the files.",
       "destructive": false,
       "idempotency": "read",
       "input_schema": {
@@ -823,6 +823,12 @@
                     "activation_no": {
                       "type": "integer"
                     },
+                    "active_version": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
                     "agent": {
                       "type": "boolean"
                     },
@@ -832,12 +838,6 @@
                     "credential": {
                       "type": "string"
                     },
-                    "live_revision": {
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
-                    },
                     "manifest_hash": {
                       "type": "string"
                     },
@@ -846,9 +846,6 @@
                         "string",
                         "null"
                       ]
-                    },
-                    "revision": {
-                      "type": "integer"
                     },
                     "status": {
                       "enum": [
@@ -864,12 +861,15 @@
                     "submitted_at": {
                       "type": "string"
                     },
+                    "version_no": {
+                      "type": "integer"
+                    },
                     "withdrawn": {
                       "type": "boolean"
                     }
                   },
                   "required": [
-                    "revision",
+                    "version_no",
                     "submission_id",
                     "author",
                     "credential",
@@ -880,7 +880,7 @@
                     "manifest_hash",
                     "status",
                     "activation_no",
-                    "live_revision"
+                    "active_version"
                   ],
                   "type": "object"
                 },
@@ -948,7 +948,7 @@
         "agent",
         "oauth"
       ],
-      "description": "List a manifest or read a file by path and offset. Set revision to the exact version number.",
+      "description": "List a manifest or read a file by path and offset. Specify version_no from list_versions.",
       "destructive": false,
       "idempotency": "read",
       "input_schema": {
@@ -984,7 +984,7 @@
               "null"
             ]
           },
-          "revision": {
+          "version_no": {
             "format": "uint64",
             "minimum": 1,
             "type": "integer"
@@ -992,7 +992,7 @@
         },
         "required": [
           "page_id",
-          "revision"
+          "version_no"
         ],
         "type": "object"
       },
@@ -1779,6 +1779,12 @@
               "activation_no": {
                 "type": "integer"
               },
+              "active_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "agent": {
                 "type": "boolean"
               },
@@ -1788,7 +1794,7 @@
               "base_activation": {
                 "type": "integer"
               },
-              "base_revision": {
+              "base_version": {
                 "type": [
                   "integer",
                   "null"
@@ -1817,12 +1823,6 @@
               },
               "expected_version": {
                 "type": "integer"
-              },
-              "live_revision": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
               },
               "live_withdrawn": {
                 "type": "boolean"
@@ -1903,10 +1903,10 @@
               "status",
               "version_no",
               "activation_no",
-              "base_revision",
+              "base_version",
               "base_activation",
               "can_activate",
-              "live_revision",
+              "active_version",
               "manifest_hash",
               "version_url",
               "viewer_url",
@@ -1967,7 +1967,7 @@
         "agent",
         "oauth"
       ],
-      "description": "Save a complete inactive version. Set expected_revision to the active version number or null if none.",
+      "description": "Save a complete inactive version. Set expected_active_version to the active version number or null if none.",
       "destructive": false,
       "idempotency": "operation_id",
       "input_schema": {
@@ -1985,7 +1985,7 @@
           }
         ],
         "properties": {
-          "expected_revision": {
+          "expected_active_version": {
             "description": "Required active version number. Use null when the page has no active version.",
             "format": "uint64",
             "minimum": 1,
@@ -2065,7 +2065,7 @@
         "required": [
           "operation_id",
           "page_id",
-          "expected_revision"
+          "expected_active_version"
         ],
         "type": "object"
       },
@@ -2079,6 +2079,12 @@
               "activation_no": {
                 "type": "integer"
               },
+              "active_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "agent": {
                 "type": "boolean"
               },
@@ -2088,7 +2094,7 @@
               "base_activation": {
                 "type": "integer"
               },
-              "base_revision": {
+              "base_version": {
                 "type": [
                   "integer",
                   "null"
@@ -2117,12 +2123,6 @@
               },
               "expected_version": {
                 "type": "integer"
-              },
-              "live_revision": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
               },
               "live_withdrawn": {
                 "type": "boolean"
@@ -2203,10 +2203,10 @@
               "status",
               "version_no",
               "activation_no",
-              "base_revision",
+              "base_version",
               "base_activation",
               "can_activate",
-              "live_revision",
+              "active_version",
               "manifest_hash",
               "version_url",
               "viewer_url",
@@ -2311,6 +2311,12 @@
               "activation_no": {
                 "type": "integer"
               },
+              "active_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "agent": {
                 "type": "boolean"
               },
@@ -2320,7 +2326,7 @@
               "base_activation": {
                 "type": "integer"
               },
-              "base_revision": {
+              "base_version": {
                 "type": [
                   "integer",
                   "null"
@@ -2349,12 +2355,6 @@
               },
               "expected_version": {
                 "type": "integer"
-              },
-              "live_revision": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
               },
               "live_withdrawn": {
                 "type": "boolean"
@@ -2435,10 +2435,10 @@
               "status",
               "version_no",
               "activation_no",
-              "base_revision",
+              "base_version",
               "base_activation",
               "can_activate",
-              "live_revision",
+              "active_version",
               "manifest_hash",
               "version_url",
               "viewer_url",
@@ -2525,6 +2525,12 @@
               "activation_no": {
                 "type": "integer"
               },
+              "active_version": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "agent": {
                 "type": "boolean"
               },
@@ -2534,7 +2540,7 @@
               "base_activation": {
                 "type": "integer"
               },
-              "base_revision": {
+              "base_version": {
                 "type": [
                   "integer",
                   "null"
@@ -2563,12 +2569,6 @@
               },
               "expected_version": {
                 "type": "integer"
-              },
-              "live_revision": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
               },
               "live_withdrawn": {
                 "type": "boolean"
@@ -2638,10 +2638,10 @@
               "status",
               "version_no",
               "activation_no",
-              "base_revision",
+              "base_version",
               "base_activation",
               "can_activate",
-              "live_revision",
+              "active_version",
               "manifest_hash",
               "version_url",
               "viewer_url",
@@ -2728,6 +2728,12 @@
                   "activation_no": {
                     "type": "integer"
                   },
+                  "active_version": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "agent": {
                     "type": "boolean"
                   },
@@ -2737,7 +2743,7 @@
                   "base_activation": {
                     "type": "integer"
                   },
-                  "base_revision": {
+                  "base_version": {
                     "type": [
                       "integer",
                       "null"
@@ -2766,12 +2772,6 @@
                   },
                   "expected_version": {
                     "type": "integer"
-                  },
-                  "live_revision": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ]
                   },
                   "live_withdrawn": {
                     "type": "boolean"
@@ -2853,10 +2853,10 @@
                   "status",
                   "version_no",
                   "activation_no",
-                  "base_revision",
+                  "base_version",
                   "base_activation",
                   "can_activate",
-                  "live_revision",
+                  "active_version",
                   "manifest_hash",
                   "version_url",
                   "viewer_url",

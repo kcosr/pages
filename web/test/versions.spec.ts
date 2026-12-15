@@ -47,8 +47,8 @@ const entry = {
   version_no: 4,
   activation_no: 5,
   base_activation: 5,
-  base_revision: 3,
-  live_revision: 3,
+  base_version: 3,
+  active_version: 3,
   can_edit: true,
   can_activate: true,
   can_discard: true,
@@ -85,12 +85,12 @@ const working = {
   agent: false,
   files: [file(4)],
 }
-const rows = [entry, active, previous].map((row) => ({ ...row, revision: row.version_no }))
+const rows = [entry, active, previous]
 const item = {
   id: 'guide',
   kind: 'page',
   role: 'owner',
-  live_no: 3,
+  active_version: 3,
   activation_no: 5,
   version: 17,
   title,
@@ -106,7 +106,7 @@ async function fixtures(page: Page) {
     r.fulfill({ json: { items: rows, next_cursor: null } }),
   )
   await page.route('**/api/v1/pages/guide/files?*', (r) =>
-    read(r, Number(new URL(r.request().url()).searchParams.get('revision'))),
+    read(r, Number(new URL(r.request().url()).searchParams.get('version_no'))),
   )
   await page.route('**/api/v1/submissions/four/files*', (r) => read(r, 4))
   await page.route('**/api/v1/editor/drafts/working/files?*', (r) => read(r, 4))
@@ -195,7 +195,7 @@ test('drafts separate human working files from inactive agent versions, with pri
   expect(data.requests.find((r) => r.path === '/editor/drafts')?.body).toEqual({
     operation_id: operation,
     page_id: 'guide',
-    expected_revision: 3,
+    expected_active_version: 3,
     expected_activation: 5,
     files: [{ path: 'index.html', data_base64: btoa(html(4)) }],
   })
@@ -275,7 +275,7 @@ test('stale activation stops until the person reads current details and confirms
         status: 409,
         json: { error: { code: 'activation_conflict', message: 'Active version changed twice.' } },
       })
-    return r.fulfill({ json: { ...entry, status: 'active', live_revision: 4, activation_no: 8 } })
+    return r.fulfill({ json: { ...entry, status: 'active', active_version: 4, activation_no: 8 } })
   })
   await page.goto(origin + '/versions/four')
   await button(page, 'Activate').click()
@@ -297,7 +297,9 @@ test('a rollback prompts readers without resetting state until they choose to re
   await page.goto(origin + '/p/guide')
   const note = page.frameLocator('iframe').getByLabel('Notes')
   await note.fill('My work')
-  await page.route('**/api/v1/pages/guide', (r) => r.fulfill({ json: { ...item, live_no: 2, activation_no: 6 } }))
+  await page.route('**/api/v1/pages/guide', (r) =>
+    r.fulfill({ json: { ...item, active_version: 2, activation_no: 6 } }),
+  )
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(page.getByText('The active version changed.')).toBeVisible()
   await expect(note).toHaveValue('My work')
@@ -375,7 +377,7 @@ test('discard requires explicit confirmation and only never-active versions can 
 test('sharing snapshots exclude inactive and withdrawn versions', async ({ page }) => {
   const data = await fixtures(page)
   await page.route('**/api/v1/pages/guide/versions*', (r) =>
-    r.fulfill({ json: { items: [...rows, { ...rows[2], revision: 1, withdrawn: true }], next_cursor: null } }),
+    r.fulfill({ json: { items: [...rows, { ...rows[2], version_no: 1, withdrawn: true }], next_cursor: null } }),
   )
   await page.goto(origin + '/p/guide')
   await button(page, 'Share').click()
@@ -396,8 +398,8 @@ test('colliding first activation titles keep the working file and can be renamed
         ...working,
         version_no: null,
         base_activation: 0,
-        base_revision: null,
-        live_revision: null,
+        base_version: null,
+        active_version: null,
         activation_no: 0,
       },
     }),
@@ -461,5 +463,177 @@ test('a blocked author warning is visible and the saved version cannot be activa
   await expect(page.getByRole('dialog').getByRole('alert')).toContainText('This credential is blocked.')
   await expect(button(page, 'Activate v4')).toHaveCount(0)
   expect(data.requests.some((r) => r.path.endsWith('/activations'))).toBe(false)
+  data.verify()
+})
+
+async function refocusVersion(page: Page) {
+  const response = page.waitForResponse((r) => r.url().endsWith('/api/v1/submissions/four/version'))
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await response
+}
+
+test('standalone version focus keeps an unchanged preview, then removes its files when discarded', async ({
+  page,
+}) => {
+  const data = await fixtures(page)
+  let discarded = false
+  const hidden = { ...entry, active_version: null, can_manage_policy: false, can_withdraw: false, can_trash: true }
+  await page.route('**/api/v1/submissions/four/version', (r) =>
+    r.fulfill({
+      json: discarded
+        ? {
+            ...hidden,
+            status: 'discarded',
+            can_activate: false,
+            can_discard: false,
+            can_edit: false,
+            files: [],
+          }
+        : hidden,
+    }),
+  )
+  await page.goto(origin + '/versions/four')
+  await expect(button(page, 'Agent activation')).toHaveCount(0)
+  await expect(button(page, 'Version history')).toBeVisible()
+  await button(page, 'Preview').click()
+  const input = page.frameLocator('iframe').getByLabel('Notes')
+  await input.fill('Keep these notes')
+  await refocusVersion(page)
+  await expect(input).toHaveValue('Keep these notes')
+  expect(data.requests.filter((r) => r.path === '/views')).toHaveLength(1)
+  discarded = true
+  await refocusVersion(page)
+  await expect(page.getByText('Discarded', { exact: true })).toBeVisible()
+  await expect(page.locator('dialog,iframe,.file-change')).toHaveCount(0)
+  for (const label of [
+    'Activate',
+    'Discard version',
+    'Version history',
+    'Edit a copy',
+    'Preview',
+    'Agent activation',
+  ]) {
+    await expect(button(page, label)).toHaveCount(0)
+  }
+  await expect(button(page, 'Move to Trash')).toBeVisible()
+  data.verify()
+})
+
+test('focus keeps confirmation focus without accepting an activation against a newer counter', async ({
+  page,
+}) => {
+  const data = await fixtures(page)
+  let phase: 'stable' | 'changed' | 'activated' = 'stable'
+  let unlock!: () => void
+  const wait = new Promise<void>((resolve) => {
+    unlock = resolve
+  })
+  let pending = false
+  await page.route('**/api/v1/submissions/four/version', async (r) => {
+    if (pending) await wait
+    await r.fulfill({
+      json:
+        phase === 'stable'
+          ? entry
+          : phase === 'changed'
+            ? { ...entry, activation_no: 7 }
+            : {
+                ...entry,
+                activation_no: 8,
+                active_version: 4,
+                status: 'active',
+                can_activate: false,
+                can_discard: false,
+              },
+    })
+  })
+  await page.goto(origin + '/versions/four')
+  await button(page, 'Activate').click()
+  const confirm = button(page, 'Activate v4')
+  await confirm.focus()
+  pending = true
+  const updated = refocusVersion(page)
+  await expect(confirm).toBeDisabled()
+  await page.keyboard.press('Enter')
+  await expect(confirm).toBeFocused()
+  unlock()
+  await updated
+  await expect(confirm).toBeEnabled()
+  await expect(confirm).toBeFocused()
+  phase = 'changed'
+  await refocusVersion(page)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await button(page, 'Activate').click()
+  await expect(page.getByRole('dialog')).toContainText('The active version has changed')
+  await page.keyboard.press('Escape')
+  await button(page, 'Discard version').click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  phase = 'activated'
+  await refocusVersion(page)
+  await expect(page.getByText('Active', { exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(button(page, 'Activate')).toHaveCount(0)
+  await expect(button(page, 'Discard version')).toHaveCount(0)
+  expect(data.requests.some((r) => r.path.endsWith('/activations') || r.path.endsWith('/discard'))).toBe(false)
+  data.verify()
+})
+
+test('focus rechecks the owner flags and closes an obsolete history dialog on access denial', async ({ page }) => {
+  const data = await fixtures(page)
+  await page.goto(origin + '/versions/four')
+  await button(page, 'Version history').click()
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Withdraw' })).toHaveCount(2)
+  await page.route('**/api/v1/submissions/four/version', (r) =>
+    r.fulfill({ json: { ...entry, can_manage_policy: false, can_withdraw: false, can_discard: false } }),
+  )
+  await refocusVersion(page)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(button(page, 'Agent activation')).toHaveCount(0)
+  await expect(button(page, 'Discard version')).toHaveCount(0)
+  await button(page, 'Version history').click()
+  await expect(page.locator('.version-row')).toHaveCount(3)
+  await expect(button(page, 'Withdraw')).toHaveCount(0)
+  await page.route('**/api/v1/submissions/four/version', (r) =>
+    r.fulfill({ status: 404, json: { error: { code: 'not_found', message: 'Version unavailable' } } }),
+  )
+  await refocusVersion(page)
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Version unavailable')
+  await expect(page.locator('.version-detail,dialog,.file-change')).toHaveCount(0)
+  data.verify()
+})
+
+test('withdrawal accepts at most 500 characters and keeps entered text on an unchanged focus refresh', async ({
+  page,
+}) => {
+  const data = await fixtures(page)
+  const endpoint = '**/api/v1/pages/guide/versions/2/withdraw'
+  await page.route(endpoint + '-preview', (r) =>
+    r.fulfill({
+      json: { versions: [2], link_count: 1, preconditions: { item_version: 17, confirmation: 'exact' } },
+    }),
+  )
+  const writes: unknown[] = []
+  await page.route(endpoint, (r) => {
+    writes.push(r.request().postDataJSON())
+    return r.fulfill({ json: { withdrawn: true } })
+  })
+  await page.goto(origin + '/versions/four')
+  await button(page, 'Version history').click()
+  await button(page.locator('.version-row').last(), 'Withdraw').click()
+  const reason = page.getByRole('textbox', { name: 'Reason', exact: true })
+  await expect(reason).toHaveAttribute('maxlength', '500')
+  await reason.fill('x'.repeat(501))
+  await refocusVersion(page)
+  await expect(reason).toBeFocused()
+  await expect(reason).toHaveValue('x'.repeat(500))
+  await button(page, 'Withdraw package').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(writes).toEqual([
+    {
+      operation_id: operation,
+      reason: 'x'.repeat(500),
+      preconditions: { item_version: 17, confirmation: 'exact' },
+    },
+  ])
   data.verify()
 })

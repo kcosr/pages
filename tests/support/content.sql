@@ -53,15 +53,15 @@ BEGIN
     INSERT INTO submissions(id,page_id,package_id,submitted_by,version_no,state)
         VALUES (sub,page,pkg,agent,1,'activated'),
                (other_sub,other,other_pkg,agent,1,'activated');
-    INSERT INTO publications(page_id,revision_no,submission_id) VALUES (page,1,sub),(other,1,other_sub);
+    INSERT INTO publications(page_id,version_no,submission_id) VALUES (page,1,sub),(other,1,other_sub);
     INSERT INTO activations(page_id,activation_no,version_no,activated_by)
         VALUES (page,1,1,session_id),(other,1,1,session_id);
-    UPDATE page_heads SET live_no=1,activation_no=1;
-    INSERT INTO page_text(page_id,revision_no,body,folded) VALUES (page,1,'Atlas','atlas');
+    UPDATE page_heads SET active_version=1,activation_no=1;
+    INSERT INTO page_text(page_id,version_no,body,folded) VALUES (page,1,'Atlas','atlas');
     INSERT INTO share_links(id,page_id,secret_hash,restricted,snapshot_no,created_by)
         VALUES (link,page,sha256('share'::bytea),true,1,owner_id);
     INSERT INTO link_recipients(link_id,principal_id) VALUES (link,team);
-    INSERT INTO view_tickets(secret_hash,page_id,revision_no,session_id,expires_at)
+    INSERT INTO view_tickets(secret_hash,page_id,version_no,session_id,expires_at)
         VALUES (sha256('viewer'::bytea),page,1,session_id,now()+interval '5 minutes');
     INSERT INTO recent_items(user_id,item_id,opened_at) VALUES (reader,page,now());
     INSERT INTO receipts(user_id,credential_id,operation_id,project_id,item_id,submission_id,

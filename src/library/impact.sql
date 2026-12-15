@@ -15,7 +15,7 @@ WITH selection AS MATERIALIZED (
     FROM submissions d JOIN selection s ON s.id=d.page_id JOIN credentials c ON c.id=d.submitted_by
     WHERE d.state IN ('working','saved')
 ), published AS (
-    SELECT n.page_id, n.revision_no FROM publications n JOIN selection s ON s.id=n.page_id
+    SELECT n.page_id, n.version_no FROM publications n JOIN selection s ON s.id=n.page_id
 )
 SELECT jsonb_build_object(
     'items',coalesce((SELECT jsonb_agg(s ORDER BY s.id) FROM selection s),'[]'),

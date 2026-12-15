@@ -163,9 +163,9 @@ impl BlobCache {
 /// independently because a link need not grant a library role.
 const AUTHORIZED: &str = r#"
 WITH RECURSIVE candidate AS MATERIALIZED (
-    SELECT v.secret_hash, v.page_id, v.revision_no, v.draft_id, v.history,
+    SELECT v.secret_hash, v.page_id, v.version_no, v.draft_id, v.history,
            v.session_id, v.link_id, v.link_restricted, c.user_id, i.title,
-           i.parent_id, i.project_id, h.live_no, l.snapshot_no,
+           i.parent_id, i.project_id, h.active_version, l.snapshot_no,
            coalesce(pub.submission_id,v.draft_id) AS target,
            CASE WHEN v.link_id IS NULL THEN item_role(c.user_id,i.project_id,i.id) END AS authority,
            least(statement_timestamp()+interval '15 minutes',l.expires_at,c.expires_at,
@@ -176,7 +176,7 @@ WITH RECURSIVE candidate AS MATERIALIZED (
       JOIN projects p ON p.id=i.project_id
       JOIN principals owner ON owner.id=p.owner_id
       LEFT JOIN entra_users external_owner ON external_owner.user_id=p.owner_id
-      LEFT JOIN publications pub ON (pub.page_id,pub.revision_no)=(v.page_id,v.revision_no)
+      LEFT JOIN publications pub ON (pub.page_id,pub.version_no)=(v.page_id,v.version_no)
       LEFT JOIN credentials c ON c.id=v.session_id
       LEFT JOIN users u ON u.id=c.user_id
       LEFT JOIN share_links l ON (l.id,l.page_id,l.restricted)=(v.link_id,v.page_id,v.link_restricted)
@@ -192,7 +192,7 @@ WITH RECURSIVE candidate AS MATERIALIZED (
        AND (v.link_id IS NULL OR
             (l.id IS NOT NULL AND l.revoked_at IS NULL
              AND (l.expires_at IS NULL OR l.expires_at>statement_timestamp())
-             AND (l.snapshot_no IS NULL OR l.snapshot_no=v.revision_no)
+             AND (l.snapshot_no IS NULL OR l.snapshot_no=v.version_no)
              AND ((NOT l.restricted AND site.public_links AND v.session_id IS NULL)
                   OR (l.restricted AND site.multi_user AND v.session_id IS NOT NULL
                       AND EXISTS (SELECT 1 FROM link_recipients r
@@ -211,7 +211,7 @@ WITH RECURSIVE candidate AS MATERIALIZED (
      WHERE NOT EXISTS (SELECT 1 FROM withdrawals w WHERE w.package_id=s.package_id)
        AND CASE
         WHEN c.link_id IS NOT NULL THEN
-          s.state='activated' AND c.revision_no IS NOT NULL AND EXISTS (SELECT 1 FROM active_path WHERE parent_id IS NULL)
+          s.state='activated' AND c.version_no IS NOT NULL AND EXISTS (SELECT 1 FROM active_path WHERE parent_id IS NULL)
         WHEN c.draft_id IS NOT NULL THEN
           c.authority>=3 AND (s.state='saved' OR (s.state='working' AND author.user_id=c.user_id))
         WHEN c.history THEN s.state='activated' AND c.authority>=3
@@ -225,7 +225,7 @@ WITH RECURSIVE candidate AS MATERIALIZED (
 enum Open {
     Page {
         page_id: Uuid,
-        revision: Option<i64>,
+        version_no: Option<i64>,
     },
     Draft {
         submission_id: Uuid,
@@ -244,7 +244,7 @@ struct Renew {
 
 struct Target {
     page: Uuid,
-    revision: Option<i64>,
+    version_no: Option<i64>,
     draft: Option<Uuid>,
     link: Option<Uuid>,
     restricted: Option<bool>,
@@ -259,8 +259,11 @@ fn token_shape(raw: &str) -> bool {
 }
 
 async fn open_target(db: &mut PgConnection, request: Open) -> Result<Target> {
-    let (page, revision, draft) = match request {
-        Open::Page { page_id, revision } => (page_id, revision, None),
+    let (page, version_no, draft) = match request {
+        Open::Page {
+            page_id,
+            version_no,
+        } => (page_id, version_no, None),
         Open::Draft { submission_id } => {
             let page = sqlx::query_scalar(
                 "SELECT page_id FROM submissions WHERE id=$1 AND state IN ('working','saved')",
@@ -273,9 +276,9 @@ async fn open_target(db: &mut PgConnection, request: Open) -> Result<Target> {
     };
     Ok(Target {
         page,
-        revision,
+        version_no,
         draft,
-        history: revision.is_some(),
+        history: version_no.is_some(),
         link: None,
         restricted: None,
     })
@@ -285,7 +288,7 @@ async fn redeem(db: &mut PgConnection, request: Redeem, logged_in: bool) -> Resu
     if !token_shape(&request.secret) {
         return Err(Error::missing());
     }
-    let (id,page,revision,restricted):(Uuid,Uuid,Option<i64>,bool)=sqlx::query_as(
+    let (id,page,version_no,restricted):(Uuid,Uuid,Option<i64>,bool)=sqlx::query_as(
         "SELECT l.id,l.page_id,l.snapshot_no,l.restricted
          FROM share_links l JOIN items i ON i.id=l.page_id JOIN projects p ON p.id=i.project_id CROSS JOIN site
          WHERE l.secret_hash=$1 AND l.revoked_at IS NULL AND i.trash_id IS NULL AND p.suspended_at IS NULL
@@ -297,7 +300,7 @@ async fn redeem(db: &mut PgConnection, request: Redeem, logged_in: bool) -> Resu
     }
     Ok(Target {
         page,
-        revision,
+        version_no,
         draft: None,
         history: false,
         link: Some(id),
@@ -316,7 +319,7 @@ async fn locked_live(db: &mut PgConnection, page: Uuid) -> Result<Option<i64>> {
     .fetch_one(&mut *db)
     .await?;
     Ok(sqlx::query_scalar(
-        "SELECT h.live_no FROM items i JOIN page_heads h ON i.id=h.page_id
+        "SELECT h.active_version FROM items i JOIN page_heads h ON i.id=h.page_id
             WHERE i.id=$1 AND i.project_id=$2 AND i.trash_id IS NULL FOR SHARE OF i,h",
     )
     .bind(page)
@@ -327,8 +330,8 @@ async fn locked_live(db: &mut PgConnection, page: Uuid) -> Result<Option<i64>> {
 
 async fn issue(db: &mut PgConnection, target: Target, session: Option<Uuid>) -> Result<String> {
     let live = locked_live(db, target.page).await?;
-    let revision = if target.draft.is_none() {
-        Some(target.revision.or(live).ok_or_else(Error::missing)?)
+    let version_no = if target.draft.is_none() {
+        Some(target.version_no.or(live).ok_or_else(Error::missing)?)
     } else {
         None
     };
@@ -340,13 +343,13 @@ async fn issue(db: &mut PgConnection, target: Target, session: Option<Uuid>) -> 
     let ticket = secret();
     // The common admission query below runs before commit. A refusal rolls back
     // the provisional insert so a denied ticket can never become visible.
-    let inserted=sqlx::query("INSERT INTO view_tickets(secret_hash,page_id,revision_no,draft_id,history,
+    let inserted=sqlx::query("INSERT INTO view_tickets(secret_hash,page_id,version_no,draft_id,history,
              session_id,link_id,link_restricted,expires_at)
           SELECT $1,$2,$3,$4,$5,$6,$7,$8,statement_timestamp()+interval '15 minutes'
-          WHERE ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM publications WHERE page_id=$2 AND revision_no=$3))
+          WHERE ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM publications WHERE page_id=$2 AND version_no=$3))
             AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM submissions WHERE page_id=$2 AND id=$4 AND state IN ('working','saved')))
             AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM share_links WHERE id=$7 AND page_id=$2 AND revoked_at IS NULL))")
-        .bind(digest(ticket.as_bytes())).bind(target.page).bind(revision).bind(target.draft)
+        .bind(digest(ticket.as_bytes())).bind(target.page).bind(version_no).bind(target.draft)
         .bind(target.history).bind(session).bind(target.link).bind(target.restricted)
         .execute(db).await?.rows_affected();
     if inserted != 1 {
@@ -407,25 +410,25 @@ pub async fn view(app: &App, actor: Option<&Actor>, op: &str, input: &Value) -> 
         }
         _ => return Err(Error::missing()),
     };
-    let (page,revision,title,expires_at):(Uuid,Option<i64>,String,Option<DateTime<Utc>>)=sqlx::query_as(&format!(
+    let (page,version_no,title,expires_at):(Uuid,Option<i64>,String,Option<DateTime<Utc>>)=sqlx::query_as(&format!(
         "{AUTHORIZED}, renewable AS (
          UPDATE view_tickets v SET expires_at=authorized.deadline FROM authorized
          WHERE v.secret_hash=authorized.secret_hash AND (authorized.session_id IS NULL OR authorized.session_id=$2)
            AND (authorized.draft_id IS NOT NULL OR authorized.history OR authorized.snapshot_no IS NOT NULL
-                OR authorized.revision_no=authorized.live_no)
+                OR authorized.version_no=authorized.active_version)
          RETURNING v.expires_at)
-         SELECT page_id, revision_no, title, (SELECT expires_at FROM renewable)
+         SELECT page_id, version_no, title, (SELECT expires_at FROM renewable)
          FROM authorized WHERE session_id IS NULL OR session_id=$2"))
         .bind(digest(ticket.as_bytes())).bind(session).fetch_one(&mut *db).await?;
     let expires_at = expires_at.ok_or_else(|| {
         Error::conflict(
-            "revision_changed",
+            "active_version_changed",
             "A different version is active. Reload to view it.",
         )
     })?;
     db.commit().await?;
     Ok(
-        json!({"ticket":ticket,"page_id":page,"revision":revision,"title":title,"expires_at":expires_at,
+        json!({"ticket":ticket,"page_id":page,"version_no":version_no,"title":title,"expires_at":expires_at,
         "url":format!("{}/v/{ticket}/index.html",app.config.content_origin)}),
     )
 }

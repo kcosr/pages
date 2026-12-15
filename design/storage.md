@@ -17,7 +17,7 @@ Use a dedicated UTF-8 PostgreSQL 16+ database for each installation. The [ordere
 | `credentials`, `credential_projects` | One user per session, OAuth grant or personal API token. Digests, security version, expiry and revocation. Agent scope is an explicit list of projects and a set of permitted operations. An empty project list grants nothing. |
 | `projects`, `project_members`, `project_owners` | One primary owner in `projects.owner_id`. Each person owns at most one personal root. Only shared projects admit membership rows. Additional Owners must be individual users. The view combines primary and additional Owners. |
 | `items`, `item_grants`, `recent_items`, `trash_batches` | Folders and pages share names within a parent, including the project root. A parent must be a folder in the same project. Listed pages have an active version. Viewer and Editor grants apply directly or through groups. Only projects grant Owner. Trash batches preserve earlier deletions. |
-| `page_heads` | One row per page. Before activation, `live_no` is null and `activation_no` is zero. A nonempty head references the exact activation event and its version. |
+| `page_heads` | One row per page. Before activation, `active_version` is null and `activation_no` is zero. A nonempty head references the exact activation event and its version. |
 | `packages`, `package_files`, `blobs` | Each sealed manifest belongs to one page and requires `index.html` at commit. SHA-256 keys deduplicate exact bytes globally. Serve through an authorized manifest. |
 | `submissions` | One immutable package and submitting credential per save, with its base version and base activation. Private working drafts have no version number. A numbered save keeps its number even after discard. |
 | `publications`, `activations` | One publication row per version on first use. Each switch, including reactivation, appends an event with a per-page activation number, version number, credential and timestamp. |
@@ -34,13 +34,13 @@ Identity, project, item and submission IDs are UUIDs. OAuth client IDs are text.
 
 | Field | Meaning |
 | --- | --- |
-| `submissions.version_no` | Positive, unique number allocated under the page lock. The API also uses `revision` to select a numbered version. |
-| `page_heads.live_no` | Number readers currently see. Returned as `live_revision` on version receipts. |
+| `submissions.version_no` | Positive, unique number allocated under the page lock. The API also uses `version_no` to select a numbered version. |
+| `page_heads.active_version` | Number readers currently see. Returned as `active_version` on version receipts. |
 | `page_heads.activation_no` | Number of successful switches. Supply it as `expected_activation` to activate a version. |
-| `submissions.base_no` and `base_activation` | Version and activation the author started from. A save checks `expected_revision`, including null before the first activation. |
+| `submissions.base_version` and `base_activation` | Version and activation the author started from. A save checks `expected_active_version`, including null before the first activation. |
 | `items.version` | Metadata concurrency counter used for moves, renames and related changes. |
 
-For example, a page can have saved versions 1, 2 and 3 before anyone activates it. Choosing v2, then v3, then v2 again produces three activation events, two publication rows and a head of `live_no=2`, `activation_no=3`. A client with an old counter of 1 gets `activation_conflict` even though the same version is active again. A live link can therefore target a page whose first active version was v2.
+For example, a page can have saved versions 1, 2 and 3 before anyone activates it. Choosing v2, then v3, then v2 again produces three activation events, two publication rows and a head of `active_version=2`, `activation_no=3`. A client with an old counter of 1 gets `activation_conflict` even though the same version is active again. A live link can therefore target a page whose first active version was v2.
 
 The database enforces same-page references, an unambiguous head at commit and the allowed state transitions. The service creates each principal with its matching subtype and each page with its head. It checks permissions, scope, package integrity, title normalization, ancestor cycles, current link audiences and ticket bindings. The service also serializes version allocation and activation under the page lock.
 
@@ -112,7 +112,7 @@ Authorize the requested folder, search results, version or file against current 
 
 **Query shape.** Resolve an indexed session or token and eligible principals once. Walk the selected folder's ancestors once to determine inherited rights. Seek children using `(project_id, parent_id, kind, title_key, id)` and fetch `limit + 1`. Join explicit child grants, active version and withdrawal status as sets. Keep byte arrays, manifests, full history, total descendant counts and hidden paths out of the response. Limit the first listing to 50 rows. Reuse the same result for main pane and sidebar. A full project tree should never be a startup prerequisite.
 
-**Viewer targets.** The [viewer API](../docs/reference/viewer.md) uses `page_id` alone for current readers. An explicit `revision` pins an active or previously active version for Editors and Owners. To preview an inactive version use `submission_id`. A working draft also uses `submission_id`, with access restricted to its author. The database records a preview target in `view_tickets.draft_id` even when the inactive version already has a number. Replacing a draft, converting it to a version, activating a saved version or discarding it closes the corresponding preview. An open reader ticket pins the original bytes until its deadline while access remains valid. Its renewal checks that the same version is still active. A historical ticket or snapshot link retains its selected version across switches.
+**Viewer targets.** The [viewer API](../docs/reference/viewer.md) uses `page_id` alone for current readers. An explicit `version_no` pins an active or previously active version for Editors and Owners. To preview an inactive version use `submission_id`. A working draft also uses `submission_id`, with access restricted to its author. The database records a preview target in `view_tickets.draft_id` even when the inactive version already has a number. Replacing a draft, converting it to a version, activating a saved version or discarding it closes the corresponding preview. An open reader ticket pins the original bytes until its deadline while access remains valid. Its renewal checks that the same version is still active. A historical ticket or snapshot link retains its selected version across switches.
 
 ### Navigation experiment
 
@@ -156,7 +156,7 @@ Use a B-tree for short prefixes, [`pg_trgm`](https://www.postgresql.org/docs/16/
 | 5. Similar spelling | `title_key % $1` then `similarity(title_key, $1)` | Library only, at least four characters. Tune the transaction-local threshold on real titles. |
 | 6. Body text | `document @@ plainto_tsquery('simple', $1)` | Only when enabled and requested |
 
-**Visibility in the query.** Derive eligible user and group IDs and full-project roles. For item-only recipients start a recursive shared subtree at each eligible grant, expanding active children with `UNION` to deduplicate overlapping shares. For selective terms an ancestor check from candidate items can avoid expanding large trees. Intersect eligible IDs with the requested scope and active matches in the same query. Require a folder or a page with `live_no IS NOT NULL`. Require all ancestors active. Exclude pages whose live package is withdrawn. A link is never an input to this query.
+**Visibility in the query.** Derive eligible user and group IDs and full-project roles. For item-only recipients start a recursive shared subtree at each eligible grant, expanding active children with `UNION` to deduplicate overlapping shares. For selective terms an ancestor check from candidate items can avoid expanding large trees. Intersect eligible IDs with the requested scope and active matches in the same query. Require a folder or a page with `active_version IS NOT NULL`. Require all ancestors active. Exclude pages whose live package is withdrawn. A link is never an input to this query.
 
 Apply authorization **before** scoring, limiting, counting, suggestions, snippets and breadcrumbs. Return each item once. Sort by tier, descending score, normalized title and UUID. Sign an opaque keyset cursor bound to the user, credential scope, normalized query, filters and last sort tuple. Recheck visibility on every request. A changed access version may restart pagination. Build breadcrumbs and snippets only for the selected page of results. Recheck authorization independently on open.
 
@@ -179,7 +179,7 @@ Apply authorization **before** scoring, limiting, counting, suggestions, snippet
 
 ## Verification scope
 
-The [PostgreSQL integration suite](../tests/postgres.rs) runs the [rollback-only checks](checks.sql) against fresh PostgreSQL clusters. On 15 December 2026 the versioned schema passed 40 expected failures as `pages_owner` and 38 as `pages_runtime` on PostgreSQL 16.16. The two extra cases check installation mode. These tests exercise identity, scope and ownership constraints, private defaults, Microsoft timing and configuration bounds, immutable packages, version numbering, activation targets, link and ticket eligibility, indexing and operation identity.
+The [PostgreSQL integration suite](../tests/postgres.rs) runs the [rollback-only checks](checks.sql) against fresh PostgreSQL clusters. On 15 December 2026 the versioned schema passed 41 expected failures as `pages_owner` and 39 as `pages_runtime` on PostgreSQL 16.16. The two extra cases check installation mode. These tests exercise identity, scope and ownership constraints, private defaults, Microsoft timing and configuration bounds, immutable packages, version numbering, activation targets, link and ticket eligibility, indexing and operation identity.
 
 The SQL exercise can also run in a new disposable database owned by `pages_owner` after provisioning the [cluster roles](../docs/operators/roles.sql). Use a protected connection profile pointing only at that database.
 

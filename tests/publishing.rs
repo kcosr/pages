@@ -72,7 +72,7 @@ fn create(title: &str) -> Value {
 
 fn update(page: &Value, active: Option<i64>, text: &str) -> Value {
     json!({"operation_id":Uuid::new_v4(),"page_id":page["page_id"],
-        "expected_revision":active,"files":files(text)})
+        "expected_active_version":active,"files":files(text)})
 }
 
 fn target(version: &Value) -> Value {
@@ -95,7 +95,7 @@ async fn activate(app: &App, who: &Actor, page: &Value, version: i64, expected: 
     .unwrap();
     assert_eq!(result["status"], "active");
     assert_eq!(result["version_no"], version);
-    assert_eq!(result["live_revision"], version);
+    assert_eq!(result["active_version"], version);
     assert_eq!(result["activation_no"], expected + 1);
     assert!(result["viewer_url"].is_string());
     result
@@ -106,7 +106,7 @@ async fn active_page(app: &App, author: &Actor, editor: &Actor, request: Value) 
     assert_eq!(page["status"], "saved");
     assert_eq!(page["version_no"], 1);
     assert_eq!(page["activation_no"], 0);
-    assert!(page["live_revision"].is_null());
+    assert!(page["active_version"].is_null());
     assert!(page["viewer_url"].is_null());
     activate(app, editor, &page, 1, 0).await
 }

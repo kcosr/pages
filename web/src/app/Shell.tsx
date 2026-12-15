@@ -333,7 +333,8 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     route.type === 'shared' ||
     route.type === 'recent' ||
     route.type === 'trash' ||
-    route.type === 'drafts',
+    route.type === 'drafts' ||
+    route.type === 'versions',
   )
   useEffect(() => {
     if (!liveRoute) return
@@ -487,13 +488,13 @@ export default function Shell({ session, accept }: { session: Session; accept: (
               Checking for updates failed. <button onClick={page.retry}>Check again</button>
             </div>
           )}
-          {viewer.revision ? (
+          {viewer.versionNo ? (
             <div className="row version-banner">
-              <span className="grow">Viewing version {viewer.revision}</span>
+              <span className="grow">Viewing version {viewer.versionNo}</span>
               <button onClick={() => go(href(page.data!))}>Back to current</button>
             </div>
           ) : null}
-          {!viewer.revision && page.data.live_withdrawn ? (
+          {!viewer.versionNo && page.data.live_withdrawn ? (
             <div className="sheet">
               <h1>Page withdrawn</h1>
               <p>
@@ -503,9 +504,11 @@ export default function Shell({ session, accept }: { session: Session; accept: (
           ) : (
             <Frame
               key={viewer.url + '-' + frameEpoch}
-              head={viewer.revision ? null : page.data.live_no}
-              onGrant={(grant) => setLive(grant.revision)}
-              target={viewer.revision ? { page_id: viewer.id, revision: viewer.revision } : { page_id: viewer.id }}
+              head={viewer.versionNo ? null : page.data.active_version}
+              onGrant={(grant) => setLive(grant.version_no)}
+              target={
+                viewer.versionNo ? { page_id: viewer.id, version_no: viewer.versionNo } : { page_id: viewer.id }
+              }
             />
           )}
         </>
@@ -575,7 +578,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
                   disabled={page.refreshing}
                   onClick={() => open({ type: 'history', item: page.data! })}
                 >
-                  <History />v{route.revision ?? live ?? page.data.live_no}
+                  <History />v{route.versionNo ?? live ?? page.data.active_version}
                 </button>
               )}
               {can(page.data, 'share') && (session.multi_user || session.public_links) && (

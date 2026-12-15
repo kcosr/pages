@@ -78,10 +78,10 @@ async fn backfill_discards_stale_generation_and_changed_active_version() {
     let old = catch_up();
     wait_until_blocked(&app, writer).await;
     gate.commit().await.unwrap();
-    assert_eq!(publication.await.unwrap().unwrap()["live_revision"], 2);
+    assert_eq!(publication.await.unwrap().unwrap()["active_version"], 2);
     old.await.unwrap().unwrap();
     let row: (i64, String) =
-        sqlx::query_as("SELECT revision_no,body FROM page_text WHERE page_id=$1")
+        sqlx::query_as("SELECT version_no,body FROM page_text WHERE page_id=$1")
             .bind(page_id)
             .fetch_one(&app.pool)
             .await

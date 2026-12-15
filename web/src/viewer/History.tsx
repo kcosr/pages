@@ -24,7 +24,7 @@ type Activation = {
   credential: string
   activated_at: string
 }
-type Impact = { revisions: number[]; link_count: number; preconditions: object }
+type Impact = { versions: number[]; link_count: number; preconditions: object }
 
 function CompareFile({
   old,
@@ -81,7 +81,7 @@ function CompareFile({
   )
 }
 function Comparison({ page, first, second }: { page: string; first: number; second: number }) {
-  const url = (n: number) => query('/pages/' + page + '/files', { revision: n })
+  const url = (n: number) => query('/pages/' + page + '/files', { version_no: n })
   const old = useRead<Package>(url(first))
   const live = useRead<Package>(url(second))
   if (!old.data || !live.data) return old.status ?? live.status
@@ -121,13 +121,13 @@ export function HistoryDialog({ item }: { item: HistoryTarget }) {
   const [candidate, select] = useState<Numbered>()
   const [comparison, compare] = useState<{ first: number; second: number }>()
   const action = useAction()
-  const active = list.items[0]?.live_revision
-  const blocked = item.live_no === active && item.live_withdrawn
+  const active = list.items[0]?.active_version
+  const blocked = item.active_version === active && item.live_withdrawn
   const available = list.items.filter((r) => !r.withdrawn)
   const other = (row: Listing) =>
-    active && !blocked && active !== row.revision
+    active && !blocked && active !== row.version_no
       ? active
-      : available.find((r) => r.revision !== row.revision)?.revision
+      : available.find((r) => r.version_no !== row.version_no)?.version_no
   function reset() {
     set(undefined)
     type('')
@@ -178,7 +178,7 @@ export function HistoryDialog({ item }: { item: HistoryTarget }) {
             onSubmit={(e) => {
               e.preventDefault()
               void action.run(async () => {
-                await mutate(base + '/revisions/' + target.version.revision + '/withdraw', {
+                await mutate(base + '/versions/' + target.version.version_no + '/withdraw', {
                   preconditions: target.impact.preconditions,
                   reason,
                 })
@@ -190,12 +190,12 @@ export function HistoryDialog({ item }: { item: HistoryTarget }) {
           >
             <p className="notice error">
               <ShieldAlert />
-              Withdrawing this package blocks every copy in versions {target.impact.revisions.join(', ')} and
+              Withdrawing this package blocks every copy in versions {target.impact.versions.join(', ')} and
               affects {target.impact.link_count} links. This cannot be undone.
             </p>
             <label>
               Reason
-              <textarea required maxLength={2000} value={reason} onChange={(e) => type(e.target.value)} />
+              <textarea required maxLength={500} value={reason} onChange={(e) => type(e.target.value)} />
             </label>
             <div className="actions">
               <button type="button" onClick={reset}>
@@ -216,12 +216,12 @@ export function HistoryDialog({ item }: { item: HistoryTarget }) {
                     value={comparison[key]}
                     onChange={(e) => compare({ ...comparison, [key]: Number(e.target.value) })}
                   >
-                    {!available.some((r) => r.revision === comparison[key]) && (
+                    {!available.some((r) => r.version_no === comparison[key]) && (
                       <option value={comparison[key]}>v{comparison[key]}</option>
                     )}
                     {available.map((r) => (
-                      <option key={r.revision} value={r.revision}>
-                        v{r.revision}
+                      <option key={r.version_no} value={r.version_no}>
+                        v{r.version_no}
                         {r.status === 'active' ? ' · Active' : ''}
                       </option>
                     ))}
@@ -269,7 +269,7 @@ export function HistoryDialog({ item }: { item: HistoryTarget }) {
                 {list.items.map((row) => (
                   <section className="stack compact block version-row" key={row.submission_id}>
                     <div className="row wrap">
-                      <strong>v{row.revision}</strong>
+                      <strong>v{row.version_no}</strong>
                       <Badge state={row.status} withdrawn={row.withdrawn} />
                     </div>
                     <Identity
@@ -287,14 +287,14 @@ export function HistoryDialog({ item }: { item: HistoryTarget }) {
                         </button>
                         <button
                           onClick={() =>
-                            row.status === 'saved' ? show(row) : go('/p/' + item.id + '/history/' + row.revision)
+                            row.status === 'saved' ? show(row) : go('/p/' + item.id + '/history/' + row.version_no)
                           }
                         >
                           <Eye />
                           Preview
                         </button>
                         {other(row) != null && (
-                          <button onClick={() => compare({ first: other(row)!, second: row.revision })}>
+                          <button onClick={() => compare({ first: other(row)!, second: row.version_no })}>
                             Compare
                           </button>
                         )}
@@ -325,7 +325,7 @@ export function HistoryDialog({ item }: { item: HistoryTarget }) {
                             onClick={() =>
                               action.run(async () => {
                                 const impact = await post<Impact>(
-                                  base + '/revisions/' + row.revision + '/withdraw-preview',
+                                  base + '/versions/' + row.version_no + '/withdraw-preview',
                                 )
                                 set({ version: row, impact })
                               })

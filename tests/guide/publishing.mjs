@@ -78,7 +78,7 @@ export async function capture({ page, project, folder, figure, origin, api }) {
   }
   const first = await cli('create-page', guideDirectory, '--name', 'Night sky atlas', '--parent', folder)
   assert.equal(first.status, 'saved')
-  assert.equal(first.live_revision, null)
+  assert.equal(first.active_version, null)
   assert.equal(first.activation_no, 0)
   const pageId = first.page_id
   const activate = (version, previous) =>
@@ -97,7 +97,7 @@ export async function capture({ page, project, folder, figure, origin, api }) {
   await button('Activate').click()
   await button('Activate v1').click()
   await page.frameLocator('iframe').locator('main[data-ready="true"]').waitFor()
-  assert.equal((await cli('get', '--page', pageId)).live_no, 1)
+  assert.equal((await cli('get', '--page', pageId)).active_version, 1)
   const next = join(process.env.PAGES_FIXTURE_TMP, 'observer')
   await cp(guideDirectory, next, { recursive: true })
   const html = join(next, 'index.html')
@@ -113,11 +113,11 @@ export async function capture({ page, project, folder, figure, origin, api }) {
     'Update the calculator heading for the next observing session',
   )
   assert.equal(second.status, 'saved')
-  assert.equal(second.live_revision, 1)
+  assert.equal(second.active_version, 1)
   assert.equal(second.version_no, 2)
   const versions = await cli('list-versions', '--page', pageId)
   assert.deepEqual(
-    versions.items.map((v) => v.revision),
+    versions.items.map((v) => v.version_no),
     [2, 1],
   )
   assert.equal(versions.items[0].activation_no, 1)
@@ -141,7 +141,7 @@ export async function capture({ page, project, folder, figure, origin, api }) {
   await dialog.waitFor({ state: 'hidden' })
   const active = await activate(2, versions.items[0].activation_no)
   assert.equal(active.status, 'active')
-  assert.equal(active.live_revision, 2)
+  assert.equal(active.active_version, 2)
   assert.equal(active.activation_no, 2)
   await page.goto(active.viewer_url)
   await page.frameLocator('iframe').getByRole('heading', { name: 'A guide to the night sky' }).waitFor()
@@ -151,5 +151,5 @@ export async function capture({ page, project, folder, figure, origin, api }) {
   assert.equal(later.status, 'saved')
   assert.equal((await cli('logout')).logged_in, false)
   assert.equal((await api('/submissions/' + later.submission_id + '/version')).can_activate, true)
-  assert.equal((await api('/pages/' + pageId)).live_no, 2)
+  assert.equal((await api('/pages/' + pageId)).active_version, 2)
 }

@@ -43,7 +43,7 @@ The server derives media types from file extensions. Text files including SVG an
 | Outstanding uploads per person across credentials | 16 totaling up to 256 MiB |
 | Upload lifetime | 30 minutes from reservation |
 | Successful package saves per person | 120 per minute |
-| Project retention budget | 2 GiB of logical package files, including inactive versions and drafts |
+| Project retention budget | 2 GiB of logical package files, including working drafts, inactive and discarded versions, and items in Trash |
 
 A repeated identical package on the same page reuses its file set. Different packages count separately, including when they share images. A quota failure returns HTTP 429. Resolve storage pressure before retrying.
 
@@ -80,16 +80,16 @@ Send `POST /pages` with a title, destination and complete package. Omit `parent_
 }
 ```
 
-This returns `status: "saved"`, `version_no: 1` and `activation_no: 0`. The page is absent from the library until its first activation. `viewer_url` and `live_revision` are null. Keep the stable `page_id` and the version’s `submission_id`. An editor can open `version_url` to inspect the files while signed in.
+This returns `status: "saved"`, `version_no: 1` and `activation_no: 0`. The page is absent from the library until its first activation. `viewer_url` and `active_version` are null. Keep the stable `page_id` and the version’s `submission_id`. An editor can open `version_url` to inspect the files while signed in.
 
 ### Save the next version
 
-Send `POST /pages/{page_id}/versions` with a full replacement package. Use the current active version from `GET /pages/{page_id}` in `expected_revision`. If no version is active yet, send explicit JSON `null`. A title never identifies an existing page. The following example assumes v1 is already active and preserves both files.
+Send `POST /pages/{page_id}/versions` with a full replacement package. Use the current active version from `GET /pages/{page_id}` in `expected_active_version`. If no version is active yet, send explicit JSON `null`. A title never identifies an existing page. The following example assumes v1 is already active and preserves both files.
 
 ```json
 {
   "operation_id": "a3bd58d7-a021-4b21-baa2-cf367559f925",
-  "expected_revision": 1,
+  "expected_active_version": 1,
   "files": [
     {"path": "index.html", "text": "<h1>Spring sky</h1>"},
     {"path": "data/labels.json", "text": "[\"Orion\",\"Perseus\"]"}
@@ -98,7 +98,7 @@ Send `POST /pages/{page_id}/versions` with a full replacement package. Use the c
 }
 ```
 
-Several versions can be saved against the same active version. Use the returned `version_no` instead of calculating the next one. A `revision_conflict` means the active version changed before the save. Read the current files, reconcile the changes and save again with a new operation ID.
+Several versions can be saved against the same active version. Use the returned `version_no` instead of calculating the next one. A `active_version_conflict` means the active version changed before the save. Read the current files, reconcile the changes and save again with a new operation ID.
 
 ### Activate an exact version
 
@@ -114,7 +114,7 @@ Inspect the saved result and `can_activate`. If activation is intended, send a s
 }
 ```
 
-Before the first activation use `expected_activation: 0`. A successful activation returns `status: "active"`, the updated `activation_no`, `live_revision` and `viewer_url`. Live links follow the current selection. Snapshot links retain their original version. Neither saving nor activation creates a sharing link.
+Before the first activation use `expected_activation: 0`. A successful activation returns `status: "active"`, the updated `activation_no`, `active_version` and `viewer_url`. Live links follow the current selection. Snapshot links retain their original version. Neither saving nor activation creates a sharing link.
 
 On `activation_conflict` read the current state before taking further action. An activation counter can increase even if the same version becomes active again. An agent with an outdated base must prepare a fresh version or refer the existing version to an editor. On `activation_denied` check the credential, project, role and policy. A security revocation may cause `author_blocked` even for a person attempting first activation. See [error recovery](errors.md).
 
@@ -140,9 +140,9 @@ The [server media type map](../../src/publishing/package.rs) is shared with the 
 
 ## Read and compare
 
-`GET /pages/{page_id}/versions` returns numbered versions in descending order. Supply `limit` from 1 through 100 and pass `next_cursor` as the next `cursor`. Each row has `revision` (the version number), `submission_id`, `author`, `credential`, `agent`, `submitted_at`, `message`, `manifest_hash`, `withdrawn`, `activation_no` and `live_revision`. The status is `saved`, `active` or `previous`. Discarded versions and private working drafts are excluded.
+`GET /pages/{page_id}/versions` returns numbered versions in descending order. Supply `limit` from 1 through 100 and pass `next_cursor` as the next `cursor`. Each row has `version_no` (the version number), `submission_id`, `author`, `credential`, `agent`, `submitted_at`, `message`, `manifest_hash`, `withdrawn`, `activation_no` and `active_version`. The status is `saved`, `active` or `previous`. Discarded versions and private working drafts are excluded.
 
-`GET /pages/{page_id}/files?revision=N` returns the manifest. Add `path`, `offset` and an optional `limit` of 1–49,152 to read bytes. Decode `data_base64` and follow `next_offset` until null. Pin the same numbered version throughout. Both endpoints require `source` and Editor or Owner access. Editors can read the files of an inactive version before deciding whether to activate it. Withdrawn bytes are unavailable.
+`GET /pages/{page_id}/files?version_no=N` returns the manifest. Add `path`, `offset` and an optional `limit` of 1–49,152 to read bytes. Decode `data_base64` and follow `next_offset` until null. Pin the same numbered version throughout. Both endpoints require `source` and Editor or Owner access. Editors can read the files of an inactive version before deciding whether to activate it. Withdrawn bytes are unavailable.
 
 ## Browser editing and version management
 
@@ -151,9 +151,9 @@ These operations use the signed-in browser session. Include the session CSRF tok
 | Task | Browser route and behavior |
 | --- | --- |
 | Find drafts | `GET /drafts` lists private working drafts and inactive saved versions. Filter by `status=working` or `status=saved` and optionally `project_id` or `page_id`. Only the author sees a working draft. |
-| Save private edits | `POST /editor/drafts` accepts a package for a new destination or an existing `page_id` and `expected_revision`. Include the current `expected_activation` when editing against a known activation. Use `replaces_submission_id` to replace a selected working copy of the same page. |
-| Resume or discard a draft | `GET /editor/drafts/{submission_id}` returns a working manifest. Its `/files` endpoint uses the same byte ranges without a revision. `POST /editor/drafts/{submission_id}/discard` closes the private working copy. |
-| Save a version | `POST /editor/drafts/{submission_id}/version` requires the current `manifest_hash` and a boolean `activate`. **Save version** uses false. **Save and activate** uses true and completes both changes atomically. On `revision_conflict` compare against the new active files before reapplying edits. |
+| Save private edits | `POST /editor/drafts` accepts a package for a new destination or an existing `page_id` and `expected_active_version`. Include the current `expected_activation` when editing against a known activation. Use `replaces_submission_id` to replace a selected working copy of the same page. |
+| Resume or discard a draft | `GET /editor/drafts/{submission_id}` returns a working manifest. Its `/files` endpoint uses the same byte ranges without a version number. `POST /editor/drafts/{submission_id}/discard` closes the private working copy. |
+| Save a version | `POST /editor/drafts/{submission_id}/version` requires the current `manifest_hash` and a boolean `activate`. **Save version** uses false. **Save and activate** uses true and completes both changes atomically. On `active_version_conflict` compare against the new active files before reapplying edits. |
 | Check version details | `GET /submissions/{submission_id}/version` returns warnings, audience and changes against the current active version. Text samples cover up to 8 KiB per side per file and 128 KiB total. Use `GET /submissions/{submission_id}/files` for the remaining bytes when `truncated` is true. |
 | Activate or roll back | An editor can select an available numbered version using `POST /pages/{page_id}/activations` with `version_no` and the current `expected_activation`. Rollback changes the selected version and appends an activation event. Other saved versions remain available. |
 | Inspect the timeline | `GET /pages/{page_id}/activations` accepts `limit` and `cursor` and returns newest events first. Each event records `activation_no`, `version_no`, `actor`, `credential`, `agent` and `activated_at`. |
@@ -161,6 +161,6 @@ These operations use the signed-in browser session. Include the session CSRF tok
 
 ## Withdraw a sensitive package
 
-An Owner requests `POST /pages/{page_id}/revisions/{revision}/withdraw-preview` for a version that has been active. Check the affected version numbers, `affects_live` and `link_count`. To proceed send `POST /pages/{page_id}/revisions/{revision}/withdraw` with the returned `preconditions`, a reason of 1–500 characters and a fresh operation UUID. Avoid repeating sensitive information in the reason.
+An Owner requests `POST /pages/{page_id}/versions/{version_no}/withdraw-preview` for a version that has been active. Check the affected version numbers, `affects_live` and `link_count`. To proceed send `POST /pages/{page_id}/versions/{version_no}/withdraw` with the returned `preconditions`, a reason of 1–500 characters and a fresh operation UUID. Avoid repeating sensitive information in the reason.
 
 **Withdrawal is irreversible.** It blocks the package on that page, including other versions that reuse it, and revokes affected links and tickets. If the active package was withdrawn, the page remains unavailable until a safe version becomes active. Check other packages and pages for independent copies. Previously downloaded files cannot be recalled.

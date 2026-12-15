@@ -479,7 +479,7 @@ impl Command {
                 limit,
             } => {
                 let input = compact(json!({
-                    "page_id":page, "revision":version, "path":path, "offset":offset, "limit":limit
+                    "page_id":page, "version_no":version, "path":path, "offset":offset, "limit":limit
                 }));
                 connection
                     .connect()
@@ -522,7 +522,7 @@ impl Command {
                         || Error::bad("Choose a positive --expected-active-version or none."),
                     )?),
                 };
-                let input = json!({"page_id":page, "expected_revision":expected});
+                let input = json!({"page_id":page, "expected_active_version":expected});
                 source
                     .save(&connection.connect().await?, "create_version", input)
                     .await

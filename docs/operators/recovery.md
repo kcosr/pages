@@ -22,7 +22,7 @@ Both commands support a protected `--password-file` for noninteractive use. Neve
 
 ## When someone leaves
 
-**For a planned departure**, open each shared project and choose **Members**. Any current Owner can assign another enabled person the Owner role, then choose **Save access** and **Save owner changes**. Confirm the new Owner can open the project before removing the departing person's role. Owners can remove themselves if an active Owner remains. Groups can be Viewers or Editors. Every change to the Owner set requires a sign-in within five minutes. If access changed during the edit, reload the current membership and check the complete list again.
+**For a planned departure**, open each shared project and choose **Members**. Any current Owner can assign another enabled person the Owner role and choose **Save access**. Review the current and proposed Owners, your remaining role and the affected content. Choose **Save owner changes** to confirm. Confirm the new Owner can open the project before removing the departing person's role. Owners can remove themselves if an active Owner remains. Groups can be Viewers or Editors. Every change to the Owner set requires a sign-in within five minutes. If access changed during the edit, reload the current membership and check the complete list again.
 
 A [membership change](../reference/sharing.md#change-shared-ownership) preserves item grants, links, versions and activation settings. Check any independent rights through folder grants, group memberships and restricted links. Revoke links deliberately if the audience must change. Anyone links remain usable by whoever has a copy until revoked or expired.
 
@@ -39,7 +39,7 @@ If the person returns before conversion, restore their account and review **Rest
 
 ## Enroll an independent operator
 
-Ownership recovery needs an administrator who requests the change and a different authorized operator who decides it. The operator must be a current, admitted Pages administrator, distinct from the requester, original owner and proposed recipient. If no independent operator is available, leave the ownership change pending or let it expire.
+Ownership recovery needs an administrator who requests the change and a different authorized operator who decides it. The operator must be a current, admitted Pages administrator, distinct from the requester, every original Owner and the proposed recipient. If no independent operator is available, leave the ownership change pending or let it expire.
 
 A trusted database administrator binds the operator's immutable Pages user ID to a separate recovery key. Protect the owner connection and the key through a managed command runner that authenticates the operator and allows only the intended commands. The database owner can change bindings and read data directly. Keep that database login restricted to the trusted runner and database administrators. A shared shell with unrestricted owner credentials cannot enforce separation of duties.
 
@@ -80,9 +80,9 @@ Remove retired key files through the runner’s secret management process. Revie
 
 ## Request and decide
 
-1. Have the requesting administrator sign in again. Within five minutes, open **Settings → Recovery** and identify the affected owner and project. Choose **Request recovery**, select the proposed owner and provide a reason. Personal library conversion also requires a reference to the organization's explicit authorization. Do not paste credentials or protected source documents into either field.
+1. Have the requesting administrator sign in again. Within five minutes, open **Settings → Recovery** and verify the project and all affected Owners. Choose **Request recovery**, select the proposed owner and provide a reason. Personal library conversion also requires a reference to the organization's explicit authorization. Do not paste credentials or protected source documents into either field.
 2. Send the returned request UUID to the independent operator using the approved internal workflow. A pending request expires in 24 hours and conveys no content access.
-3. As the operator, inspect the request through the protected runner. Compare the immutable identifiers with the departure record and independently verify any conversion authorization. The inspection returns identifiers, reason, expiry and impact counts. Keep the output private.
+3. As the operator, inspect the request through the protected runner. The inspection returns identifiers, reason, expiry and current impact counts. Compare the full `old_owner_ids` list with the departure record and independently verify any conversion authorization. These IDs remain in the request and audit history after the decision. The `memberships` count includes all direct shared project members, including Owners and groups. Keep the output private.
 
    ```sh
    pages admin recovery inspect "$request_id"
@@ -95,8 +95,8 @@ Remove retired key files through the runner’s secret management process. Revie
 
 Both procedures preserve content, saved versions and activation history. Both revoke existing page links and remove view tickets and outstanding Empty Trash confirmations for the project. The approving operator receives no new content rights.
 
-- **Shared reassignment** makes the recipient the sole Owner. Pages removes all former Owners' project and item grants, project credential bindings, uploads and recent entries. Other people's grants survive. A returning former Owner may still have access through a group. Check the group's role if that would be inappropriate.
-- **Personal conversion** makes the recipient the sole Owner of a new shared project with the existing content. Pages clears all prior project and item grants, project credential bindings, uploads and recent entries. The shared-project restriction on agent activation now applies.
+- **Shared reassignment** makes the recipient the sole Owner. Pages removes all former Owners' project and item grants, project credential bindings, uploads and recent entries. Other people's grants and all existing agent activation rules survive. A returning former Owner may still have access through a group. Check the group's role if that would be inappropriate.
+- **Personal conversion** makes the recipient the sole Owner of a new shared project with the existing content. Pages clears all prior project and item grants, project credential bindings, uploads and recent entries. Pages sets the project’s agent activation policy to `human` and every folder and page to `inherit`, including unlisted pages and items in Trash. Only people can activate versions until an Owner explicitly allows agents and the site permits team activation.
 - **After either change**, have the new Owner review membership, item grants and inherited activation settings before issuing new links. A project can have more Owners again through **Members**. Inspect the `recovery.applied` event for the incoming Owner and all removed Owners.
 
-For an API-driven recovery, use the administrator's browser session and `GET /api/v1/admin/recoveries`. Copy `project_id`, `owner_id`, `owner_version`, `access_version` and `tree_version` from the selected row. POST to the same route with those fields, `new_owner_id`, a fresh `operation_id`, a reason of up to 2,000 characters and `kind` set to `reassign` or `convert`. Include the session's `X-CSRF-Token` header. Only `convert` takes the required `authorization` reference of up to 2,000 characters. The response provides the request `id`, expiry and impact counts for the independent operator.
+For an API-driven recovery, use the administrator's browser session and `GET /api/v1/admin/recoveries`. Review every person in the selected row's `owners` array. Copy `project_id`, `owner_id`, `owner_version`, `access_version` and `tree_version` from that row. The `owner_id` and `owner_version` fields identify one custodian for concurrency checks. The full list determines whose assignments will be removed. POST to the same route with those fields, `new_owner_id`, a fresh `operation_id`, a reason of up to 2,000 characters and `kind` set to `reassign` or `convert`. Include the session's `X-CSRF-Token` header. Only `convert` takes the required `authorization` reference of up to 2,000 characters. The response provides the request `id`, expiry and impact counts for the independent operator.

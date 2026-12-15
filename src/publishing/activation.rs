@@ -34,8 +34,8 @@ async fn comparison(db: &mut PgConnection, draft: &Draft) -> Result<Vec<Value>> 
     if draft.withdrawn {
         return Ok(Vec::new());
     }
-    let old = if let Some(revision) = draft.live_revision {
-        let (package, blocked) = read::publication(db, draft.page_id, revision).await?;
+    let old = if let Some(version_no) = draft.active_version {
+        let (package, blocked) = read::publication(db, draft.page_id, version_no).await?;
         (!blocked).then_some(package)
     } else {
         None
@@ -138,7 +138,7 @@ async fn lock_draft(
     activating: bool,
 ) -> Result<Draft> {
     let (project, page, first): (Uuid, Uuid, bool) = sqlx::query_as(
-        "SELECT i.project_id,i.id,h.live_no IS NULL FROM submissions s JOIN page_heads h ON h.page_id=s.page_id
+        "SELECT i.project_id,i.id,h.active_version IS NULL FROM submissions s JOIN page_heads h ON h.page_id=s.page_id
            JOIN items i ON s.page_id=i.id WHERE s.id=$1",
     )
     .bind(id)
@@ -195,7 +195,7 @@ async fn activate_locked(
     if d.withdrawn {
         return Err(withdrawn());
     }
-    if expected != d.activation_no || d.live_revision == Some(number) {
+    if expected != d.activation_no || d.active_version == Some(number) {
         return Err(conflict());
     }
     let first_use = d.status == "saved";
@@ -236,7 +236,7 @@ async fn activate_locked(
         .bind(d.submission_id)
         .fetch_one(&mut *db)
         .await?;
-        sqlx::query("INSERT INTO publications(page_id,revision_no,submission_id) VALUES($1,$2,$3)")
+        sqlx::query("INSERT INTO publications(page_id,version_no,submission_id) VALUES($1,$2,$3)")
             .bind(d.page_id)
             .bind(number)
             .bind(d.submission_id)
@@ -246,13 +246,13 @@ async fn activate_locked(
     }
     sqlx::query("INSERT INTO activations(page_id,activation_no,version_no,activated_by) VALUES($1,$2,$3,$4)")
         .bind(d.page_id).bind(expected+1).bind(number).bind(actor.credential_id).execute(&mut *db).await?;
-    if sqlx::query("UPDATE page_heads SET live_no=$2,activation_no=activation_no+1 WHERE page_id=$1 AND activation_no=$3")
+    if sqlx::query("UPDATE page_heads SET active_version=$2,activation_no=activation_no+1 WHERE page_id=$1 AND activation_no=$3")
         .bind(d.page_id).bind(number).bind(expected).execute(&mut *db).await?.rows_affected()!=1{
         return Err(conflict());
     }
     sqlx::query("UPDATE items SET listed=true,version=version+1,changed_at=clock_timestamp() WHERE id=$1 AND trash_id IS NULL RETURNING id")
         .bind(d.page_id).fetch_one(&mut *db).await?;
-    if d.live_revision.is_none() {
+    if d.active_version.is_none() {
         sqlx::query("UPDATE projects SET tree_version=tree_version+1 WHERE id=$1")
             .bind(d.project_id)
             .execute(&mut *db)
@@ -358,11 +358,11 @@ async fn save_version(
     }
     if d.base_activation != d.activation_no {
         return Err(Error::conflict(
-            "revision_conflict",
+            "active_version_conflict",
             "The active version changed. Reapply your edits to the current version.",
         ));
     }
-    check_base(d.live_revision, d.base_revision)?;
+    check_base(d.active_version, d.base_version)?;
     let checked = prepared.ok_or_else(stale)?;
     if checked.source != Source::Stored(d.package_id) {
         return Err(stale());
@@ -390,7 +390,7 @@ async fn discard(
     r: Discard,
     working: bool,
 ) -> Result<Value> {
-    let d = lock_draft(db, actor, r.submission_id, false).await?;
+    let mut d = lock_draft(db, actor, r.submission_id, false).await?;
     if working {
         if d.status != "working" || actor.user_id != d.user_id {
             return Err(Error::missing());
@@ -411,26 +411,22 @@ async fn discard(
         .await?;
         invalidate(db, r.submission_id).await?;
     }
-    let mut value = d.json(app, actor);
-    value["status"] = json!("discarded");
-    value["can_edit"] = json!(false);
-    value["can_activate"] = json!(false);
-    value["can_discard"] = json!(false);
-    Ok(with_receipt(value, r.operation_id, &[]))
+    d.status = "discarded".into();
+    Ok(with_receipt(d.json(app, actor), r.operation_id, &[]))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WithdrawPreview {
     page_id: Uuid,
-    revision: i64,
+    version_no: i64,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Withdraw {
     operation_id: Uuid,
     page_id: Uuid,
-    revision: i64,
+    version_no: i64,
     reason: String,
     preconditions: Value,
 }
@@ -442,17 +438,17 @@ async fn withdrawal(
     input: &Value,
     commit: bool,
 ) -> Result<Value> {
-    let (page, revision, request) = if commit {
+    let (page, version_no, request) = if commit {
         let r: Withdraw = parse(input)?;
         if r.reason.trim().is_empty() || r.reason.chars().count() > 500 || r.reason.contains('\0') {
             return Err(Error::bad(
                 "Provide a withdrawal reason of at most 500 characters.",
             ));
         }
-        (r.page_id, r.revision, Some(r))
+        (r.page_id, r.version_no, Some(r))
     } else {
         let r: WithdrawPreview = parse(input)?;
-        (r.page_id, r.revision, None)
+        (r.page_id, r.version_no, None)
     };
     let project = project_for(db, page, "page").await?;
     if commit {
@@ -460,19 +456,19 @@ async fn withdrawal(
         lock_page(db, project, page).await?;
     }
     required_role(db, actor, project, Some(page), Role::Owner).await?;
-    let (package, blocked) = read::publication(db, page, revision).await?;
+    let (package, blocked) = read::publication(db, page, version_no).await?;
     if blocked {
         return Err(withdrawn());
     }
-    let revisions: Vec<i64> = sqlx::query_scalar(
-        "SELECT p.revision_no FROM publications p JOIN submissions s
-      ON p.submission_id=s.id WHERE p.page_id=$1 AND s.package_id=$2 ORDER BY revision_no",
+    let versions: Vec<i64> = sqlx::query_scalar(
+        "SELECT p.version_no FROM publications p JOIN submissions s
+      ON p.submission_id=s.id WHERE p.page_id=$1 AND s.package_id=$2 ORDER BY p.version_no",
     )
     .bind(page)
     .bind(package)
     .fetch_all(&mut *db)
     .await?;
-    let (head,version,tree,access):(i64,i64,i64,i64)=sqlx::query_as("SELECT h.live_no,i.version,p.tree_version,p.access_version
+    let (head,version,tree,access):(i64,i64,i64,i64)=sqlx::query_as("SELECT h.active_version,i.version,p.tree_version,p.access_version
          FROM items i JOIN page_heads h ON i.id=h.page_id JOIN projects p ON i.project_id=p.id WHERE i.id=$1")
          .bind(page).fetch_one(&mut *db).await?;
     let links: Vec<Uuid> = sqlx::query_scalar(
@@ -481,13 +477,13 @@ async fn withdrawal(
     )
     .bind(page)
     .bind(head)
-    .bind(&revisions)
+    .bind(&versions)
     .fetch_all(&mut *db)
     .await?;
-    let affected_head = revisions.contains(&head);
-    let impact = json!({"purpose":"withdrawal","project_id":project,"page_id":page,"revision":revision,"package_id":package,
-        "revisions":revisions,"live_revision":head,"item_version":version,"tree_version":tree,"access_version":access,"links":links});
-    let mut result = json!({"page_id":page,"project_id":project,"revisions":revisions,"live_revision":head,"affects_live":affected_head,"link_count":links.len()});
+    let affected_head = versions.contains(&head);
+    let impact = json!({"purpose":"withdrawal","project_id":project,"page_id":page,"version_no":version_no,"package_id":package,
+        "versions":versions,"active_version":head,"item_version":version,"tree_version":tree,"access_version":access,"links":links});
+    let mut result = json!({"page_id":page,"project_id":project,"versions":versions,"active_version":head,"affects_live":affected_head,"link_count":links.len()});
     let Some(r) = request else {
         result["preconditions"] =
             json!({"confirmation":confirmation::issue(app,actor,&impact)?,"item_version":version});
@@ -513,11 +509,11 @@ async fn withdrawal(
         .execute(&mut *db)
         .await?;
     sqlx::query(
-        "DELETE FROM view_tickets WHERE page_id=$1 AND (revision_no=ANY($2::bigint[]) OR
+        "DELETE FROM view_tickets WHERE page_id=$1 AND (version_no=ANY($2::bigint[]) OR
        link_id=ANY($3::uuid[]) OR draft_id IN (SELECT id FROM submissions WHERE package_id=$4))",
     )
     .bind(page)
-    .bind(&revisions)
+    .bind(&versions)
     .bind(&links)
     .bind(package)
     .execute(&mut *db)

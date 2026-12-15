@@ -127,7 +127,7 @@ export async function capture({ page, figure, agent, createActive, activate, pro
   const notes = frame.getByLabel('My notes')
   await notes.fill('Bring a tripod')
   const version = await agent('/pages/' + log.page_id + '/versions', {
-    expected_revision: 1,
+    expected_active_version: 1,
     files: files('9 pm'),
   })
   await activate(version)

@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link2, Search, UserRound, UsersRound, X } from 'lucide-react'
 import { Activity } from './Activity'
-import { mutate, post, query } from '../app/api'
+import { Failure, mutate, post, query } from '../app/api'
 import { type Item, type Project, type Role, useApp } from '../app/model'
 import {
   CopyValue,
@@ -56,7 +56,12 @@ type Inherited = Omit<Grant, 'role'> & {
   source_name: string
   source_id: string
 }
-type Grants = { access_version: number; grants: Grant[]; inherited: Inherited[] }
+type Grants = {
+  agent_activation_allowed: boolean
+  access_version: number
+  grants: Grant[]
+  inherited: Inherited[]
+}
 
 export function Picker({
   pick,
@@ -124,84 +129,148 @@ export function Picker({
   )
 }
 
+type Owner = { id: string; display_name: string; disabled: boolean }
+type OwnerPreview = {
+  project_id: string
+  name: string
+  owners_before: Owner[]
+  owners_after: Owner[]
+  remaining_role: Role | null
+  pages: number
+  folders: number
+  project_members: number
+  item_grants: number
+  active_links: number
+  access_version: number
+  tree_version: number
+  confirmation: string
+}
+type AccessChange = { access_version: number; grants: Pick<Grant, 'principal_id' | 'role'>[] }
+
+function Owners({ people, when }: { people: Owner[]; when: 'before' | 'after' }) {
+  const { session } = useApp()
+  return (
+    <section className={'stack compact owners-' + when}>
+      <strong>Owners {when}</strong>
+      {people.map((person) => (
+        <div key={person.id}>
+          <span>
+            {person.display_name}
+            {person.id === session.user_id && ' (you)'}
+          </span>
+          {person.disabled && <span className="tag">Disabled</span>}
+          <small className="owner-identifier">{person.id}</small>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 function Roles({
   path,
   initial,
   item,
   project,
+  reload,
 }: {
   path: string
   initial: Grants
   item?: Item
   project?: Project
+  reload: () => void
 }) {
-  const { refresh, open, session, go } = useApp()
+  const { refresh, open, go } = useApp()
   const [entries, set] = useState(initial.grants)
   const [inspect, show] = useState<Principal>()
-  const [confirming, confirm] = useState(false)
+  const [review, confirm] = useState<{ preview: OwnerPreview; change: AccessChange }>()
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (review) heading.current?.focus()
+  }, [review])
   const action = useAction()
   const changed = JSON.stringify(entries) !== JSON.stringify(initial.grants)
-  const originals = initial.grants.filter((g) => g.role === 'owner')
+  const originals = new Set(initial.grants.filter((g) => g.role === 'owner').map((g) => g.principal_id))
   const owners = entries.filter((g) => g.role === 'owner')
-  const promoted = owners.filter((g) => !originals.some((prev) => prev.principal_id === g.principal_id))
-  const demoted = originals.filter((g) => !owners.some((next) => next.principal_id === g.principal_id))
-  const ownerChange = !!project && (promoted.length > 0 || demoted.length > 0)
-  const losesControl = demoted.some((g) => g.principal_id === session.user_id)
+  const ownerChange =
+    !!project && (owners.length !== originals.size || owners.some((g) => !originals.has(g.principal_id)))
   const lastOwner = !!project && !owners.some((g) => !g.disabled)
+  const stale = !!project && action.error instanceof Failure && action.error.status === 409
   function save() {
     return action.run(async () => {
-      await mutate(
-        path,
-        {
-          access_version: initial.access_version,
-          grants: entries.map(({ principal_id, role }) => ({ principal_id, role })),
-        },
-        'PUT',
-      )
+      if (stale || lastOwner) return
+      const change = review?.change ?? {
+        access_version: initial.access_version,
+        grants: entries.map(({ principal_id, role }) => ({ principal_id, role })),
+      }
+      if (ownerChange && !review) {
+        const preview = await post<OwnerPreview>(path + '-preview', change)
+        confirm({ preview, change })
+        return
+      }
+      await mutate(path, { ...change, confirmation: review?.preview.confirmation }, 'PUT')
       open(null)
-      if (losesControl) go('/')
+      if (review && review.preview.remaining_role !== 'owner') go('/')
       refresh('Access updated')
     })
   }
-  if (confirming && ownerChange)
+  if (review) {
+    const { preview } = review
+    const losesControl = preview.remaining_role !== 'owner'
     return (
-      <div className="stack">
-        <h3>Change project owners?</h3>
+      <div className="stack owner-preview">
+        <h3 ref={heading} tabIndex={-1}>
+          Change project owners?
+        </h3>
         <p>
-          Owners can manage membership, sharing and Trash for the whole project. All your membership changes will
-          be saved together.
+          Owners can manage membership, sharing and Trash throughout <strong>{preview.name}</strong>. All
+          membership changes will be saved together.
         </p>
-        {[...promoted, ...demoted].map((person) => (
-          <div className="stack compact" key={person.principal_id}>
-            <strong>
-              {person.display_name}
-              {person.principal_id === session.user_id && ' (you)'}
-            </strong>
-            <small>{person.principal_id}</small>
-            <span>
-              {initial.grants.find((g) => g.principal_id === person.principal_id)?.role ?? 'No membership'} →{' '}
-              {entries.find((g) => g.principal_id === person.principal_id)?.role ?? 'No membership'}
-            </span>
-          </div>
-        ))}
+        <div className="columns">
+          <Owners when="before" people={preview.owners_before} />
+          <Owners when="after" people={preview.owners_after} />
+        </div>
+        <div className="owner-impact stack compact">
+          <span>
+            Pages · {preview.pages} &nbsp; Folders · {preview.folders}
+          </span>
+          <span>
+            Project members · {preview.project_members} &nbsp; Direct grants · {preview.item_grants} &nbsp; Active
+            links · {preview.active_links}
+          </span>
+        </div>
+        <strong className="owner-role">
+          Your project role after saving ·{' '}
+          {preview.remaining_role
+            ? { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' }[preview.remaining_role]
+            : 'No project access'}
+        </strong>
         {losesControl && (
-          <p className="notice error">You will lose owner access. Only another owner can give it back to you.</p>
+          <p className="notice error">
+            You will lose owner access. Only another owner can give it back to you.
+            {preview.remaining_role === null &&
+              ' Individual grants and links may still give you access to specific items.'}
+          </p>
         )}
         <small>Owner changes require a sign-in within the last five minutes.</small>
         <ErrorNotice error={action.error} />
+        {stale && <small>Reload the current members and choose your changes again.</small>}
         <div className="actions">
-          <button
-            disabled={action.busy}
-            onClick={() => {
-              action.clear()
-              confirm(false)
-            }}
-          >
-            Back
-          </button>
+          {stale ? (
+            <button onClick={reload}>Reload members</button>
+          ) : (
+            <button
+              disabled={action.busy}
+              onClick={() => {
+                action.clear()
+                confirm(undefined)
+              }}
+            >
+              Back
+            </button>
+          )}
           <button
             className={'primary' + (losesControl ? ' danger' : '')}
-            disabled={action.busy || lastOwner}
+            disabled={action.busy || stale}
             onClick={save}
           >
             Save owner changes
@@ -209,111 +278,123 @@ function Roles({
         </div>
       </div>
     )
+  }
   return (
     <div className="stack">
-      <small>
-        {item
-          ? 'Direct access adds to inherited permissions. Sharing a folder also shares descendants.'
-          : 'Project roles apply to all folders and pages. Members may have additional direct access.'}
-      </small>
-      <Picker
-        itemId={item?.id}
-        projectId={project?.id}
-        pick={(p) =>
-          set([
-            ...entries,
-            { principal_id: p.id, display_name: p.display_name, kind: p.kind, role: 'viewer', disabled: false },
-          ])
-        }
-        except={entries.map((g) => g.principal_id)}
-      />
-      <div>
-        {entries.length ? (
-          entries.map((g) => (
-            <div className="row role-row" key={g.principal_id}>
-              {g.kind === 'user' ? <UserRound /> : <UsersRound />}
-              <span className="grow">
-                {g.display_name}
-                {g.disabled && <span className="tag">Disabled</span>}
-                <small>{g.kind}</small>
-              </span>
-              <select
-                disabled={g.disabled}
-                aria-label={'Role for ' + g.display_name}
-                value={g.role}
-                onChange={(e) =>
-                  set(entries.map((prev) => (prev === g ? { ...g, role: e.target.value as Grant['role'] } : prev)))
-                }
-              >
-                <option value="viewer">Viewer</option>
-                <option value="editor">Editor</option>
-                {project && g.kind === 'user' && <option value="owner">Owner</option>}
-              </select>
-              <IconButton
-                label={'Remove ' + g.display_name}
-                onClick={() => set(entries.filter((prev) => prev !== g))}
-              >
-                <X />
-              </IconButton>
-            </div>
-          ))
-        ) : (
-          <small>No direct grants</small>
-        )}
-      </div>
-      <small>
-        Viewers can read active pages. Editors can also organize pages, edit source and activate versions.
-        {project && ' Owners manage access and Trash. Only individual users can be owners.'}
-      </small>
-      {lastOwner && (
-        <p role="alert" className="notice error">
-          Keep at least one active owner. Choose another owner before removing the last one.
-        </p>
-      )}
-      {entries.some((g) => g.disabled) && (
+      <fieldset className="stack" disabled={action.busy || stale}>
         <small>
-          Disabled entries have no effect. Keep them unchanged or remove them to prevent future access.
+          {item
+            ? 'Direct access adds to inherited permissions. Sharing a folder also shares descendants.'
+            : 'Project roles apply to all folders and pages. Members may have additional direct access.'}
         </small>
-      )}
-      {item && (
-        <section className="stack compact">
-          <h3>Inherited access</h3>
-          {initial.inherited.map((entry) => (
-            <div className="row" key={entry.via + entry.source_id + entry.principal_id}>
-              {entry.kind === 'group' ? <UsersRound /> : <UserRound />}
-              <span className="grow">
-                {entry.display_name}
-                <small>
-                  {entry.via === 'folder' ? 'Folder' : 'Project'} · {entry.source_name}
-                </small>
-              </span>
-              {entry.disabled && <span className="tag">Disabled</span>}
-              <span className="tag">{entry.role}</span>
-            </div>
-          ))}
-          <small>Change an inherited role at its source. The highest active role applies.</small>
-        </section>
-      )}
-      {item && (
-        <details>
-          <summary>Why can they see this?</summary>
-          <Picker itemId={item.id} label="Check a person's current access" pick={show} usersOnly />
-          {inspect && (
-            <div className="block stack compact">
-              <b>{inspect.display_name}</b>
-              <AccessDetails item={item} userId={inspect.id} />
-            </div>
+        <Picker
+          itemId={item?.id}
+          projectId={project?.id}
+          pick={(p) =>
+            set([
+              ...entries,
+              { principal_id: p.id, display_name: p.display_name, kind: p.kind, role: 'viewer', disabled: false },
+            ])
+          }
+          except={entries.map((g) => g.principal_id)}
+        />
+        <div>
+          {entries.length ? (
+            entries.map((g) => (
+              <div className="row role-row" key={g.principal_id}>
+                {g.kind === 'user' ? <UserRound /> : <UsersRound />}
+                <span className="grow">
+                  {g.display_name}
+                  {g.disabled && <span className="tag">Disabled</span>}
+                  <small>{g.kind}</small>
+                </span>
+                <select
+                  disabled={g.disabled}
+                  aria-label={'Role for ' + g.display_name}
+                  value={g.role}
+                  onChange={(e) =>
+                    set(
+                      entries.map((prev) => (prev === g ? { ...g, role: e.target.value as Grant['role'] } : prev)),
+                    )
+                  }
+                >
+                  <option value="viewer">Viewer</option>
+                  <option value="editor">Editor</option>
+                  {project && g.kind === 'user' && <option value="owner">Owner</option>}
+                </select>
+                <IconButton
+                  label={'Remove ' + g.display_name}
+                  onClick={() => set(entries.filter((prev) => prev !== g))}
+                >
+                  <X />
+                </IconButton>
+              </div>
+            ))
+          ) : (
+            <small>No direct grants</small>
           )}
-        </details>
-      )}
+        </div>
+        <small>
+          Viewers can read active pages. Editors can also organize pages, edit source and activate versions.
+          {project && ' Owners manage access and Trash. Only individual users can be owners.'}
+        </small>
+        {initial.agent_activation_allowed && (
+          <p className="notice">
+            Agent activation is allowed here. Readers will also see versions activated by authorized agents.
+          </p>
+        )}
+        {lastOwner && (
+          <p role="alert" className="notice error">
+            Keep at least one active owner. Choose another owner before removing the last one.
+          </p>
+        )}
+        {entries.some((g) => g.disabled) && (
+          <small>
+            Disabled entries have no effect. Keep them unchanged or remove them to prevent future access.
+          </small>
+        )}
+        {item && (
+          <section className="stack compact">
+            <h3>Inherited access</h3>
+            {initial.inherited.map((entry) => (
+              <div className="row" key={entry.via + entry.source_id + entry.principal_id}>
+                {entry.kind === 'group' ? <UsersRound /> : <UserRound />}
+                <span className="grow">
+                  {entry.display_name}
+                  <small>
+                    {entry.via === 'folder' ? 'Folder' : 'Project'} · {entry.source_name}
+                  </small>
+                </span>
+                {entry.disabled && <span className="tag">Disabled</span>}
+                <span className="tag">{entry.role}</span>
+              </div>
+            ))}
+            <small>Change an inherited role at its source. The highest active role applies.</small>
+          </section>
+        )}
+        {item && (
+          <details>
+            <summary>Why can they see this?</summary>
+            <Picker itemId={item.id} label="Check a person's current access" pick={show} usersOnly />
+            {inspect && (
+              <div className="block stack compact">
+                <b>{inspect.display_name}</b>
+                <AccessDetails item={item} userId={inspect.id} />
+              </div>
+            )}
+          </details>
+        )}
+      </fieldset>
       <ErrorNotice error={action.error} />
+      {stale && <small>Reload the current members and choose your changes again.</small>}
       <div className="actions">
         <HelpLink article={item ? 'sharing' : 'teams'} />
+        {stale && <button onClick={reload}>Reload members</button>}
         <button
           type="button"
           className="primary"
-          disabled={!changed || action.busy || lastOwner}
-          onClick={() => (ownerChange ? confirm(true) : save())}
+          disabled={!changed || action.busy || lastOwner || stale}
+          onClick={save}
         >
           Save access
         </button>
@@ -345,9 +426,10 @@ type LinkChoices = {
   recipient_ids: string[]
 }
 type LinkReview = {
+  agent_activation_allowed: boolean
   confirmation: string
   title: string
-  revision: number
+  version_no: number
   person_count: number
   recipients: (Principal & { member_count: number; members?: { id: string; display_name: string }[] })[]
 }
@@ -355,7 +437,7 @@ function ShareLinks({ item }: { item: Item }) {
   const { session, refresh } = useApp()
   const [restricted, limit] = useState(session.multi_user)
   const [snapshot, setSnapshot] = useState(true)
-  const [revision, setRevision] = useState(item.live_no ?? 1)
+  const [snapshotVersion, setSnapshotVersion] = useState(item.active_version ?? 1)
   const [expires, setExpiry] = useState(() => daysFromNow(30))
   const [never, setNever] = useState(false)
   const [preview, review] = useState<{ choices: LinkChoices; result: LinkReview }>()
@@ -363,7 +445,7 @@ function ShareLinks({ item }: { item: Item }) {
   const [secret, show] = useState('')
   const path = '/pages/' + item.id + '/links'
   const links = useRead<Links>(path)
-  const history = useList<{ revision: number; withdrawn: boolean; status: string }>(
+  const history = useList<{ version_no: number; withdrawn: boolean; status: string }>(
     snapshot ? '/pages/' + item.id + '/versions' : null,
   )
   const action = useAction()
@@ -412,11 +494,12 @@ function ShareLinks({ item }: { item: Item }) {
         )}
         {choices.snapshot_no === null ? (
           <p className="notice">
-            Live · v{result.revision} now. This link follows the active version, even when an older version is
+            Live · v{result.version_no} now. This link follows the active version, even when an older version is
             activated.
+            {result.agent_activation_allowed && ' Authorized agents can also change what link recipients see.'}
           </p>
         ) : (
-          <p>Snapshot · v{result.revision}. This link always opens this version.</p>
+          <p>Snapshot · v{result.version_no}. This link always opens this version.</p>
         )}
         <strong>
           {choices.expires_at
@@ -473,7 +556,7 @@ function ShareLinks({ item }: { item: Item }) {
             const choices = {
               access_version,
               restricted,
-              snapshot_no: snapshot ? revision : null,
+              snapshot_no: snapshot ? snapshotVersion : null,
               expires_at: never ? null : new Date(expires).toISOString(),
               recipient_ids: restricted ? recipients.map((p) => p.id) : [],
             }
@@ -533,12 +616,12 @@ function ShareLinks({ item }: { item: Item }) {
           {snapshot && (
             <label>
               Version
-              <select value={revision} onChange={(e) => setRevision(Number(e.target.value))}>
+              <select value={snapshotVersion} onChange={(e) => setSnapshotVersion(Number(e.target.value))}>
                 {history.items
                   .filter((r) => !r.withdrawn && r.status !== 'saved')
                   .map((r) => (
-                    <option key={r.revision} value={r.revision}>
-                      v{r.revision}
+                    <option key={r.version_no} value={r.version_no}>
+                      v{r.version_no}
                     </option>
                   ))}
               </select>
@@ -571,7 +654,9 @@ function ShareLinks({ item }: { item: Item }) {
               !links.data ||
               (restricted && !recipients.length) ||
               (snapshot &&
-                !history.items.some((r) => r.revision === revision && !r.withdrawn && r.status !== 'saved'))
+                !history.items.some(
+                  (r) => r.version_no === snapshotVersion && !r.withdrawn && r.status !== 'saved',
+                ))
             }
           >
             <Link2 />
@@ -684,7 +769,9 @@ export function Sharing({ item, project }: { item?: Item; project?: Project }) {
           <ProjectSettings project={project} />
         ) : (
           (roles.status ??
-          (roles.data && <Roles path={path} initial={roles.data} item={item} project={project} />))
+          (roles.data && (
+            <Roles path={path} initial={roles.data} item={item} project={project} reload={roles.retry} />
+          )))
         )}
         {project?.role === 'owner' && tab === 'access' && (
           <details onToggle={(e) => setActivity(e.currentTarget.open)}>

@@ -2,12 +2,12 @@
 CREATE TABLE page_heads (
     page_id uuid PRIMARY KEY,
     kind item_kind NOT NULL DEFAULT 'page' CHECK (kind = 'page'),
-    live_no bigint CHECK (live_no > 0),
-    listed boolean GENERATED ALWAYS AS (live_no IS NOT NULL) STORED,
+    active_version bigint CHECK (active_version > 0),
+    listed boolean GENERATED ALWAYS AS (active_version IS NOT NULL) STORED,
     activation_no bigint NOT NULL DEFAULT 0 CHECK (activation_no >= 0),
-    CHECK ((live_no IS NULL) = (activation_no = 0)),
+    CHECK ((active_version IS NULL) = (activation_no = 0)),
     UNIQUE (page_id, listed),
-    UNIQUE (page_id, live_no),
+    UNIQUE (page_id, active_version),
     FOREIGN KEY (page_id, kind, listed) REFERENCES items (id, kind, listed)
         DEFERRABLE INITIALLY DEFERRED
 );
@@ -65,8 +65,9 @@ CREATE TABLE submissions (
     page_id uuid NOT NULL,
     package_id uuid NOT NULL,
     sealed boolean NOT NULL DEFAULT true CHECK (sealed),
-    base_no bigint,
+    base_version bigint,
     base_activation bigint NOT NULL DEFAULT 0 CHECK (base_activation >= 0),
+    CHECK ((base_version IS NULL) = (base_activation = 0)),
     replaces_submission_id uuid UNIQUE,
     CHECK (replaces_submission_id IS DISTINCT FROM id),
     submitted_by uuid NOT NULL REFERENCES credentials,
@@ -113,12 +114,12 @@ CREATE TRIGGER version_transition BEFORE INSERT OR UPDATE ON submissions
 -- only set eligible for historical viewer tickets and snapshot links.
 CREATE TABLE publications (
     page_id uuid NOT NULL REFERENCES page_heads DEFERRABLE,
-    revision_no bigint NOT NULL CHECK (revision_no > 0),
+    version_no bigint NOT NULL CHECK (version_no > 0),
     submission_id uuid NOT NULL UNIQUE,
     state version_state NOT NULL DEFAULT 'activated' CHECK (state = 'activated'),
     published_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (page_id, revision_no),
-    FOREIGN KEY (page_id, submission_id, revision_no, state)
+    PRIMARY KEY (page_id, version_no),
+    FOREIGN KEY (page_id, submission_id, version_no, state)
         REFERENCES submissions (page_id, id, version_no, state) DEFERRABLE
 );
 CREATE TABLE activations (
@@ -129,13 +130,13 @@ CREATE TABLE activations (
     activated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (page_id, activation_no),
     UNIQUE (page_id, activation_no, version_no),
-    FOREIGN KEY (page_id, version_no) REFERENCES publications (page_id, revision_no) DEFERRABLE
+    FOREIGN KEY (page_id, version_no) REFERENCES publications (page_id, version_no) DEFERRABLE
 );
 ALTER TABLE submissions
-    ADD FOREIGN KEY (page_id, base_no) REFERENCES publications (page_id, revision_no) DEFERRABLE,
-    ADD FOREIGN KEY (page_id, base_activation, base_no)
+    ADD FOREIGN KEY (page_id, base_version) REFERENCES publications (page_id, version_no) DEFERRABLE,
+    ADD FOREIGN KEY (page_id, base_activation, base_version)
         REFERENCES activations (page_id, activation_no, version_no) DEFERRABLE;
-ALTER TABLE page_heads ADD FOREIGN KEY (page_id, activation_no, live_no)
+ALTER TABLE page_heads ADD FOREIGN KEY (page_id, activation_no, active_version)
     REFERENCES activations (page_id, activation_no, version_no) DEFERRABLE;
 
 -- Block every publication of a withdrawn package while retaining its immutable history.

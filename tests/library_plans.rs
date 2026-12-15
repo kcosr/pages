@@ -55,7 +55,7 @@ async fn large_authorized_library_uses_title_and_body_indexes() {
         login_at: chrono::Utc::now(),
     };
     let app = App::test(pg.runtime.clone());
-    // The same 50k published pages and 1,001 overlapping group memberships
+    // The same 50k active pages and 1,001 overlapping group memberships
     // as the HTTP benchmark. A private sibling matches each selective query.
     sqlx::raw_sql(include_str!("performance/library.sql"))
         .execute(&pg.runtime)
@@ -68,7 +68,7 @@ async fn large_authorized_library_uses_title_and_body_indexes() {
     sqlx::raw_sql(
         "UPDATE page_text SET body='Visible zirconium samples',folded='visible zirconium samples'
             WHERE page_id='00000000-0000-0000-0000-000000000009';
-         INSERT INTO page_text(page_id,revision_no,body,folded) VALUES
+         INSERT INTO page_text(page_id,version_no,body,folded) VALUES
             ('00000000-0000-0000-0000-00000000000a',1,'Secret zirconium stock','secret zirconium stock')",
     ).execute(&pg.runtime).await.unwrap();
     sqlx::raw_sql("VACUUM ANALYZE")
@@ -94,7 +94,7 @@ async fn large_authorized_library_uses_title_and_body_indexes() {
             );
         }
         eprintln!(
-            "50,000 published descendants, {prefix} SQL {} ms, temp blocks {}",
+            "50,000 active descendants, {prefix} SQL {} ms, temp blocks {}",
             plan[0]["Execution Time"], plan[0]["Plan"]["Temp Written Blocks"]
         );
     }
@@ -269,4 +269,114 @@ async fn large_authorized_library_uses_title_and_body_indexes() {
     );
     let broad_isolated = measure(&app, &actor, "search_pages", json!({"q":"re","limit":50})).await;
     assert!(broad_isolated["items"].as_array().unwrap().is_empty());
+
+    // Put all 65 non-overlapping grants inside the 50k project. Choose late
+    // branches so a broad prefix encounters inaccessible titles *before* its
+    // first hit, even though 6,500 pages are visible in this project.
+    sqlx::query("DELETE FROM item_grants WHERE principal_id=$1")
+        .bind(actor.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let grants = sqlx::query(
+        "INSERT INTO item_grants(item_id,principal_id,role)
+         SELECT md5('branch'||n)::uuid,$1,'viewer' FROM generate_series(435,499) n",
+    )
+    .bind(actor.user_id)
+    .execute(&pg.runtime)
+    .await
+    .unwrap();
+    assert_eq!(grants.rows_affected(), 65);
+    let project_role: i32 = sqlx::query_scalar("SELECT item_role($1,$2,NULL)")
+        .bind(actor.user_id)
+        .bind(id(6))
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(project_role, 0);
+    sqlx::raw_sql("ANALYZE item_grants")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    // EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) uses the production listing
+    // and search SQL, with room for one extra row to detect pagination.
+    let plan = search_plan::search_plan(&pg.runtime, actor.user_id, "re").await;
+    let root = &plan[0]["Plan"];
+    let mut scans = Vec::new();
+    collect_executed_item_scans(root, &mut scans);
+    eprintln!(
+        "broad item-only recipient (65 folders in 50k project), re SQL {} ms, shared hits {}, shared reads {}, temp blocks {}, executed item scans {scans:?}",
+        plan[0]["Execution Time"],
+        root["Shared Hit Blocks"],
+        root["Shared Read Blocks"],
+        root["Temp Written Blocks"]
+    );
+    // Walking the path of each earlier title used over 74,000 primary-key
+    // probes. Leave room for planner variation while guarding against that.
+    let probes: u64 = scans
+        .iter()
+        .filter(|(_, idx, _, _)| idx == "items_pkey")
+        .map(|(_, _, loops, _)| loops)
+        .sum();
+    assert!(
+        probes < 6_500,
+        "unexpected ancestor lookups for a single result page: {scans:?}"
+    );
+    let visible = measure(&app, &actor, "search_pages", json!({"q":"re","limit":50})).await;
+    let items = visible["items"].as_array().unwrap();
+    // The fixture derives IDs from report numbers independently of access
+    // and ranking. All visible report numbers have five digits.
+    let expected: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT md5('report'||n)::uuid FROM generate_series(43500,43549) n ORDER BY n",
+    )
+    .fetch_all(&pg.runtime)
+    .await
+    .unwrap();
+    assert_eq!(items.len(), expected.len());
+    for (row, expected_id) in items.iter().zip(expected) {
+        assert_eq!(row["id"], json!(expected_id));
+        assert_eq!(row["path"].as_array().unwrap().len(), 1);
+        assert_eq!(row["path"][0]["title"], "Branch 435");
+        assert!(row["project_id"].is_null());
+    }
+    assert!(visible["next_cursor"].is_string());
+
+    // Exceed the bounded parent cache. The wide level fills it before the
+    // recursion reaches 'Deep'. Its child must still be found by walking
+    // ancestors, while an ungranted sibling and out-of-scope hits stay hidden.
+    sqlx::raw_sql(
+        "INSERT INTO items(id,project_id,parent_id,kind,listed,title,title_key,created_by)
+         SELECT md5('wide'||n)::uuid,project_id,id,'folder',true,'Wide '||n,'wide '||n,created_by
+         FROM items,generate_series(0,4095) n WHERE id=md5('branch435')::uuid;
+         INSERT INTO items(id,project_id,parent_id,kind,listed,title,title_key,created_by)
+         SELECT md5(label)::uuid,project_id,id,'folder',true,label,lower(label),created_by
+         FROM items JOIN (VALUES ('wide0','Deep'),('branch435','XY sibling'),('branch1','XY hidden'))
+            AS added(parent,label) ON id=md5(parent)::uuid;
+         INSERT INTO items(id,project_id,parent_id,kind,listed,title,title_key,created_by)
+         SELECT md5('leaf')::uuid,project_id,id,'folder',true,'XY leaf','xy leaf',created_by
+         FROM items WHERE id=md5('Deep')::uuid;",
+    )
+    .execute(&pg.runtime)
+    .await
+    .unwrap();
+    let (deep, leaf, sibling): (Uuid, Uuid, Uuid) =
+        sqlx::query_as("SELECT md5('Deep')::uuid,md5('leaf')::uuid,md5('XY sibling')::uuid")
+            .fetch_one(&pg.runtime)
+            .await
+            .unwrap();
+    let overflow = measure(&app, &actor, "search_pages", json!({"q":"xy"})).await;
+    assert_eq!(overflow["items"].as_array().unwrap().len(), 2);
+    assert_eq!(overflow["items"][0]["id"], json!(leaf));
+    assert_eq!(overflow["items"][1]["id"], json!(sibling));
+    assert!(overflow["next_cursor"].is_null());
+    let scoped = measure(
+        &app,
+        &actor,
+        "search_pages",
+        json!({"q":"xy","scope":"folder","folder_id":deep}),
+    )
+    .await;
+    assert_eq!(scoped["items"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped["items"][0]["id"], json!(leaf));
+    assert!(scoped["next_cursor"].is_null());
 }

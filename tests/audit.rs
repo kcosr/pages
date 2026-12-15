@@ -46,6 +46,12 @@ async fn run(app: &App, a: &Actor, op: &str, mut input: Value) -> Value {
         .unwrap_or_else(|e| panic!("{op} failed: {e}"))
 }
 
+async fn change_owners(app: &App, a: &Actor, mut input: Value) -> Value {
+    let preview = run(app, a, "members_preview", input.clone()).await;
+    input["confirmation"] = preview["confirmation"].clone();
+    run(app, a, "set_members", input).await
+}
+
 async fn project(app: &App, a: &Actor, number: u128) -> Value {
     run(app, a, "project_audit", json!({"project_id":id(number)})).await
 }
@@ -206,10 +212,9 @@ async fn access_deltas_follow_the_current_owner_and_only_the_projects_affected_a
         }
         grants
     };
-    run(
+    change_owners(
         &app,
         &sam,
-        "set_members",
         json!({"project_id":id(7),"access_version":version(&app,7).await,"grants":owners(true)}),
     )
     .await;
@@ -218,10 +223,9 @@ async fn access_deltas_follow_the_current_owner_and_only_the_projects_affected_a
     let owners_added = &event(&introduced, "set_members")["details"];
     assert_eq!(owners_added["added"][0]["role"], "owner");
     assert_eq!(owners_added["added"][0]["principal_id"], json!(id(1)));
-    run(
+    change_owners(
         &app,
         &ada,
-        "set_members",
         json!({"project_id":id(7),"access_version":version(&app,7).await,"grants":owners(false)}),
     )
     .await;
@@ -392,10 +396,9 @@ async fn link_recipients_and_security_changes_are_audited_without_secrets() {
 #[tokio::test]
 async fn project_and_item_policy_audit_tracks_both_sides_for_every_owner() {
     let (_pg, app, ada, sam) = setup().await;
-    run(
+    change_owners(
         &app,
         &ada,
-        "set_members",
         json!({"project_id":id(7),"access_version":1,
          "grants":[{"principal_id":id(1),"role":"owner"},{"principal_id":id(2),"role":"owner"}]}),
     )

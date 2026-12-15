@@ -1,6 +1,6 @@
 # Share a page, folder or view-only link
 
-**My pages** starts private. As the owner, decide whether people should find an item in the library or open a single page from a link. Activating a version leaves access settings unchanged.
+**My pages** starts private. As the owner, decide whether people should find an item in the library or open a single page from a link. Activating a version leaves access settings unchanged. If you allow agent activation, readers and live link recipients can see updates an authorized agent activates. Use a snapshot to keep a link on one version.
 
 | What you want | What to choose |
 | --- | --- |

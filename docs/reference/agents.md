@@ -43,6 +43,8 @@ The CLI stores one credential file per origin under `$XDG_STATE_HOME/pages/oauth
 
 Ask an administrator to [register the client](../operators/oauth.md#register-a-client). Use the management origin as the issuer. Request the full resource URL ending in `/api/v1` for REST or `/mcp` for MCP. Follow [discovery and authorization](../operators/oauth.md#authorize-a-client). Send the resource’s access token in the `Authorization` header on each request. Keep browser cookies out of agent requests.
 
+Refreshing an OAuth grant retains its identity. Replacing a manual API token creates a new credential. A replacement token cannot activate versions saved with its predecessor. An Editor can still activate them in Pages unless a security block applies.
+
 Two OAuth grants for the same account and client are separate credentials, even if both select the same project. An MCP grant cannot activate a version created with a separate REST grant.
 
 ## Operation map
@@ -56,7 +58,7 @@ Prefix HTTP paths in this table with `/api/v1`. Substitute path parameters in br
 | `search QUERY` | `search_pages` | `GET /search` | browse |
 | `get --page ID` | `get_page` | `GET /pages/{page_id}` | browse |
 | `list-versions --page ID` | `list_versions` | `GET /pages/{page_id}/versions` | source |
-| `files --page ID --version N` | `read_page_files` | `GET /pages/{page_id}/files?revision=N` | source |
+| `files --page ID --version N` | `read_page_files` | `GET /pages/{page_id}/files?version_no=N` | source |
 | `folder create --name TITLE` | `create_folder` | `POST /folders` | organize |
 | `create-page PATH --name TITLE` | `create_page` | `POST /pages` | submit |
 | `create-version PATH --page ID --expected-active-version N` | `create_version` | `POST /pages/{page_id}/versions` | submit |
@@ -95,15 +97,15 @@ The response has `status: "saved"`. Record the following fields.
 | `page_id` | Stable page UUID for all versions |
 | `submission_id` and `version_url` | Check status by UUID or open this specific version while signed in |
 | `version_no` | Immutable version number to inspect or activate |
-| `base_revision` and `base_activation` | Active version and activation counter when this version was saved |
-| `live_revision` and `activation_no` | Active version and current activation counter at the time of this result |
+| `base_version` and `base_activation` | Active version and activation counter when this version was saved |
+| `active_version` and `activation_no` | Active version and current activation counter at the time of this result |
 | `can_activate` | Whether this caller could activate the version at that moment. The server checks again during activation. |
 | `viewer_url` | Stable reader address for the active version. It can still show older files while the new version is inactive. It is null when no version is available to serve. |
 | `operation_id`, `manifest_hash`, `warnings` | Recover the original write, verify the package and check compatibility warnings |
 
-A page has no library entry until its first activation. Send the signed-in editor the `version_url` or have them open [Drafts and versions](../guide/versions.md#find-an-inactive-version). Neither the version URL nor the reader URL grants access. Activation creates no sharing link.
+A page has no library entry until its first activation. Until then, `get_page` returns 404 even for its creator. Keep the IDs from creation to call `get_submission` or `list_versions` directly. Send the signed-in editor the `version_url` or have them open [Drafts and versions](../guide/versions.md#find-an-inactive-version). Neither the version URL nor the reader URL grants access. Activation creates no sharing link.
 
-Set `PAGE_ID` and `SUBMISSION_ID` to the returned IDs. After an editor activates v1, use the current `live_no` from `get` for the next save.
+Set `PAGE_ID` and `SUBMISSION_ID` to the returned IDs. After an editor activates v1, use the current `active_version` from `get` for the next save.
 
 ```sh
 pages status --submission "$SUBMISSION_ID" --json
@@ -114,7 +116,7 @@ pages files --page "$PAGE_ID" --version 1 --path index.html --offset 0 --limit 4
 pages create-version ./guide --page "$PAGE_ID" --expected-active-version 1 --message "Revise exposure times" --json
 ```
 
-For a page without an active version use `--expected-active-version none`. The corresponding API field `expected_revision` is required and accepts explicit JSON `null`. To read a file, decode `data_base64` and follow `next_offset` until null, keeping the same version number.
+For a page without an active version use `--expected-active-version none`. The corresponding API field `expected_active_version` is required and accepts explicit JSON `null`. To read a file, decode `data_base64` and follow `next_offset` until null, keeping the same version number.
 
 ## Activate a version
 
@@ -204,7 +206,7 @@ An invalid initialize version receives JSON-RPC error `-32602` with the supporte
 
 - `get_operation` returns the original authorized receipt, including its original status. A purged receipt may report `removed`.
 - `get_submission` checks the **current** state for a version saved on behalf of your account. `saved` means inactive, `active` means selected, `previous` means previously active and `discarded` means an unused version was discarded. Check `withdrawn` separately. An agent cannot access private working drafts.
-- `list_versions` and `read_page_files` use `revision` for the numbered version. With `source` and editor access, agents can inspect saved versions and earlier versions. Withdrawn files are unavailable.
+- `list_versions` and `read_page_files` use `version_no` for the numbered version. With `source` and editor access, agents can inspect saved versions and earlier versions. Withdrawn files are unavailable.
 
 Use `--operation-id UUID` for a create, activation or folder write to supply your own key. The CLI records the ID and request digest under `$XDG_STATE_HOME/pages/pending` or `$HOME/.local/state/pages/pending`. It removes a resolved record after a successful result. Keep the same files, destination, flags, identity and origin on retries. A different request needs a new key.
 
@@ -220,7 +222,7 @@ pages status --submission "$SUBMISSION_ID" --json
 | 0 | Completed | Inspect `status` before reporting activation |
 | 2 | Usage or input error | Check command flags, schema and package |
 | 3 | Authentication, permission or target unavailable | For `activation_denied` check the saving credential and policy, or ask an editor |
-| 4 | Conflict | For `revision_conflict` compare the current files. For `activation_conflict` check the activation counter and whether the target is already active. For `operation_mismatch` recover the original request. |
+| 4 | Conflict | For `active_version_conflict` compare the current files. For `activation_conflict` check the activation counter and whether the target is already active. For `operation_mismatch` recover the original request. |
 | 5 | Service, rate limit or local I/O failure | Check diagnostics, connection and `retryable` |
 | 6 | Uncertain write | Recover the original operation before retrying |
 

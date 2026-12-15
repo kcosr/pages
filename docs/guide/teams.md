@@ -105,20 +105,27 @@ A shared project can have multiple Owners. Each can change access, manage Trash 
 
 1. Open the shared project in **Library**. Choose **Members** and check Ada’s role. To rename a project, choose **Project settings**, edit **Project name** and select **Rename project**.
 2. Under **Add a person or group**, choose **Ravi Shah** by name. Select **Owner** on his individual row. The group can remain an Editor.
-3. Select **Save access**. If your last sign-in was more than five minutes ago, sign in again and repeat the change.
+3. Select **Save access** to see the effect of the proposed change. If your last sign-in was more than five minutes ago, sign in again and repeat the change.
 
 ![Members dialog showing both Ada and Ravi Shah as Owners alongside the Night observers group.](images/teams/ownership.png)
 *Keep Ada as Owner (1), choose Owner for Ravi (2) and select Save access (3).*
 
-Check every name and role in **Change project owners?**. Choose **Back** to revise the list or **Save owner changes** to apply all changes together. Ask Ravi to reopen **Night sky** and verify that **Members** is available.
+In **Change project owners?**, compare **Owners before** with **Owners after**. Verify the account identifiers, especially if two people have the same display name. Check how many pages, folders, project members, direct grants and active links the new Owner will manage. The example project now contains a folder of observation logs and one page.
 
-![Confirmation naming Ravi Shah and showing his change to Owner before saving.](images/teams/owners.png)
-*Verify who gains or loses control (1) before confirming the membership changes (2).*
+![Owner change preview for Night sky showing the current and proposed Owners and the project scope.](images/teams/owners.png)
+*Compare the current Owners (1) with the proposed Owners (2). Check the scope (3) and your own role after saving (4) before you confirm (5). The example identifiers are masked.*
 
-To hand over responsibility, give the new person ownership, then lower your own role or remove your entry. Leave at least one enabled Owner. If you remove your own ownership, only another Owner can restore it. Other grants still count. If no Owner is available, ask an administrator about [ownership recovery](recovery.md).
+Choose **Back** to revise the list or **Save owner changes** to apply all membership changes together. Ask Ravi to reopen **Night sky** and verify that **Members** is available.
+
+To hand over responsibility, give the new person ownership, then lower your own role or remove your entry. Leave at least one enabled Owner. Check **Your project role after saving**. If you give up ownership, only another Owner can restore it. Other grants still count. If no Owner is available, ask an administrator about [ownership recovery](recovery.md).
 
 ![Owner change confirmation warning Ada she will lose ownership if she becomes an Editor.](images/teams/demote.png)
-*Read the warning about your own access (1). Use Back (2) to revise the change or Save owner changes (3) to proceed.*
+*Check the role you’ll keep (1) and read the warning (2). Use Back (3) to revise the change or Save owner changes (4) to proceed.*
+
+If the project or its membership changes while you’re checking the preview, Pages can stop the save. Choose **Reload members** to discard your unsaved choices and fetch the current list. Reapply the intended changes and check the updated preview before confirming.
+
+![Owner change stopped after a new folder changed the scope of the project.](images/teams/reload.png)
+*Read the warning (1), then reload the current membership (2) and start again.*
 
 ## Allow agent activation in shared projects
 

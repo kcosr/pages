@@ -295,7 +295,7 @@ async fn fresh_owner_saves_and_activates_the_readme_example() {
     assert_eq!(saved["version_no"], 1);
     assert_eq!(saved["can_activate"], true);
     assert_eq!(saved["activation_no"], 0);
-    assert!(saved["live_revision"].is_null());
+    assert!(saved["active_version"].is_null());
     let page = saved["page_id"].as_str().unwrap();
     let result = run(cli().args([
         "activate-version",
@@ -309,7 +309,7 @@ async fn fresh_owner_saves_and_activates_the_readme_example() {
     ]));
     let receipt: Value = serde_json::from_slice(&result).unwrap();
     assert_eq!(receipt["status"], "active");
-    assert_eq!(receipt["live_revision"], 1);
+    assert_eq!(receipt["active_version"], 1);
     assert_eq!(receipt["activation_no"], 1);
     let viewer = receipt["viewer_url"].as_str().unwrap();
     assert_eq!(viewer, format!("{origin}/p/{page}"));
@@ -340,7 +340,7 @@ async fn fresh_owner_saves_and_activates_the_readme_example() {
         .await
         .unwrap();
     assert_eq!(view["title"], name);
-    assert_eq!(view["revision"], 1);
+    assert_eq!(view["version_no"], 1);
     let index = Url::parse(view["url"].as_str().unwrap()).unwrap();
     assert_eq!(
         index.origin().ascii_serialization(),

@@ -56,6 +56,12 @@ async fn call(app: &App, actor: &Actor, op: &str, input: Value) -> Value {
         .unwrap_or_else(|e| panic!("{op} failed: {e}"))
 }
 
+async fn change_owners(app: &App, actor: &Actor, mut fields: Value) -> Value {
+    fields["confirmation"] =
+        call(app, actor, "members_preview", fields.clone()).await["confirmation"].clone();
+    call(app, actor, "set_members", fields).await
+}
+
 async fn item_access(app: &App, actor: &Actor, n: u128) -> Role {
     library::role(
         &mut app.pool.acquire().await.unwrap(),
@@ -337,7 +343,7 @@ async fn shared_owners_are_equal_and_changes_need_fresh_auth_and_an_active_perso
                 .is_err()
         );
     }
-    let saved = call(&app, &ada, "set_members", update(1, owners.clone())).await;
+    let saved = change_owners(&app, &ada, update(1, owners.clone())).await;
     let peer = call(&app, &sam, "members", json!({"project_id":id(7)})).await;
     assert_eq!(peer, saved);
     assert_eq!(peer["grants"].as_array().unwrap().len(), 2);
@@ -380,13 +386,7 @@ async fn shared_owners_are_equal_and_changes_need_fresh_auth_and_an_active_perso
         .code,
         "last_active_owner"
     );
-    let kept = call(
-        &app,
-        &sam,
-        "set_members",
-        update(3, json!([member(2, "owner")])),
-    )
-    .await;
+    let kept = change_owners(&app, &sam, update(3, json!([member(2, "owner")]))).await;
     assert_eq!(kept["grants"].as_array().unwrap().len(), 1);
     assert_eq!(
         sqlx::query_scalar::<_, Uuid>("SELECT owner_id FROM projects WHERE id=$1")
@@ -483,10 +483,9 @@ async fn shared_owner_project_members_and_versioned_changes() {
     )
     .await;
     assert_eq!(renamed["name"], "Sky");
-    let response = call(
+    let response = change_owners(
         &app,
         &ada,
-        "set_members",
         json!({"project_id":project["id"],"access_version":4,
         "grants":[{"principal_id":id(2),"role":"owner"}]}),
     )
@@ -728,7 +727,7 @@ async fn link_management_is_independent_of_browsing_and_discloses_a_secret_once(
             .is_err()
     );
     sqlx::query(
-        "INSERT INTO view_tickets(secret_hash,page_id,revision_no,session_id,link_id,link_restricted,expires_at)
+        "INSERT INTO view_tickets(secret_hash,page_id,version_no,session_id,link_id,link_restricted,expires_at)
          VALUES(sha256('restricted view'::bytea),$1,1,$2,$3,true,now()+interval '1 min')",
     ).bind(id(10)).bind(id(17)).bind(key).execute(&pg.runtime).await.unwrap();
     assert!(
@@ -877,8 +876,28 @@ async fn single_user_public_links_are_opt_in_and_never_revived() {
             .code,
         "not_found"
     );
-    request["confirmation"] =
-        call(&app, &actor, "link_preview", request.clone()).await["confirmation"].clone();
+    let before = call(&app, &actor, "link_preview", request.clone()).await;
+    assert_eq!(before["agent_activation_allowed"], false);
+    sqlx::query("UPDATE projects SET agent_activation='allow' WHERE id=$1")
+        .bind(project)
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    let preview = call(&app, &actor, "link_preview", request.clone()).await;
+    assert_eq!(preview["agent_activation_allowed"], true);
+    let mut snapshot = request.clone();
+    snapshot["snapshot_no"] = json!(1);
+    assert_eq!(
+        call(&app, &actor, "link_preview", snapshot).await["agent_activation_allowed"],
+        false
+    );
+    request["confirmation"] = before["confirmation"].clone();
+    assert!(
+        run(&app, &actor, "create_link", request.clone())
+            .await
+            .is_err()
+    );
+    request["confirmation"] = preview["confirmation"].clone();
     let issued = call(&app, &actor, "create_link", request).await;
     assert!(issued["url"].as_str().unwrap().contains("/s#"));
     public_setting(&app, &actor, 2, false).await;
@@ -940,7 +959,7 @@ async fn committed_receipts_redact_link_secrets_and_redeemed_tickets_require_cur
         .await
         .unwrap();
     assert_eq!(opened["page_id"], json!(id(10)));
-    assert_eq!(opened["revision"], 1);
+    assert_eq!(opened["version_no"], 1);
     let renew = json!({"ticket":opened["ticket"]});
     pages::viewer::view(&app, Some(&reader), "renew", &renew)
         .await
@@ -1091,7 +1110,7 @@ async fn additional_owner_can_transfer_a_tree_and_manage_trash_without_carrying_
     .await;
     let destination: Uuid = serde_json::from_value(project["id"].clone()).unwrap();
     for p in [id(7), destination] {
-        call(&app,&ada,"set_members",json!({"project_id":p,"access_version":1,
+        change_owners(&app,&ada,json!({"project_id":p,"access_version":1,
             "grants":[{"principal_id":id(1),"role":"owner"},{"principal_id":id(2),"role":"owner"}]})).await;
     }
     let source = library_call(
@@ -1267,23 +1286,154 @@ async fn unlisted_numbered_versions_can_be_trashed_but_working_copies_stay_priva
 }
 
 #[tokio::test]
+async fn owner_preview_binds_the_complete_form_session_and_project_impact() {
+    let (_pg, app) = setup().await;
+    let ada = session(&app, 1).await;
+    let sam = session(&app, 2).await;
+    let other = Actor {
+        credential_id: Uuid::new_v4(),
+        ..ada.clone()
+    };
+    let stale = Actor {
+        login_at: Utc::now() - chrono::Duration::minutes(6),
+        ..ada.clone()
+    };
+    let mut change = json!({"project_id":id(7),"access_version":1,"grants":[
+        {"principal_id":id(1),"role":"owner"},
+        {"principal_id":id(2),"role":"owner"},
+        {"principal_id":id(3),"role":"viewer"}]});
+    for actor in [&sam, &stale] {
+        assert!(
+            run(&app, actor, "members_preview", change.clone())
+                .await
+                .is_err()
+        );
+    }
+    let preview = pages::execute(&app, &ada, "members_preview", change.clone())
+        .await
+        .unwrap();
+    let owner = |n, name: &str| json!({"id":id(n),"display_name":name,"disabled":false});
+    assert_eq!(preview["owners_before"], json!([owner(1, "Ada")]));
+    assert_eq!(
+        preview["owners_after"],
+        json!([owner(1, "Ada"), owner(2, "Sam")])
+    );
+    assert_eq!(preview["project_members"], 3);
+    assert_eq!(preview["remaining_role"], "owner");
+    assert_eq!(preview["name"], "Team library");
+    for field in ["pages", "folders", "item_grants", "active_links"] {
+        assert_eq!(preview[field], 0);
+    }
+    let mut signed = change.clone();
+    signed["confirmation"] = preview["confirmation"].clone();
+    let mut altered = signed.clone();
+    altered["grants"][2]["role"] = json!("editor");
+    for (actor, body) in [
+        (&ada, change.clone()),
+        (&other, signed.clone()),
+        (&ada, altered),
+    ] {
+        assert_eq!(
+            run(&app, actor, "set_members", body)
+                .await
+                .unwrap_err()
+                .code,
+            "preview_stale"
+        );
+    }
+    library_call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"project_id":id(7),"title":"Team docs"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        run(&app, &ada, "set_members", signed)
+            .await
+            .unwrap_err()
+            .code,
+        "preview_stale"
+    );
+    let refreshed = pages::execute(&app, &ada, "members_preview", change.clone())
+        .await
+        .unwrap();
+    assert_eq!(refreshed["folders"], 1);
+    assert_ne!(refreshed["tree_version"], preview["tree_version"]);
+    assert_eq!(refreshed["access_version"], preview["access_version"]);
+    let mut approved = change.clone();
+    approved["operation_id"] = json!(Uuid::new_v4());
+    approved["confirmation"] = refreshed["confirmation"].clone();
+    let saved = pages::execute(&app, &ada, "set_members", approved.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        pages::execute(&app, &ada, "set_members", approved)
+            .await
+            .unwrap(),
+        saved
+    );
+    change["access_version"] = saved["access_version"].clone();
+    assert_eq!(
+        run(&app, &ada, "members_preview", change.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_request"
+    );
+
+    // Sam's direct Viewer grant cannot diminish the group's Editor grant.
+    change["grants"][1]["role"] = json!("viewer");
+    change["grants"][2]["role"] = json!("editor");
+    let preview = pages::execute(&app, &sam, "members_preview", change.clone())
+        .await
+        .unwrap();
+    assert_eq!(preview["remaining_role"], "editor");
+    assert_eq!(
+        run(&app, &sam, "set_members", change.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "preview_stale"
+    );
+    change["confirmation"] = preview["confirmation"].clone();
+    change["operation_id"] = json!(Uuid::new_v4());
+    pages::execute(&app, &sam, "set_members", change)
+        .await
+        .unwrap();
+    assert_eq!(
+        library::role(&mut app.pool.acquire().await.unwrap(), &sam, id(7), None)
+            .await
+            .unwrap(),
+        Role::Editor
+    );
+}
+
+#[tokio::test]
 async fn owners_cannot_both_leave_from_the_same_membership_snapshot() {
     let (_pg, app) = setup().await;
     let ada = session(&app, 1).await;
     let sam = session(&app, 2).await;
     let owner = |a: &Actor| json!({"principal_id":a.user_id,"role":"owner"});
-    let set = |version, grants: Value| json!({"operation_id":Uuid::new_v4(),"project_id":id(7),"access_version":version,"grants":grants});
-    pages::execute(
-        &app,
-        &ada,
-        "set_members",
-        set(1, json!([owner(&ada), owner(&sam)])),
-    )
-    .await
-    .unwrap();
+    async fn reviewed(app: &App, actor: &Actor, version: i64, grants: Value) -> Value {
+        let mut body = json!({"project_id":id(7),"access_version":version,"grants":grants});
+        let preview = pages::execute(app, actor, "members_preview", body.clone())
+            .await
+            .unwrap();
+        body["confirmation"] = preview["confirmation"].clone();
+        body["operation_id"] = json!(Uuid::new_v4());
+        body
+    }
+    let add = reviewed(&app, &ada, 1, json!([owner(&ada), owner(&sam)])).await;
+    pages::execute(&app, &ada, "set_members", add)
+        .await
+        .unwrap();
+    let leave_ada = reviewed(&app, &ada, 2, json!([owner(&sam)])).await;
+    let leave_sam = reviewed(&app, &sam, 2, json!([owner(&ada)])).await;
     let (one, two) = tokio::join!(
-        pages::execute(&app, &ada, "set_members", set(2, json!([owner(&sam)]))),
-        pages::execute(&app, &sam, "set_members", set(2, json!([owner(&ada)])))
+        pages::execute(&app, &ada, "set_members", leave_ada),
+        pages::execute(&app, &sam, "set_members", leave_sam)
     );
     assert_ne!(one.is_ok(), two.is_ok());
     let (remaining, outgoing, failed) = if let Err(failed) = one {
@@ -1301,4 +1451,107 @@ async fn owners_cannot_both_leave_from_the_same_membership_snapshot() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn single_user_mode_excludes_shared_storage_and_purge_even_for_the_named_owner() {
+    let (pg, app) = setup().await;
+    let mut owner = session(&app, 1).await;
+    let personal = id(6);
+    let shared = id(7);
+    sqlx::query("UPDATE site SET allow_empty_trash=true")
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    for (project, bytes) in [(personal, 11_i64), (shared, 17)] {
+        sqlx::query(
+            "INSERT INTO uploads(credential_id,user_id,project_id,manifest,manifest_hash,total_bytes,expires_at)
+             VALUES($1,$2,$3,'[]',sha256('manifest'),$4,now()+interval '15 minutes')",
+        ).bind(owner.credential_id).bind(owner.user_id).bind(project).bind(bytes).execute(&pg.runtime).await.unwrap();
+    }
+    let usage = pages::execute(&app, &owner, "storage_usage", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(usage["projects"].as_array().unwrap().len(), 2);
+    assert_eq!(usage["reserved_bytes"], 28);
+    assert_eq!(usage["upload_count"], 2);
+
+    let folder = library_call(
+        &app,
+        &owner,
+        "create_folder",
+        json!({"project_id":shared,"title":"Temporary"}),
+    )
+    .await
+    .unwrap();
+    let mut delete = json!({"item_id":folder["id"],"expected_version":folder["version"]});
+    let preview = library_call(&app, &owner, "trash_preview", delete.clone())
+        .await
+        .unwrap();
+    delete["confirmation"] = preview["confirmation"].clone();
+    library_call(&app, &owner, "trash", delete).await.unwrap();
+    let prepare =
+        "SELECT prepare_purge($1,$2,(SELECT tree_version FROM projects WHERE id=$2),sha256($3))";
+    let purge = "SELECT purge_trash($1,$2,sha256($3))";
+    let handle = b"pending team purge".as_slice();
+    let batches: i64 = sqlx::query_scalar(prepare)
+        .bind(owner.credential_id)
+        .bind(shared)
+        .bind(handle)
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(batches, 1);
+
+    // Simulate unexpected residual team rows under a single-user site.
+    // Only this disposable fixture can change the mode directly.
+    sqlx::query("UPDATE site SET multi_user=false")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    owner.multi_user = false;
+    let usage = pages::execute(&app, &owner, "storage_usage", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(usage["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(usage["projects"][0]["id"], json!(personal));
+    assert_eq!(usage["reserved_bytes"], 11);
+    assert_eq!(usage["upload_count"], 1);
+    let empty: i64 = sqlx::query_scalar(prepare)
+        .bind(owner.credential_id)
+        .bind(personal)
+        .bind(b"personal".as_slice())
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(empty, 0);
+    for (sql, key, code) in [
+        (prepare, b"new team purge".as_slice(), "23514"),
+        (purge, handle, "42501"),
+    ] {
+        let denied = sqlx::query_scalar::<_, i64>(sql)
+            .bind(owner.credential_id)
+            .bind(shared)
+            .bind(key)
+            .fetch_one(&pg.runtime)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.as_database_error().unwrap().code().as_deref(),
+            Some(code)
+        );
+    }
+    // The denied attempt neither consumed the valid handle nor removed data.
+    sqlx::query("UPDATE site SET multi_user=true")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar(purge)
+        .bind(owner.credential_id)
+        .bind(shared)
+        .bind(handle)
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
 }

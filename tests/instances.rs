@@ -344,7 +344,7 @@ async fn activate_first(node: &Node, actor: &Auth, saved: &Value) -> Value {
     assert_eq!(saved["version_no"], 1);
     assert_eq!(saved["activation_no"], 0);
     assert!(saved["viewer_url"].is_null());
-    assert!(saved["live_revision"].is_null());
+    assert!(saved["active_version"].is_null());
     let page = field(saved, "page_id");
     let active = node
         .post(
@@ -354,7 +354,7 @@ async fn activate_first(node: &Node, actor: &Auth, saved: &Value) -> Value {
         )
         .await;
     assert_eq!(active["status"], "active");
-    assert_eq!(active["live_revision"], 1);
+    assert_eq!(active["active_version"], 1);
     assert_eq!(active["activation_no"], 1);
     assert_eq!(active["manifest_hash"], saved["manifest_hash"]);
     assert_eq!(active["viewer_url"], format!("{ORIGIN}/p/{page}"));
@@ -482,7 +482,7 @@ async fn activate_and_enable(
     page: &str,
 ) {
     let path = format!("/pages/{page}/versions");
-    let change = json!({"operation_id":Uuid::new_v4(),"expected_revision":1,
+    let change = json!({"operation_id":Uuid::new_v4(),"expected_active_version":1,
         "files":[{"path":"index.html","text":UPDATED}]});
     let saved = b.post(agent, &path, change.clone()).await;
     assert_eq!(saved["status"], "saved");
@@ -491,7 +491,7 @@ async fn activate_and_enable(
         .post(
             owner,
             "/editor/drafts",
-            json!({"operation_id":Uuid::new_v4(),"page_id":page,"expected_revision":1,
+            json!({"operation_id":Uuid::new_v4(),"page_id":page,"expected_active_version":1,
         "files":[{"path":"index.html","text":"<h1>Private notes</h1>"}]}),
         )
         .await;
@@ -553,7 +553,7 @@ async fn activate_and_enable(
         .post(&reader, "/views/renew", json!({"ticket":ticket["ticket"]}))
         .await;
     assert!(renewed["ticket"] == ticket["ticket"]);
-    assert_eq!(renewed["revision"], 1);
+    assert_eq!(renewed["version_no"], 1);
     grant(b, owner, page, json!([])).await;
     expect(a.asset(&ticket), 404).await;
     expect(a.request(&reader, Method::GET, &target), 404).await;
@@ -575,7 +575,7 @@ async fn activate_and_enable(
     );
     assert_eq!(left, right);
     assert_eq!(left["activation_no"], 2);
-    assert_eq!(a.get(agent, &submission).await["live_revision"], 2);
+    assert_eq!(a.get(agent, &submission).await["active_version"], 2);
     let events = b.get(owner, &activate).await;
     let events = events["items"].as_array().unwrap();
     assert_eq!(events.len(), 2);
@@ -667,7 +667,7 @@ async fn outage(
         .await
         .unwrap();
     let path = format!("/pages/{}/versions", field(ticket, "page_id"));
-    let change = json!({"operation_id":Uuid::new_v4(),"expected_revision":2,
+    let change = json!({"operation_id":Uuid::new_v4(),"expected_active_version":2,
         "files":[{"path":"index.html","text":"Save after interruption"}]});
     let request = tokio::spawn(response(
         a.request(agent, Method::POST, &path).json(&change),
@@ -696,7 +696,7 @@ async fn outage(
     assert_eq!(count(&pg.runtime, objects).await, before);
     let saved = b.post(agent, &path, change.clone()).await;
     assert_eq!(saved["status"], "saved");
-    assert_eq!(saved["live_revision"], 2);
+    assert_eq!(saved["active_version"], 2);
     assert_eq!(a.post(agent, &path, change).await, saved);
     a.read(ticket, UPDATED).await;
 }
@@ -798,7 +798,7 @@ async fn overlap(pg: &Postgres, setup: &Installation, owner: &Auth, ticket: &Val
     second.ready().await;
     wait_for_within(
         &pg.runtime,
-        "SELECT count(*) FROM page_text WHERE revision_no=2 AND body='Revisedstar'",
+        "SELECT count(*) FROM page_text WHERE version_no=2 AND body='Revisedstar'",
         1,
         Duration::from_secs(15),
     )
@@ -1116,12 +1116,12 @@ async fn two_processes_share_authority_survive_loss_and_recover() {
     c.read(&c.post(&new_owner, "/views", view).await, UPDATED)
         .await;
     let old = c
-        .post(&new_owner, "/views", json!({"page_id":page,"revision":1}))
+        .post(&new_owner, "/views", json!({"page_id":page,"version_no":1}))
         .await;
     c.read(&old, ORIGINAL).await;
     let (new_agent, _) = c.token(&new_owner, project).await;
     let saved = c
-        .get(&new_agent, &format!("/pages/{page}/files?revision=1"))
+        .get(&new_agent, &format!("/pages/{page}/files?version_no=1"))
         .await;
     assert_eq!(saved["manifest_hash"], created["manifest_hash"]);
     let after = c
@@ -1202,13 +1202,13 @@ async fn concurrent_activations_and_rollback_share_a_generation_across_instances
                 &owner,
                 &versions,
                 json!({
-                    "operation_id":Uuid::new_v4(),"expected_revision":1,"files":files(body)
+                    "operation_id":Uuid::new_v4(),"expected_active_version":1,"files":files(body)
                 }),
             )
             .await;
         assert_eq!(saved["version_no"], n);
         assert_eq!(saved["status"], "saved");
-        assert_eq!(saved["live_revision"], 1);
+        assert_eq!(saved["active_version"], 1);
         assert_eq!(saved["activation_no"], 1);
     }
     let activate =
@@ -1227,7 +1227,7 @@ async fn concurrent_activations_and_rollback_share_a_generation_across_instances
         };
     let receipt: Value = success.json().await.unwrap();
     assert_eq!(receipt["activation_no"], 2);
-    assert_eq!(receipt["live_revision"], winner);
+    assert_eq!(receipt["active_version"], winner);
     let conflict_code = |r: Response| async {
         assert_eq!(r.status(), 409);
         assert_eq!(
@@ -1239,7 +1239,7 @@ async fn concurrent_activations_and_rollback_share_a_generation_across_instances
     let view = json!({"page_id":page});
     for (node, content) in [(&a, &b), (&b, &a)] {
         let current = node.get(&owner, &target).await;
-        assert_eq!(current["live_no"], winner);
+        assert_eq!(current["active_version"], winner);
         assert_eq!(current["activation_no"], 2);
         content
             .read(&node.post(&owner, "/views", view.clone()).await, body)
@@ -1247,7 +1247,7 @@ async fn concurrent_activations_and_rollback_share_a_generation_across_instances
     }
     let restored = a.post(&owner, &activations, activation(1, 2)).await;
     assert_eq!(restored["activation_no"], 3);
-    assert_eq!(restored["live_revision"], 1);
+    assert_eq!(restored["active_version"], 1);
     b.read(&a.post(&owner, "/views", view).await, "First").await;
     // The live version is 1 again, yet a stale action prepared at the first
     // activation is invalid. A receipt replay must have no additional effects.
@@ -1266,7 +1266,7 @@ async fn concurrent_activations_and_rollback_share_a_generation_across_instances
     let items = all["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
     for (item, number) in items.iter().zip([3, 2, 1]) {
-        assert_eq!(item["revision"], number);
+        assert_eq!(item["version_no"], number);
         let expected = if number == 1 {
             "active"
         } else if number == winner {

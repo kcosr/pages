@@ -94,9 +94,9 @@ If the transfer is blocked, resolve private working drafts, activate or discard 
 In multi-user mode, a disabled account or confirmed directory block can leave a project without an active Owner. If another Owner is available, ask them to [update membership](teams.md#share-ownership). Team members keep their own shared project access. A suspended personal library stays private. If the owner is returning, ask an administrator about restoring the account and resuming the library before requesting a change of ownership.
 
 1. As an administrator, sign in again. Within five minutes, open **Management menu → Settings → Recovery**.
-2. Match the project, owner name and short identifier to the approved request. Select **Request recovery** for the correct row.
+2. Match the project and the short identifier beside each Owner’s name to the approved request. A shared project appears here only when none of its Owners can manage it. Select **Request recovery** for the correct row.
 
-![Settings Recovery shows a personal library and a shared project belonging to the same disabled owner.](images/recovery/recovery.png)
+![Settings Recovery lists personal libraries and the Sky archive shared project with two disabled Owners.](images/recovery/recovery.png)
 
 *Open Recovery (1). Verify the owner and whether the selected row (2) is Personal or Shared.*
 
@@ -104,15 +104,15 @@ Both recovery options preserve content and history and revoke existing sharing l
 
 ### Reassign a shared project
 
-In **Reassign project**, verify the project and previous owner. Choose the **Proposed new owner**, enter a **Reason** and select **Request recovery**. Other members retain their grants if the request is approved.
+In **Reassign project**, verify the project and every previous Owner. Choose the **Proposed new owner**, enter a **Reason** and select **Request recovery**. If the request is approved, the new Owner replaces all previous Owners. Other members retain their grants. The project's agent activation settings stay in place.
 
 ![Reassign project dialog for the Sky archive team with a new owner chosen and the reason filled in.](images/recovery/reassign.png)
 
-*Check the project and owner (1), explain the handover (2) and request independent review (3).*
+*Check the project and both Owners (1), explain the handover (2) and request independent review (3).*
 
 ### Convert a personal library
 
-**Convert personal project** makes the library a shared project under the new owner and removes all prior grants. A returning former owner gets a fresh personal library. Only request a conversion with explicit organizational authorization.
+**Convert personal project** makes the library a shared project under the new owner and removes all prior grants. Only people can activate versions after conversion. The new Owner can allow agents if site settings permit it. A returning former owner gets a fresh personal library. Only request a conversion with explicit organizational authorization.
 
 1. Search for the **Proposed new owner**, choose the person and verify their name.
 2. Enter a clear **Reason**. For a personal conversion, also enter the reference to the explicit **Organizational authorization**. Keep sensitive documents and passwords out of the form.
@@ -130,4 +130,4 @@ Check the proposed handover before closing the dialog. Review the number of page
 
 *Copy the request identifier (1), note the deadline (2), review the scope (3) and read the consequence for this project (4). The example identifier is masked.*
 
-Send the identifier through your approved internal channel. An independently authorized operator must inspect and apply or reject the request within 24 hours. Neither the requester nor either owner can approve it. If the account or project changes, ask the operator to check the request before submitting another. After approval, have the new owner open the project and review its members and sharing settings.
+Send the identifier through your approved internal channel. An independently authorized operator must inspect and apply or reject the request within 24 hours. The requester, the previous Owners and the proposed new Owner cannot approve it. If the account or project changes, ask the operator to check the request before submitting another. After approval, have the new owner open the project and review its members and sharing settings.

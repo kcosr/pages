@@ -434,15 +434,33 @@ async fn disabling_a_primary_owner_invalidates_membership_forms_and_preserves_pe
             .iter()
             .any(|g| g["principal_id"] == json!(id(2)) && g["disabled"] == true)
     );
-    let updated = call(
-        &app,
-        &actor,
-        "set_members",
-        json!({"project_id":project_id,
-        "access_version":current["access_version"],"grants":[grant(1)]}),
-    )
-    .await
-    .unwrap();
+    let retained = call(
+        &app,&actor,"set_members",
+        json!({"project_id":project_id,"access_version":current["access_version"],"grants":[grant(1),grant(2)]})
+    ).await.unwrap();
+    assert_eq!(current["grants"], retained["grants"]);
+    assert_eq!(
+        sqlx::query_scalar::<_, Uuid>("SELECT owner_id FROM projects WHERE id=$1")
+            .bind(serde_json::from_value::<Uuid>(project_id.clone()).unwrap())
+            .fetch_one(&app.pool)
+            .await
+            .unwrap(),
+        id(2)
+    );
+    let mut update = json!({"project_id":project_id,"access_version":retained["access_version"],"grants":[grant(1)]});
+    let preview = execute(&app, &actor, "members_preview", update.clone())
+        .await
+        .unwrap();
+    assert_eq!(preview["owners_before"].as_array().unwrap().len(), 2);
+    assert!(
+        preview["owners_before"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == json!(id(2)) && p["disabled"] == true)
+    );
+    update["confirmation"] = preview["confirmation"].clone();
+    let updated = call(&app, &actor, "set_members", update).await.unwrap();
     assert_eq!(updated["grants"].as_array().unwrap().len(), 1);
     assert_eq!(updated["grants"][0]["principal_id"], json!(actor.user_id));
 }

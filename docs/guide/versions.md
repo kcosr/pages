@@ -94,7 +94,7 @@ If a title is taken before the first activation, enter a **New page title**, cho
 
 ## Discard an unused version
 
-If you saved a version that has never been active, or you own the project, open the inactive version and select **Discard version**. Check the number and confirm. The discarded files become unavailable. Readers keep the active version.
+If you saved a version that has never been active, or you own the project, open the inactive version and select **Discard version**. Check the number and confirm. The discarded files become unavailable. Readers keep the active version. Each save keeps an independent version. Other inactive versions stay in **Drafts** until you activate or discard them. Even discarded files count toward the project’s 2 GiB limit until the entire page is permanently removed.
 
 ![Discarding an unused version leaves the other versions and the active calculator in place.](images/versions/discard.png)
 *Check the effect (1) before confirming Discard version (2).*

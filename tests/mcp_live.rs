@@ -347,7 +347,7 @@ async fn every_tool_and_its_http_route_agree() {
         .await;
     assert_eq!(created["status"], "saved");
     let page = &created["page_id"];
-    assert!(created["live_revision"].is_null());
+    assert!(created["active_version"].is_null());
     let before = p
         .exercise("list_items", json!({"parent_id":folder["id"]}))
         .await;
@@ -368,25 +368,25 @@ async fn every_tool_and_its_http_route_agree() {
         .await;
     p.exercise("get_page", json!({"page_id":page})).await;
     p.exercise("list_versions", json!({"page_id":page})).await;
-    p.exercise("read_page_files", json!({"page_id":page,"revision":1}))
+    p.exercise("read_page_files", json!({"page_id":page,"version_no":1}))
         .await;
     p.exercise(
         "read_page_files",
-        json!({"page_id":page,"revision":1,"path":"index.html","offset":0,"limit":4}),
+        json!({"page_id":page,"version_no":1,"path":"index.html","offset":0,"limit":4}),
     )
     .await;
     let operation = Uuid::new_v4();
     let saved = p
         .exercise(
             "create_version",
-            json!({"page_id":page,"operation_id":operation,"expected_revision":1,
+            json!({"page_id":page,"operation_id":operation,"expected_active_version":1,
                 "files":[{"path":"index.html","text":"Inactive"}]}),
         )
         .await;
     assert_eq!(saved["status"], "saved");
     assert_eq!(saved["version_no"], 2);
     assert_eq!(saved["can_activate"], true);
-    assert_eq!(saved["live_revision"], 1);
+    assert_eq!(saved["active_version"], 1);
     assert_eq!(
         p.exercise("get_operation", json!({"operation_id":operation}))
             .await,
@@ -408,7 +408,7 @@ async fn every_tool_and_its_http_route_agree() {
         .await;
     assert_eq!(active["status"], "active");
     assert_eq!(active["activation_no"], 2);
-    assert_eq!(active["live_revision"], 2);
+    assert_eq!(active["active_version"], 2);
     assert_eq!(active["can_activate"], false);
     assert_eq!(
         p.exercise("get_operation", json!({"operation_id":operation}))
@@ -452,10 +452,10 @@ async fn an_agent_cannot_use_a_private_working_draft_even_for_the_same_user() {
             json!({"submission_id":draft["submission_id"]}),
         ),
         ("list_versions", json!({"page_id":page})),
-        ("read_page_files", json!({"page_id":page,"revision":1})),
+        ("read_page_files", json!({"page_id":page,"version_no":1})),
         (
             "create_version",
-            json!({"page_id":page,"operation_id":Uuid::new_v4(),"expected_revision":null,
+            json!({"page_id":page,"operation_id":Uuid::new_v4(),"expected_active_version":null,
             "files":[{"path":"index.html","text":"New version"}]}),
         ),
         ("get_operation", json!({"operation_id":operation})),
@@ -501,7 +501,7 @@ async fn a_browser_rollback_does_not_reset_the_activation_counter_for_agents() {
             .mcp(
                 "create_version",
                 json!({"operation_id":Uuid::new_v4(),"page_id":page,
-            "expected_revision":1,"files":[{"path":"index.html","text":document}]}),
+            "expected_active_version":1,"files":[{"path":"index.html","text":document}]}),
             )
             .await;
         assert_eq!(saved["base_activation"], 1);
@@ -527,7 +527,7 @@ async fn a_browser_rollback_does_not_reset_the_activation_counter_for_agents() {
         .json()
         .await
         .unwrap();
-    assert_eq!(rollback["live_revision"], 1);
+    assert_eq!(rollback["active_version"], 1);
     assert_eq!(rollback["activation_no"], 3);
     for input in [activate(3, 1), activate(3, 3), activate(2, 3)] {
         let reply: Value = site
@@ -553,7 +553,7 @@ async fn a_browser_rollback_does_not_reset_the_activation_counter_for_agents() {
     }
     let now = site.mcp("get_page", json!({"page_id":page})).await;
     assert_eq!(now["activation_no"], 3);
-    assert_eq!(now["live_no"], 1);
+    assert_eq!(now["active_version"], 1);
 }
 
 #[tokio::test]
@@ -722,7 +722,7 @@ async fn tool_replay_revocation_and_manual_token_policy_cover_writes() {
         )
         .await;
     assert_eq!(status["status"], "active");
-    assert_eq!(status["live_revision"], 1);
+    assert_eq!(status["active_version"], 1);
     assert_eq!(
         site.mcp("get_operation", json!({"operation_id":key})).await,
         created

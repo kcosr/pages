@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { strict as assert } from 'node:assert'
 
-export async function capture({ page, figure, api, origin }) {
+export async function capture({ page, figure, api, activate, origin }) {
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
   const dialog = page.getByRole('dialog')
   const label = (name) => page.getByLabel(name)
@@ -131,8 +131,43 @@ export async function capture({ page, figure, api, origin }) {
   await figure(page, 'teams/activity', [dialog.getByText('Project activity'), membershipChange])
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'hidden' })
-  await page.setViewportSize({ width: 1024, height: 740 })
+  // Use real content so the scope shown on each confirmation is meaningful.
+  const members = '/projects/' + project.id + '/members'
+  const folder = await api('/folders', { project_id: project.id, title: 'Observation logs' })
+  await activate(
+    await api('/pages', {
+      project_id: project.id,
+      parent_id: folder.id,
+      title: 'Orion',
+      files: [{ path: 'index.html', text: '<h1>Observing Orion</h1>' }],
+    }),
+  )
+  await page.reload()
+  await page.setViewportSize({ width: 1080, height: 880 })
   await button('Members').click()
+  const preview = dialog.locator('.owner-preview')
+  const maskIds = async () => {
+    await preview.locator('.owner-identifier').first().waitFor()
+    await preview.locator('.owner-identifier').evaluateAll((nodes) => {
+      for (const el of nodes) el.textContent = 'Identifier hidden for this guide'
+    })
+  }
+  const showImpact = async (before, after, role) => {
+    const response = page.waitForResponse(
+      (r) => r.url().endsWith(members + '-preview') && r.request().method() === 'POST',
+    )
+    await button('Save access').click()
+    const result = await response
+    assert.equal(result.status(), 200)
+    const impact = await result.json()
+    assert(impact.confirmation, 'Owner changes require a confirmation')
+    assert.deepEqual(impact.owners_before.map((row) => row.display_name).sort(), before)
+    assert.deepEqual(impact.owners_after.map((row) => row.display_name).sort(), after)
+    assert.equal(impact.remaining_role, role)
+    assert.equal(impact.pages, 1)
+    assert.equal(impact.folders, 1)
+    await maskIds()
+  }
   // Groups can be Editors but cannot take ownership.
   assert.equal(await label('Role for Night observers').locator('option[value=owner]').count(), 0)
   await select('Add a person or group', 'Ravi Shah')
@@ -142,23 +177,23 @@ export async function capture({ page, figure, api, origin }) {
     label('Role for Ravi Shah').locator('..'),
     button('Save access'),
   ])
-  await button('Save access').click()
-  await dialog
-    .locator('small')
-    .filter({ hasText: /^[0-9a-f-]{36}$/ })
-    .evaluate((el) => (el.style.visibility = 'hidden'))
+  await page.setViewportSize({ width: 1080, height: 1020 })
+  await showImpact(['Ada'], ['Ada', 'Ravi Shah'], 'owner')
   await figure(
     page,
     'teams/owners',
-    [dialog.getByRole('heading', { name: 'Change project owners?' }), button('Save owner changes')],
-    ['left', 'right'],
+    [
+      preview.locator('.owners-before'),
+      preview.locator('.owners-after'),
+      preview.locator('.owner-impact'),
+      preview.locator('.owner-role'),
+      button('Save owner changes'),
+    ],
+    ['left', 'right', 'left', 'left', 'right'],
   )
   await button('Save owner changes').click()
   await dismiss('Access updated')
-  assert.equal(
-    (await api('/projects/' + project.id + '/members')).grants.filter((row) => row.role === 'owner').length,
-    2,
-  )
+  assert.equal((await api(members)).grants.filter((row) => row.role === 'owner').length, 2)
   await member.reload()
   await button('Members', member).waitFor()
   await member.getByText('owner · shared project').waitFor()
@@ -184,6 +219,7 @@ export async function capture({ page, figure, api, origin }) {
   assert.equal(blocked.policy, 'allow')
   assert.equal(blocked.effective, 'human')
   assert.equal(blocked.team_blocked, true)
+  await page.setViewportSize({ width: 1024, height: 740 })
   await page.goto('/admin/site')
   const allow = label('Allow agent activation in shared projects')
   await allow.check()
@@ -203,27 +239,38 @@ export async function capture({ page, figure, api, origin }) {
   assert.equal((await projectPolicy()).effective, 'human')
   await member.close()
 
-  // Ada checks the warning about lowering her role, then backs out.
-  // Check the persisted roles after cancelling the action.
+  // A change while the preview is open invalidates its confirmation. Check
+  // that reloading leaves both owners in place and discards the unsaved edit.
+  await page.setViewportSize({ width: 1080, height: 1100 })
   await page.goto('/projects/' + project.id)
   await button('Members').click()
   await label('Role for Ada').selectOption('editor')
-  await button('Save access').click()
-  await dialog
-    .locator('small')
-    .filter({ hasText: /^[0-9a-f-]{36}$/ })
-    .evaluate((el) => (el.style.visibility = 'hidden'))
+  await showImpact(['Ada', 'Ravi Shah'], ['Ravi Shah'], 'editor')
   await figure(
     page,
     'teams/demote',
-    [dialog.locator('.notice.error'), button('Back', dialog), button('Save owner changes')],
-    ['left', 'bottom', 'right'],
+    [
+      preview.locator('.owner-role'),
+      preview.locator('.notice.error'),
+      button('Back', dialog),
+      button('Save owner changes'),
+    ],
+    ['left', 'left', 'bottom', 'right'],
   )
-  await button('Back', dialog).click()
+  await api('/folders', { project_id: project.id, title: 'Updated charts' })
+  const expired = page.waitForResponse((r) => r.url().endsWith(members) && r.request().method() === 'PUT')
+  await button('Save owner changes').click()
+  assert.equal((await expired).status(), 409)
+  const failure = dialog.getByRole('alert')
+  await failure.waitFor()
+  await failure.locator('small').evaluate((el) => (el.style.visibility = 'hidden'))
+  await maskIds()
+  assert(await button('Save owner changes').isDisabled())
+  await figure(page, 'teams/reload', [failure, button('Reload members')], ['left', 'bottom'])
+  await button('Reload members').click()
+  assert.equal(await label('Role for Ada').inputValue(), 'owner')
+  assert.equal(await label('Role for Ravi Shah').inputValue(), 'owner')
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'hidden' })
-  assert.equal(
-    (await api('/projects/' + project.id + '/members')).grants.filter((row) => row.role === 'owner').length,
-    2,
-  )
+  assert.equal((await api(members)).grants.filter((row) => row.role === 'owner').length, 2)
 }

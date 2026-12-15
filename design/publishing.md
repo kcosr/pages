@@ -23,9 +23,9 @@ Version numbers increase independently of activation order. Rollback selects the
 | --- | --- |
 | `page_id` | Stable UUID across every version and activation |
 | `submission_id` | UUID of a specific saved package or private working draft. Use it for a status lookup or an authorized preview. |
-| `version_no` | Immutable number assigned when saving a version. The version list and file API call this number `revision`. |
-| `live_no` | Current active number in page metadata. Version responses call it `live_revision`. Both are null before first activation. |
-| `base_revision`, `base_activation` | Active number and activation counter when the content was saved |
+| `version_no` | Immutable number assigned when saving a version. Use it for file reads, previews and activation. |
+| `active_version` | The current active version number in page metadata, version lists and receipts. Null before first activation. |
+| `base_version`, `base_activation` | Active number and activation counter when the content was saved |
 | `activation_no` | Number of successful activations on this page, initially zero. Pass the current value as `expected_activation`. |
 | `version` on a library item | Concurrency value for changes such as renaming. It does not select a package. |
 | `operation_id` | Caller-generated UUID identifying one mutation across retries |
@@ -60,7 +60,7 @@ The shared project ceiling does not apply to personal libraries. An Owner can al
 
 ### Working drafts
 
-**Save draft** creates private, unnumbered work. Only the author, in a browser session with current edit access, can load, preview, replace or discard it. Other Owners and the author's own agents have no access. Replacement identifies the prior working copy with `replaces_submission_id`. For an existing page, send `expected_revision` and include `expected_activation` to detect a rollback during editing.
+**Save draft** creates private, unnumbered work. Only the author, in a browser session with current edit access, can load, preview, replace or discard it. Other Owners and the author's own agents have no access. Replacement identifies the prior working copy with `replaces_submission_id`. For an existing page, send `expected_active_version` and include `expected_activation` to detect a rollback during editing.
 
 **Save version** checks the working draft's manifest hash and recorded activation counter, then assigns the next number. **Save and activate** also switches readers to that version. A conflict leaves the private draft intact and consumes no number. Reopen it, reconcile the active content and save the rebased draft. A different version's activation leaves other numbered versions available.
 
@@ -104,14 +104,14 @@ The management origin serves REST under `/api/v1` and MCP at `/mcp`. Both invoke
 | --- | --- | --- |
 | `GET /projects`, `GET /items` | `list_projects`, `list_items` | `browse` lists accessible roots or children |
 | `GET /search` | `search_pages` | `browse` searches titles and optionally [indexed active content](storage.md#title-filter-and-library-search) |
-| `GET /pages/{page_id}` | `get_page` | `browse` reads metadata including `live_no` and `activation_no` |
+| `GET /pages/{page_id}` | `get_page` | `browse` reads metadata including `active_version` and `activation_no`. Unlisted pages return 404 until first activation. Use the creation receipt, `get_submission` or `list_versions` for saved content. |
 | `GET /pages/{page_id}/versions` | `list_versions` | `source` lists numbered versions, newest first |
-| `GET /pages/{page_id}/files` | `read_page_files` | `source` reads a manifest or bounded byte range at a required `revision` |
+| `GET /pages/{page_id}/files` | `read_page_files` | `source` reads a manifest or bounded byte range at a required `version_no` |
 | `POST /uploads`, `GET /uploads/{upload_id}` | `start_upload`, `get_upload` | `submit` reserves or inspects an upload |
 | `PUT /uploads/{upload_id}/bytes` | HTTP only | `submit` streams the complete package |
 | `PUT /uploads/{upload_id}/chunks/{index}`, `POST /uploads/{upload_id}/seal` | `put_upload_chunk`, `seal_upload` | `submit` stages and verifies bytes |
 | `POST /pages` | `create_page` | `submit` creates a page with inactive v1 |
-| `POST /pages/{page_id}/versions` | `create_version` | `submit` saves a complete package against `expected_revision`, including explicit null before first activation |
+| `POST /pages/{page_id}/versions` | `create_version` | `submit` saves a complete package against `expected_active_version`, including explicit null before first activation |
 | `POST /pages/{page_id}/activations` | `activate_version` | `activate` requires `submit`. Send `version_no`, `expected_activation` and a fresh operation ID. |
 | `GET /submissions/{submission_id}` | `get_submission` | `submit` reads current status for a version saved on behalf of the same user |
 | `GET /operations/{operation_id}` | `get_operation` | `submit` or `organize` retrieves a receipt subject to the original operation's permissions |
@@ -152,7 +152,7 @@ These additional operations require a browser session, except for public link re
 | Editing | `POST /editor/drafts` saves private work. `GET /editor/drafts/{id}` and its `/files` route reopen it. `POST /editor/drafts/{id}/version` takes `manifest_hash` and `activate`. `POST /editor/drafts/{id}/discard` closes the draft. |
 | Activation history | `GET /pages/{id}/activations` lists events in descending activation order, including reactivations. |
 | Agent policy | `GET` or `PUT` on `/projects/{id}/activation-policy` or `/items/{id}/activation-policy` uses `access_version`. The administration route `/admin/activation-policy` uses `policy_version`. Changes require a recent sign-in. |
-| Withdrawal | `POST /pages/{id}/revisions/{n}/withdraw-preview` followed by `/withdraw` with fresh preconditions and a reason |
+| Withdrawal | `POST /pages/{id}/versions/{n}/withdraw-preview` followed by `/withdraw` with fresh preconditions and a reason |
 | Viewer | `POST /views` issues a page, version or draft ticket. `POST /links/redeem` opens a link. `POST /views/renew` checks continuing access. |
 
 Owners manage shared project owners through the [membership and sharing controls](../docs/reference/sharing.md). Moving, trashing, sharing, identity administration, agent policy changes and credential management stay outside the agent tools.
@@ -168,9 +168,9 @@ The following excerpt shows a successful save of v2 while v1 is active.
   "submission_id": "d8b5fcec-f1a5-4af2-af80-fa348562c3aa",
   "status": "saved",
   "version_no": 2,
-  "base_revision": 1,
+  "base_version": 1,
   "base_activation": 1,
-  "live_revision": 1,
+  "active_version": 1,
   "activation_no": 1,
   "agent": true,
   "warnings": [],
@@ -199,7 +199,7 @@ An administrator registers an exact callback and allowed scopes. Both public and
 
 The shell and API use the management origin. A separate content origin serves ticketed files. Management credentials, sharing secrets and operator routes stay off that host. Use distinct host routing, TLS, host-only cookies and the configured frame origin.
 
-1. An authorized browser requests the active page by `page_id`, a specific activated version by `page_id` and `revision`, or a private draft or saved version by `submission_id`. A restricted link requires a signed-in recipient. A public link requires public sharing to remain enabled. Pages checks the ticket, target, access, expiry, withdrawal and revocation on asset requests.
+1. An authorized browser requests the active page by `page_id`, a specific activated version by `page_id` and `version_no`, or a private draft or saved version by `submission_id`. A restricted link requires a signed-in recipient. A public link requires public sharing to remain enabled. Pages checks the ticket, target, access, expiry, withdrawal and revocation on asset requests.
 2. The content URL at `/v/{ticket}/{path}` is a short-lived capability. Redact it in logs. Tickets start with a 15-minute window and the shell renews while authorized. An existing live view can retain its selected bytes until expiry. After a switch, it must reload to renew against the new active version. Snapshot links stay fixed. Replacing or closing private work invalidates its preview. First activation or discard closes the saved-version preview.
 3. Keep one iframe mounted as the library opens, closes or resizes. The sandbox permits scripts and local form handlers with `allow-scripts allow-forms`. The content security policy limits frame ancestors to the management origin and uses `form-action 'none'` to block outbound form submission. Use `preventDefault()` for in-page calculations.
 4. The content policy permits inline styles and scripts and ticket-relative package assets. Bundled modules, fonts and JSON load with credential-free CORS. Use relative paths. Remote fetches, workers, nested frames and same-origin access are unavailable. The viewer keeps management actions outside the frame.

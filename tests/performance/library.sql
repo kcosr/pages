@@ -29,13 +29,13 @@ SELECT md5('submission'||n)::uuid,md5('report'||n)::uuid,md5('package'||n)::uuid
     id,1,'activated',now()-interval '1 day'
 FROM generate_series(0,49999) n CROSS JOIN credentials
 WHERE credentials.id='00000000-0000-0000-0000-000000000005';
-INSERT INTO publications(page_id,revision_no,submission_id)
+INSERT INTO publications(page_id,version_no,submission_id)
 SELECT md5('report'||n)::uuid,1,md5('submission'||n)::uuid FROM generate_series(0,49999) n;
 INSERT INTO activations(page_id,activation_no,version_no,activated_by,activated_at)
 SELECT md5('report'||n)::uuid,1,1,'00000000-0000-0000-0000-000000000004',now()-interval '1 day'
 FROM generate_series(0,49999) n;
-UPDATE page_heads SET live_no=1,activation_no=1 WHERE live_no IS NULL;
-INSERT INTO page_text(page_id,revision_no,body,folded)
+UPDATE page_heads SET active_version=1,activation_no=1 WHERE active_version IS NULL;
+INSERT INTO page_text(page_id,version_no,body,folded)
 SELECT md5('report'||n)::uuid,1,'Common content','common content' FROM generate_series(0,49999) n;
 
 -- The selective body hit belongs to a real 25 MiB submission.

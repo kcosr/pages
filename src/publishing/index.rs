@@ -200,16 +200,16 @@ pub async fn remove_text(db: &mut PgConnection, page: Uuid) -> Result<()> {
 pub(super) async fn replace_text(
     db: &mut PgConnection,
     page: Uuid,
-    revision: i64,
+    version_no: i64,
     text: &Projection,
 ) -> Result<()> {
     clear_error(db, page).await?;
     sqlx::query(
-        "INSERT INTO page_text(page_id,revision_no,body,folded) VALUES($1,$2,$3,$4)
-          ON CONFLICT(page_id) DO UPDATE SET revision_no=EXCLUDED.revision_no,body=EXCLUDED.body,folded=EXCLUDED.folded",
+        "INSERT INTO page_text(page_id,version_no,body,folded) VALUES($1,$2,$3,$4)
+          ON CONFLICT(page_id) DO UPDATE SET version_no=EXCLUDED.version_no,body=EXCLUDED.body,folded=EXCLUDED.folded",
     )
     .bind(page)
-    .bind(revision)
+    .bind(version_no)
     .bind(&text.body)
     .bind(&text.folded)
     .execute(db)
@@ -218,7 +218,7 @@ pub(super) async fn replace_text(
 }
 
 const CURRENT: &str = "FROM items i JOIN page_heads h ON h.page_id=i.id
-    JOIN publications p ON (p.page_id,p.revision_no)=(i.id,h.live_no)
+    JOIN publications p ON (p.page_id,p.version_no)=(i.id,h.active_version)
     JOIN submissions s ON s.id=p.submission_id
     CROSS JOIN site t
     WHERE i.trash_id IS NULL AND t.index_text AND NOT EXISTS
@@ -238,19 +238,19 @@ async fn body(db: &mut PgConnection, package: Uuid) -> Result<Projection> {
 async fn record_error(
     db: &mut PgConnection,
     page: Uuid,
-    revision: i64,
+    version_no: i64,
     generation: i64,
     reason: &str,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO page_text_errors AS e(page_id,revision_no,generation,attempts,last_attempt_at,retry_at,reason)
+        "INSERT INTO page_text_errors AS e(page_id,version_no,generation,attempts,last_attempt_at,retry_at,reason)
          VALUES($1,$2,$3,1,clock_timestamp(),clock_timestamp()+interval '1 minute',$4)
          ON CONFLICT(page_id) DO UPDATE SET
-            revision_no=$2,generation=$3,last_attempt_at=clock_timestamp(),reason=$4,
-            attempts=CASE WHEN e.revision_no=$2 AND e.generation=$3 THEN least(20,e.attempts+1) ELSE 1 END,
+            version_no=$2,generation=$3,last_attempt_at=clock_timestamp(),reason=$4,
+            attempts=CASE WHEN e.version_no=$2 AND e.generation=$3 THEN least(20,e.attempts+1) ELSE 1 END,
             retry_at=clock_timestamp()+interval '1 minute' *
-               CASE WHEN e.revision_no=$2 AND e.generation=$3 THEN least(60,1<<e.attempts) ELSE 1 END"
-    ).bind(page).bind(revision).bind(generation).bind(reason).execute(db).await?;
+               CASE WHEN e.version_no=$2 AND e.generation=$3 THEN least(60,1<<e.attempts) ELSE 1 END"
+    ).bind(page).bind(version_no).bind(generation).bind(reason).execute(db).await?;
     tracing::warn!(reason, "page text indexing deferred");
     Ok(())
 }
@@ -289,17 +289,17 @@ async fn batch(pool: &PgPool, limit: i64) -> Result<Option<u64>> {
             return Ok(None);
         }
         let entry:Option<(Uuid,Uuid,Uuid,i64,i64)>=sqlx::query_as(&format!(
-            "SELECT i.id,i.project_id,s.package_id,h.live_no,t.index_generation {CURRENT}
+            "SELECT i.id,i.project_id,s.package_id,h.active_version,t.index_generation {CURRENT}
              AND ($1::uuid IS NULL OR i.id>$1)
-             AND NOT EXISTS(SELECT 1 FROM page_text x WHERE (x.page_id,x.revision_no)=(i.id,h.live_no))
-             AND NOT EXISTS(SELECT 1 FROM page_text_errors e WHERE e.page_id=i.id AND e.revision_no=h.live_no
+             AND NOT EXISTS(SELECT 1 FROM page_text x WHERE (x.page_id,x.version_no)=(i.id,h.active_version))
+             AND NOT EXISTS(SELECT 1 FROM page_text_errors e WHERE e.page_id=i.id AND e.version_no=h.active_version
                  AND e.generation=t.index_generation AND e.retry_at>statement_timestamp())
              ORDER BY i.id LIMIT 1"
         ))
         .bind(cursor)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((page, project, package, revision, generation)) = entry else {
+        let Some((page, project, package, version_no, generation)) = entry else {
             tx.commit().await?;
             break;
         };
@@ -337,28 +337,28 @@ async fn batch(pool: &PgPool, limit: i64) -> Result<Option<u64>> {
             .await?;
         let ok: bool = sqlx::query_scalar(&format!(
             "SELECT EXISTS (SELECT 1 {CURRENT}
-             AND i.id=$1 AND i.project_id=$2 AND h.live_no=$3 AND s.package_id=$4)"
+             AND i.id=$1 AND i.project_id=$2 AND h.active_version=$3 AND s.package_id=$4)"
         ))
         .bind(page)
         .bind(project)
-        .bind(revision)
+        .bind(version_no)
         .bind(package)
         .fetch_one(&mut *tx)
         .await?;
         if ok {
             if let Some(text) = text {
                 let mut writing = tx.begin().await?;
-                if replace_text(&mut writing, page, revision, &text)
+                if replace_text(&mut writing, page, version_no, &text)
                     .await
                     .is_ok()
                 {
                     writing.commit().await?;
                 } else {
                     writing.rollback().await?;
-                    record_error(&mut tx, page, revision, generation, "write").await?;
+                    record_error(&mut tx, page, version_no, generation, "write").await?;
                 }
             } else {
-                record_error(&mut tx, page, revision, generation, "extraction").await?;
+                record_error(&mut tx, page, version_no, generation, "extraction").await?;
             }
         }
         tx.commit().await?;

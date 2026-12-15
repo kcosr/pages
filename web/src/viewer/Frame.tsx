@@ -3,11 +3,11 @@ import { post, Failure, type Session } from '../app/api'
 import { ErrorNotice, Busy, isTransient } from '../app/ui'
 import SignIn from '../app/signin'
 
-type Target = { submission_id: string } | { page_id: string; revision?: number } | { secret: string }
+type Target = { submission_id: string } | { page_id: string; version_no?: number } | { secret: string }
 type Ticket = {
   ticket: string
   url: string
-  revision: number | null
+  version_no: number | null
   title: string
   page_id: string
   expires_at: string
@@ -62,7 +62,7 @@ export function Frame({
           })
           .catch((error) => {
             if (stopped) return
-            if (error instanceof Failure && error.status === 409 && error.code === 'revision_changed') {
+            if (error instanceof Failure && error.status === 409 && error.code === 'active_version_changed') {
               // A different active version stops renewal. Keep already rendered bytes and
               // form state until the reader chooses to replace the document.
               clearTimeout(deadline)
@@ -97,7 +97,7 @@ export function Frame({
       clearTimeout(deadline)
     }
   }, [key, attempt])
-  const changed = !!ticket?.revision && !!head && head !== ticket.revision
+  const changed = !!ticket?.version_no && !!head && head !== ticket.version_no
   return (
     <section className="frame">
       {!ticket && !error && <Busy>Opening page…</Busy>}

@@ -14,7 +14,7 @@ const SUBMISSIONS_PER_MINUTE: i64 = 120;
 struct EditorSave {
     operation_id: Uuid,
     page_id: Option<Uuid>,
-    expected_revision: Option<i64>,
+    expected_active_version: Option<i64>,
     expected_activation: Option<i64>,
     project_id: Option<Uuid>,
     parent_id: Option<Uuid>,
@@ -70,14 +70,14 @@ impl Submission {
             }
             "create_version" => {
                 let u: Update = parse(input)?;
-                if input.get("expected_revision").is_none() {
-                    return Err(Error::bad("Supply the expected live revision."));
+                if input.get("expected_active_version").is_none() {
+                    return Err(Error::bad("Supply the expected active version."));
                 }
                 Self {
                     operation: u.operation_id,
                     target: Target::Existing {
                         page: u.page_id,
-                        expected: parse(&input["expected_revision"])?,
+                        expected: parse(&input["expected_active_version"])?,
                         activation: None,
                     },
                     message: u.message.unwrap_or_default(),
@@ -92,22 +92,22 @@ impl Submission {
                     return Err(Error::bad("Choose exactly one package input."));
                 }
                 let target = if let Some(page) = e.page_id {
-                    if input.get("expected_revision").is_none()
+                    if input.get("expected_active_version").is_none()
                         || e.title.is_some()
                         || e.project_id.is_some()
                         || e.parent_id.is_some()
                     {
                         return Err(Error::bad(
-                            "To edit an existing page, supply only its page ID and expected revision as the destination.",
+                            "To edit an existing page, supply only its page ID and expected active version as the destination.",
                         ));
                     }
                     Target::Existing {
                         page,
-                        expected: e.expected_revision,
+                        expected: e.expected_active_version,
                         activation: e.expected_activation,
                     }
                 } else {
-                    if input.get("expected_revision").is_some()
+                    if input.get("expected_active_version").is_some()
                         || e.expected_activation.is_some()
                         || e.replaces_submission_id.is_some()
                     {
@@ -295,7 +295,7 @@ pub(super) async fn handle(
                 && counter != activation_no(db, page).await?
             {
                 return Err(Error::conflict(
-                    "revision_conflict",
+                    "active_version_conflict",
                     "The active version changed. Reload your draft and choose which changes to keep.",
                 ));
             }
@@ -333,7 +333,7 @@ pub(super) async fn handle(
         Some(next_version(db, page).await?)
     };
     let submission:Uuid=sqlx::query_scalar(
-        "INSERT INTO submissions(page_id,package_id,base_no,base_activation,submitted_by,message,version_no,state,replaces_submission_id)
+        "INSERT INTO submissions(page_id,package_id,base_version,base_activation,submitted_by,message,version_no,state,replaces_submission_id)
           SELECT page_id,$2,$3,activation_no,$4,$5,$6,$7::text::version_state,$8
           FROM page_heads WHERE page_id=$1 RETURNING id")
         .bind(page).bind(package).bind(base).bind(actor.credential_id).bind(request.message)

@@ -24,7 +24,7 @@ Choose [Activate v1](../guide/versions.md#activate-a-version) to make the guide 
 
 ## Save an update
 
-After activating v1, edit a local copy of the package. Set `PAGE_ID` to the UUID returned for the first save. Confirm `live_no` is still 1 before using this example.
+After activating v1, edit a local copy of the package. Set `PAGE_ID` to the UUID returned for the first save. Confirm `active_version` is still 1 before using this example.
 
 ```sh
 pages get --page "$PAGE_ID" --json

@@ -651,7 +651,7 @@ type Suspended = {
   project_id: string
   name: string
   owner_id: string
-  owner_display_name: string
+  owners: { id: string; display_name: string; disabled: boolean }[]
   shared: boolean
   owner_version: number
   access_version: number
@@ -694,9 +694,11 @@ function Recovery() {
             <div className="row" key={p.project_id}>
               <span className="grow">
                 {p.name} · {p.shared ? 'Shared' : 'Personal'}
-                <small>
-                  {p.owner_display_name} · {p.owner_id.slice(0, 8)}
-                </small>
+                {p.owners.map((person) => (
+                  <small key={person.id}>
+                    {person.display_name} · {person.id.slice(0, 8)}
+                  </small>
+                ))}
               </span>
               <button
                 className="border"
@@ -723,7 +725,8 @@ function Recovery() {
               <p>Awaiting an independent operator decision.</p>
               <code>{pending.id}</code>
               <p>
-                {target.name} · {target.owner_display_name} → {owner?.display_name}
+                {target.name} · {target.owners.map((person) => person.display_name).join(', ')} →{' '}
+                {owner?.display_name}
               </p>
               <p>Expires {new Date(pending.expires_at).toLocaleString()}</p>
               <p>
@@ -763,12 +766,21 @@ function Recovery() {
               }}
             >
               <p>
-                {target.name} · {target.owner_display_name} ({target.owner_id.slice(0, 8)}) ·{' '}
+                {target.name} ·{' '}
+                {target.owners
+                  .map((person) => person.display_name + ' (' + person.id.slice(0, 8) + ')')
+                  .join(', ')}{' '}
+                ·{' '}
                 {target.shared
                   ? 'Transfer ownership'
                   : 'Revoke grants and links, then convert to a shared project'}
               </p>
-              <Picker label="Proposed new owner" usersOnly pick={assign} except={[target.owner_id]} />
+              <Picker
+                label="Proposed new owner"
+                usersOnly
+                pick={assign}
+                except={target.owners.map((person) => person.id)}
+              />
               {owner && <p>{owner.display_name}</p>}
               <label>
                 Reason

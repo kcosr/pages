@@ -129,6 +129,7 @@ pub fn operations() -> &'static [Operation] {
             Publishing Session Read item_policy GET "/items/{item_id}/activation-policy" "owner";
             Publishing Session Mutation set_item_policy PUT "/items/{item_id}/activation-policy" "owner";
             Sharing Team Read members GET "/projects/{project_id}/members" "owner";
+            Sharing Team Read members_preview POST "/projects/{project_id}/members-preview" "owner";
             Sharing Team Mutation set_members PUT "/projects/{project_id}/members" "owner";
             Sharing Team Read grants GET "/items/{item_id}/grants" "owner";
             Sharing Team Mutation set_grants PUT "/items/{item_id}/grants" "owner";
@@ -155,8 +156,8 @@ pub fn operations() -> &'static [Operation] {
             Publishing Session Read submission_files GET "/submissions/{submission_id}/files" "editor";
             Publishing Session Read activations GET "/pages/{page_id}/activations" "editor";
             Publishing Session Mutation discard_version POST "/submissions/{submission_id}/discard" "author or owner";
-            Publishing Session Read withdraw_preview POST "/pages/{page_id}/revisions/{revision}/withdraw-preview" "owner";
-            Publishing Session Mutation withdraw POST "/pages/{page_id}/revisions/{revision}/withdraw" "owner";
+            Publishing Session Read withdraw_preview POST "/pages/{page_id}/versions/{version_no}/withdraw-preview" "owner";
+            Publishing Session Mutation withdraw POST "/pages/{page_id}/versions/{version_no}/withdraw" "owner";
             Publishing Session Mutation editor_save POST "/editor/drafts" "editor";
             Publishing Session Read editor_get GET "/editor/drafts/{submission_id}" "author";
             Publishing Session Read editor_files GET "/editor/drafts/{submission_id}/files" "author";

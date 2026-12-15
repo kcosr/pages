@@ -161,7 +161,7 @@ struct ChildItem {
     title_key: String,
     version: i64,
     changed_at: DateTime<Utc>,
-    live_no: Option<i64>,
+    active_version: Option<i64>,
     rank: i32,
 }
 
@@ -197,7 +197,7 @@ struct ItemRow {
     changed_at: DateTime<Utc>,
     project_id: Option<Uuid>,
     parent_id: Option<Uuid>,
-    live_no: Option<i64>,
+    active_version: Option<i64>,
     activation_no: Option<i64>,
     withdrawn: bool,
     path: Value,
@@ -215,7 +215,7 @@ impl ItemRow {
         let mut item = json!({
             "id":self.key.id,"title":self.title,"kind":self.kind,"version":self.version,
             "project_id":self.project_id,"parent_id":self.parent_id,"changed_at":self.changed_at,
-            "live_no":self.live_no,"path":self.path,"role":role,"allowed_actions":allowed,
+            "active_version":self.active_version,"path":self.path,"role":role,"allowed_actions":allowed,
         });
         if self.withdrawn {
             item["live_withdrawn"] = json!(true);
@@ -479,7 +479,7 @@ pub(super) async fn children(
             "id":folder_id,"title":title,"kind":"folder","version":version,
             "project_id":visible_project,
             "parent_id":(parent_rank > 0).then_some(page.folder_parent_id).flatten(),
-            "changed_at":changed_at,"live_no":Value::Null,"path":folder_path,
+            "changed_at":changed_at,"active_version":Value::Null,"path":folder_path,
             "role":role,"allowed_actions":allowed,
         }))
     } else {
@@ -503,7 +503,7 @@ pub(super) async fn children(
             json!({
                 "id":row.id,"title":row.title,"kind":row.kind,"version":row.version,
                 "project_id":visible_project,"parent_id":params.parent_id,
-                "changed_at":row.changed_at,"live_no":row.live_no,"path":child_path,
+                "changed_at":row.changed_at,"active_version":row.active_version,"path":child_path,
                 "role":role,"allowed_actions":allowed,
             })
         })
@@ -565,10 +565,12 @@ pub(super) async fn trash(
          ) AS view
          FROM trash_batches b JOIN items r ON r.id=b.root_id AND r.trash_id=b.id
          JOIN projects p ON p.id=b.project_id
-         WHERE b.restored_at IS NULL AND p.suspended_at IS NULL
+         JOIN project_owners o ON o.project_id=b.project_id AND o.user_id=$1
+         CROSS JOIN site cfg
+         WHERE b.restored_at IS NULL AND p.suspended_at IS NULL AND (cfg.multi_user OR NOT p.shared)
           AND ($2::uuid IS NULL OR b.project_id=$2)
           AND ($3::uuid IS NULL OR (b.trashed_at,b.id)<($4::timestamptz,$3))
-          AND item_role($1,p.id,NULL)=4
+          AND EXISTS (SELECT FROM effective_principals($1) WHERE id=$1)
          ORDER BY b.trashed_at DESC,b.id DESC LIMIT $5"
     )
     .bind(actor.user_id).bind(params.project_id)

@@ -91,7 +91,7 @@ async fn concurrent_receipts_and_replays_survive_activation_and_token_rotation()
     .unwrap();
     assert_eq!(state["status"], "previous");
     assert_eq!(state["version_no"], 2);
-    assert_eq!(state["live_revision"], 1);
+    assert_eq!(state["active_version"], 1);
     assert_eq!(state["activation_no"], 3);
     let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE item_id=$1")
         .bind(parse::<Uuid>(&page["page_id"]).unwrap())

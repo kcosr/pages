@@ -36,9 +36,9 @@ pages create-page ./field-guide --folder "/Field guides" --name "Night sky atlas
 
 At login, check that **Pages CLI** asks for the intended permissions and project, then choose **Allow access**. You can supply `./report.html` instead of `./field-guide` to send a single file.
 
-Read the receipt and keep its `page_id`, `submission_id` and `operation_id`. A successful save returns `status: saved` and a `version_no`. For a new page, `live_revision` and `viewer_url` are empty. Open the `version_url` in Pages and [activate v1](versions.md) when ready. Sharing the version address with another editor still requires that person to have access.
+Read the receipt and keep its `page_id`, `submission_id` and `operation_id`. A successful save returns `status: saved` and a `version_no`. For a new page, `active_version` and `viewer_url` are empty. Open the `version_url` in Pages and [activate v1](versions.md) when ready. Sharing the version address with another editor still requires that person to have access.
 
-For an update, set `PAGE_ID` to the returned page ID. Read the current `live_no` first. This example assumes it is 1.
+For an update, set `PAGE_ID` to the returned page ID. Read the current `active_version` first. This example assumes it is 1.
 
 ```sh
 pages get --page "$PAGE_ID"
@@ -81,7 +81,7 @@ Choose a client that supports Streamable HTTP. Enter your Pages address followed
 
 1. List tools. Run `list_projects`, then `list_items` with the returned `project_id` to find the destination.
 2. Ask the agent to call `create_page` with a fresh UUID in `operation_id`, the project ID, title and complete files. For a folder, add its ID as `parent_id`. For a large local directory, use the CLI.
-3. Open the `version_url` in the returned `structuredContent`. To update the page, use `create_version` with the `page_id`, complete files and current active version number in `expected_revision`. Use `null` for a page without an active version.
+3. Open the `version_url` in the returned `structuredContent`. To update the page, use `create_version` with the `page_id`, complete files and current active version number in `expected_active_version`. Use `null` for a page without an active version.
 4. With permission to read source, use `list_versions` and `read_page_files` to check changes. If agent activation is allowed, `activate_version` takes `page_id`, `version_no`, `expected_activation` and a new `operation_id`.
 
 ## Send an HTTP request

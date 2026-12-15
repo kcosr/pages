@@ -174,7 +174,7 @@ async fn user_workflow_separates_versions_from_activation_and_replay() {
     assert_eq!(result["version_no"], 1);
     assert_eq!(result["activation_no"], 0);
     assert_eq!(result["can_activate"], false);
-    assert!(result["live_revision"].is_null());
+    assert!(result["active_version"].is_null());
     assert!(result["viewer_url"].is_null());
     assert!(
         result["version_url"]
@@ -211,7 +211,7 @@ async fn user_workflow_separates_versions_from_activation_and_replay() {
     let active = site.cli(root, &first, 0).await;
     assert_eq!(active["status"], "active");
     assert_eq!(active["activation_no"], 1);
-    assert_eq!(active["live_revision"], 1);
+    assert_eq!(active["active_version"], 1);
     assert_eq!(active["viewer_url"], format!("{}/p/{page}", site.public));
     assert_eq!(site.cli(root, &first, 0).await, active);
     assert_eq!(site.cli(root, &create, 0).await, result);
@@ -221,7 +221,7 @@ async fn user_workflow_separates_versions_from_activation_and_replay() {
     assert_eq!(list["items"][0]["id"], page);
     let item = site.cli(root, &["get", "--page", page], 0).await;
     assert_eq!(item["parent_id"], sub["id"]);
-    assert_eq!(item["live_no"], 1);
+    assert_eq!(item["active_version"], 1);
     assert_eq!(item["activation_no"], 1);
     let search = site
         .cli(
@@ -234,7 +234,7 @@ async fn user_workflow_separates_versions_from_activation_and_replay() {
     let history = site
         .cli(root, &["list-versions", "--page", page, "--limit", "1"], 0)
         .await;
-    assert_eq!(history["items"][0]["revision"], 1);
+    assert_eq!(history["items"][0]["version_no"], 1);
     let data = site
         .cli(
             root,
@@ -270,14 +270,14 @@ async fn user_workflow_separates_versions_from_activation_and_replay() {
         "New data",
     ];
     let stale = site.cli(root, &version, 4).await;
-    assert_eq!(stale["error"]["code"], "revision_conflict");
+    assert_eq!(stale["error"]["code"], "active_version_conflict");
     version[5] = "1";
     let saved = site.cli(root, &version, 0).await;
     assert_eq!(saved["status"], "saved");
     assert_eq!(saved["version_no"], 2);
     assert_eq!(saved["can_activate"], true);
-    assert_eq!(saved["base_revision"], 1);
-    assert_eq!(saved["live_revision"], 1);
+    assert_eq!(saved["base_version"], 1);
+    assert_eq!(saved["active_version"], 1);
     assert_eq!(saved["activation_no"], 1);
     let status = [
         "status",
@@ -292,7 +292,7 @@ async fn user_workflow_separates_versions_from_activation_and_replay() {
     second[6] = "1";
     let active = site.cli(root, &second, 0).await;
     assert_eq!(active["activation_no"], 2);
-    assert_eq!(active["live_revision"], 2);
+    assert_eq!(active["active_version"], 2);
     assert_eq!(site.cli(root, &status, 0).await["status"], "active");
     let versions = site.cli(root, &["list-versions", "--page", page], 0).await;
     assert_eq!(versions["items"][0]["status"], "active");
@@ -319,7 +319,7 @@ async fn user_workflow_separates_versions_from_activation_and_replay() {
     assert_eq!(next["version_no"], 2);
     assert_eq!(next["status"], "saved");
     assert_eq!(next["activation_no"], 0);
-    assert!(next["live_revision"].is_null());
+    assert!(next["active_version"].is_null());
 }
 
 #[tokio::test]
@@ -350,7 +350,7 @@ async fn streaming_upload_can_be_replayed_but_cannot_be_repurposed() {
     ];
     let result = site.cli(root, &args, 0).await;
     assert_eq!(result["status"], "saved");
-    assert!(result["live_revision"].is_null());
+    assert!(result["active_version"].is_null());
     assert!(result["upload_id"].is_string());
     assert_eq!(site.cli(root, &args, 0).await, result);
     assert!(

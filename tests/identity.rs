@@ -425,7 +425,7 @@ async fn recover_credentials_enable_teams_and_keep_personal_content_private() {
     let owner = sign_in(login("owner", &recovered)).await;
     let page=json_ok(owner.write(post("/pages"),&origin,json!({"project_id":project,"title":"Night journal","files":[{"path":"index.html","text":"<h1>Personal</h1>"}]}))).await;
     assert_eq!(page["status"], "saved");
-    assert!(page["live_revision"].is_null());
+    assert!(page["active_version"].is_null());
     let page_path = format!("/pages/{}", page["page_id"].as_str().unwrap());
     let active = json_ok(owner.write(
         post(&format!("{page_path}/activations")),

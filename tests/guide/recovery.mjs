@@ -34,13 +34,13 @@ export async function capture({ page, figure, api, createActive, project, folder
   const notes = await api('/folders', source)
   const pages = []
   for (const title of ['Moonrise', 'Lunar eclipse']) {
-    const { page_id, live_revision } = await createActive({
+    const { page_id, active_version } = await createActive({
       title,
       project_id: project,
       parent_id: notes.id,
       files: [{ path: 'index.html', text: '<!doctype html><title>' + title + '</title><h1>' + title + '</h1>' }],
     })
-    assert.equal(live_revision, 1)
+    assert.equal(active_version, 1)
     pages.push(page_id)
   }
   const links = (id) => '/pages/' + id + '/links'
@@ -216,7 +216,7 @@ export async function capture({ page, figure, api, createActive, project, folder
         files: [{ path: 'index.html', text: '<!doctype html><h1>' + title + '</h1>' }],
       })
       assert.equal(record.status, 'saved')
-      assert.equal(record.live_revision, null)
+      assert.equal(record.active_version, null)
       const active = await post(
         '/pages/' + record.page_id + '/activations',
         {
@@ -226,31 +226,51 @@ export async function capture({ page, figure, api, createActive, project, folder
         },
         { 'X-CSRF-Token': csrf_token },
       )
-      assert.equal(active.live_revision, 1)
+      assert.equal(active.active_version, 1)
     }
   } finally {
     await observer.close()
   }
-  await api('/projects', { name: 'Sky archive', owner_id: ellis.id })
+  // A shared project becomes eligible only when no Owner can still manage it.
+  const lee = await user('Lee Chen', 'lchen')
+  const archive = await api('/projects', { name: 'Sky archive', owner_id: owner })
+  const members = '/projects/' + archive.id + '/members'
+  const { access_version } = await api(members)
+  const change = {
+    access_version,
+    grants: [ellis, lee].map(({ id }) => ({ principal_id: id, role: 'owner' })),
+  }
+  const impact = await api(members + '-preview', change)
+  assert.equal(impact.remaining_role, null)
+  assert.equal(impact.owners_after.length, 2)
+  await api(members, { ...change, confirmation: impact.confirmation }, 'PUT')
   await api('/admin/users/' + ellis.id, { version: ellis.version, disabled: true }, 'PATCH')
+  const recoveries = async () => (await api('/admin/recoveries')).items.find((i) => i.project_id === archive.id)
+  assert.equal(await recoveries(), undefined)
+  await api('/admin/users/' + lee.id, { version: lee.version, disabled: true }, 'PATCH')
+  const waiting = await recoveries()
+  assert.deepEqual(waiting.owners.map(({ id }) => id).sort(), [ellis.id, lee.id].sort())
+  assert(waiting.owners.every(({ disabled }) => disabled))
   await page.goto('/admin/recovery')
   const row = main.locator('.row').filter({ hasText: 'Ellis Park' }).filter({ hasText: 'Personal' })
   const request = button('Request recovery', row)
+  const shared = main.locator('.row').filter({ hasText: 'Sky archive' })
+  for (const person of waiting.owners) {
+    await shared.getByText(person.display_name + ' · ' + person.id.slice(0, 8), { exact: true }).waitFor()
+  }
   await figure(page, 'recovery/recovery', [button('Recovery'), row], ['top'])
   const assign = async (reason) => {
     await dialog.getByLabel('Proposed new owner').fill('Mira Quinn')
     await dialog.getByRole('button', { name: /Mira Quinn/ }).click()
     await dialog.getByLabel('Reason').fill(reason)
   }
-  const shared = main.locator('.row').filter({ hasText: 'Sky archive' })
   await button('Request recovery', shared).click()
+  const transfer = dialog.getByText(/Transfer ownership/)
+  for (const person of waiting.owners) {
+    assert((await transfer.innerText()).includes(person.display_name + ' (' + person.id.slice(0, 8) + ')'))
+  }
   await assign('The new team lead needs to manage the shared archive.')
-  await shot(
-    'reassign',
-    dialog.getByText(/Transfer ownership/),
-    dialog.getByLabel('Reason'),
-    button('Request recovery', dialog),
-  )
+  await shot('reassign', transfer, dialog.getByLabel('Reason'), button('Request recovery', dialog))
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'hidden' })
   await request.click()

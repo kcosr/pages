@@ -200,7 +200,7 @@ async function resolveCompetingDraft(second) {
   const choose = (path, label) =>
     dialog.getByRole('group', { name: path }).getByRole('radio', { name: label }).check()
   await expect(dialog.getByText(/0 of 3 differences resolved/)).toBeVisible()
-  assert.deepEqual(failures, [['/api/v1/editor/drafts/' + draft + '/version', 409, 'revision_conflict']])
+  assert.deepEqual(failures, [['/api/v1/editor/drafts/' + draft + '/version', 409, 'active_version_conflict']])
   failures.shift()
   await choose('index.html', 'Keep mine')
   await choose('mine.txt', 'Keep mine')
@@ -355,6 +355,58 @@ try {
   await browser.close()
 }
 
+async function confirmOwners(page, before, after, folders, competingEditor) {
+  const project = await page.getByLabel('Select project').inputValue()
+  const path = '/api/v1/projects/' + project + '/members'
+  const preview = page.waitForResponse(
+    (r) => r.url() === origin + path + '-preview' && r.request().method() === 'POST',
+  )
+  await click(page, 'Save access')
+  const response = await preview
+  assert.equal(response.status(), 200)
+  const change = response.request().postDataJSON()
+  assert.deepEqual(Object.keys(change).sort(), ['access_version', 'grants'])
+  const impact = await response.json()
+  assert(impact.confirmation)
+  assert.equal(impact.project_id, project)
+  assert.equal(impact.access_version, change.access_version)
+  assert.equal(impact.folders, folders)
+  assert.equal(impact.remaining_role, 'owner')
+  const dialog = page.getByRole('dialog')
+  for (const [when, names] of [
+    ['before', before],
+    ['after', after],
+  ]) {
+    const owners = impact['owners_' + when]
+    assert.deepEqual(owners.map((o) => o.display_name).sort(), names)
+    const list = dialog.locator('.owners-' + when)
+    await expect(list.locator('.owner-identifier')).toHaveText(owners.map((o) => o.id))
+    for (const name of names) await expect(list).toContainText(name)
+  }
+  await expect(dialog.locator('.owner-impact')).toContainText('Folders · ' + folders)
+  await expect(dialog.locator('.owner-role')).toContainText('after saving · Owner')
+  if (competingEditor) await createFolder(competingEditor, 'Observing sites')
+  const update = page.waitForResponse((r) => r.url() === origin + path && r.request().method() === 'PUT')
+  await click(dialog, 'Save owner changes')
+  const result = await update
+  const sent = result.request().postDataJSON()
+  assert(sent.operation_id && sent.confirmation === impact.confirmation, 'Expected signed owner change')
+  assert.equal(sent.access_version, change.access_version)
+  assert.deepEqual(sent.grants, change.grants)
+  if (competingEditor) {
+    assert.equal(result.status(), 409)
+    await expect.poll(() => failures).toEqual([[path, 409, 'preview_stale']])
+    failures.shift()
+    await expect(button(dialog, 'Save owner changes')).toBeDisabled()
+    await click(dialog, 'Reload members')
+    await expect(dialog.getByLabel('Role for Ada')).toHaveValue('owner')
+    await expect(dialog.getByLabel('Role for Sam')).toHaveCount(0)
+  } else {
+    assert.equal(result.status(), 200)
+    await expect(page.getByText('Access updated')).toBeVisible()
+  }
+}
+
 async function teamScenario(page, pageUrl) {
   step('local users, groups, projects and restricted links')
   const memberPassword = randomUUID()
@@ -407,22 +459,27 @@ async function teamScenario(page, pageUrl) {
     const samSidebar = sam.getByRole('complementary')
     await expect(samSidebar.getByText('Field logs')).toBeVisible()
     await expect(button(sam, 'Members')).toHaveCount(0)
-    step('grant a second named Owner, then remove the individual grant')
+    step('an Editor creates a folder while an Owner is reviewing the project scope')
     await click(page, 'Members')
-    await page.getByLabel('Add a person or group').fill('Sam')
-    await click(page, /^Sam/)
-    await page.getByLabel('Role for Sam').selectOption('owner')
-    await click(page, 'Save access')
-    await click(page, 'Save owner changes')
-    await expect(page.getByText('Access updated')).toBeVisible()
+    const addSam = async () => {
+      await page.getByLabel('Add a person or group').fill('Sam')
+      await click(page, /^Sam/)
+      await page.getByLabel('Role for Sam').selectOption('owner')
+    }
+    await addSam()
+    await confirmOwners(page, ['Ada'], ['Ada', 'Sam'], 1, sam)
+    await sam.reload()
+    await expect(samSidebar.getByText('Observing sites')).toBeVisible()
+    await expect(button(sam, 'Members')).toHaveCount(0)
+    step('grant a second named Owner after refreshing the preview, then remove the individual grant')
+    await addSam()
+    await confirmOwners(page, ['Ada'], ['Ada', 'Sam'], 2)
     await sam.reload()
     await expect(button(sam, 'Members')).toBeVisible()
     await expect(button(sam, 'Agent activation')).toBeVisible()
     await click(page, 'Members')
     await click(page, 'Remove Sam')
-    await click(page, 'Save access')
-    await click(page, 'Save owner changes')
-    await expect(page.getByText('Access updated')).toBeVisible()
+    await confirmOwners(page, ['Ada', 'Sam'], ['Ada'], 2)
     await sam.reload()
     await expect(samSidebar.getByText('Field logs')).toBeVisible()
     await expect(button(sam, 'Members')).toHaveCount(0)

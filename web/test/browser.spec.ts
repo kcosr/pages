@@ -35,7 +35,7 @@ test('public frame is removed if its grant cannot be renewed', async ({ page }) 
   const grants = {
     url: 'https://content.example.test/v/fake/index.html',
     ticket: 'fake',
-    revision: 1,
+    version_no: 1,
     title: 'Demo',
     expires_at: new Date(Date.now() + 65000).toISOString(),
   }
@@ -60,7 +60,7 @@ test('a superseded grant preserves running content beyond the file deadline unti
   const grants = {
     url: 'https://content.example.test/v/fake/index.html',
     ticket: 'fake',
-    revision: 1,
+    version_no: 1,
     title: 'Demo',
     expires_at: new Date(Date.now() + 65000).toISOString(),
   }
@@ -69,7 +69,7 @@ test('a superseded grant preserves running content beyond the file deadline unti
   )
   await page.route('**/api/v1/links/redeem', (r) => r.fulfill({ json: grants }))
   await page.route('**/api/v1/views/renew', (r) =>
-    r.fulfill({ status: 409, json: { error: { code: 'revision_changed', message: 'New revision' } } }),
+    r.fulfill({ status: 409, json: { error: { code: 'active_version_changed', message: 'New version' } } }),
   )
   await page.route('https://content.example.test/**', (r) =>
     r.fulfill({ contentType: 'text/html', body: '<input aria-label="Notes">' }),

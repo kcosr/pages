@@ -345,7 +345,10 @@ async fn administrator_replay_requires_current_role_and_operator_rotation_invali
         .await
         .unwrap();
     assert_eq!(victims["items"].as_array().unwrap().len(), 2);
-    assert_eq!(victims["items"][0]["owner_display_name"], "Ada");
+    assert_eq!(
+        victims["items"][0]["owners"],
+        json!([{"id":OLD,"display_name":"Ada","disabled":true}])
+    );
     let mut body = payload(SHARED);
     body["operation_id"] = json!(Uuid::new_v4());
     let submitted = pages::execute(&app, &actor, "request_recovery", body.clone())
@@ -484,8 +487,42 @@ async fn recovery_requires_all_owners_disabled_and_drops_all_previous_owner_gran
         .execute(&pg.runtime)
         .await
         .unwrap();
+    let listing = recovery::run(
+        &mut pg.runtime.acquire().await.unwrap(),
+        &actor,
+        "recoveries",
+        &json!({}),
+    )
+    .await
+    .unwrap();
+    let shared = listing["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["project_id"] == json!(SHARED))
+        .unwrap();
+    assert_eq!(
+        shared["owners"],
+        json!([{"id":OLD,"display_name":"Ada","disabled":true},{"id":peer,"display_name":"Sam","disabled":true}])
+    );
     let applied = issue(&pg, &actor, &body).await;
-    decide(&pg, &operator, applied, "apply", true).await;
+    for (action, memberships) in [("inspect", Some(4)), ("apply", None), ("inspect", Some(2))] {
+        let result: Value =
+            serde_json::from_str(&decide(&pg, &operator, applied, action, true).await).unwrap();
+        assert_eq!(result["old_owner_ids"], json!([OLD, peer]));
+        assert!(result.get("old_owner_id").is_none());
+        if let Some(count) = memberships {
+            assert_eq!(result["impact"]["memberships"], count);
+        }
+    }
+    let recorded: Vec<Value> = sqlx::query_scalar(
+        "SELECT details->'old_owner_ids' FROM audit_events WHERE details->>'request_id'=$1",
+    )
+    .bind(applied.to_string())
+    .fetch_all(&pg.runtime)
+    .await
+    .unwrap();
+    assert_eq!(recorded, vec![json!([OLD, peer]); 4]);
     sqlx::query(enable)
         .bind(peer)
         .execute(&pg.runtime)
@@ -507,4 +544,61 @@ async fn recovery_requires_all_owners_disabled_and_drops_all_previous_owner_gran
         removed,
         json!([{"principal_id":OLD,"role":"owner"},{"principal_id":peer,"role":"owner"}])
     );
+}
+
+#[tokio::test]
+async fn conversion_resets_agent_activation_but_shared_reassignment_preserves_it() {
+    let (pg, actor) = setup().await;
+    let operator = owner_key(&pg, Some(OPERATOR)).await;
+    // A closed team ceiling would mask an unsafe retained rule.
+    sqlx::query("UPDATE site SET allow_team_activation=true")
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE projects SET agent_activation='allow' WHERE id IN ($1,$2)")
+        .bind(PERSONAL)
+        .bind(SHARED)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE items SET agent_activation='allow' WHERE project_id=$1")
+        .bind(PERSONAL)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let team_folder: Uuid = sqlx::query_scalar(
+        "INSERT INTO items(project_id,kind,listed,title,title_key,created_by,agent_activation)
+         VALUES($1,'folder',true,'Restricted','restricted',$2,'human') RETURNING id",
+    )
+    .bind(SHARED)
+    .bind(OLD)
+    .fetch_one(&pg.runtime)
+    .await
+    .unwrap();
+
+    let mut body = payload(PERSONAL);
+    body["authorization"] = json!("Approved transfer 712");
+    let id = issue(&pg, &actor, &body).await;
+    decide(&pg, &operator, id, "apply", true).await;
+    let reset:bool=sqlx::query_scalar(
+        "SELECT p.shared AND p.agent_activation='human' AND effective_activation_policy(p.id,NULL)='human'
+            AND (SELECT bool_and(i.agent_activation='inherit' AND effective_activation_policy(p.id,i.id)='human')
+                 FROM items i WHERE i.project_id=p.id)
+         FROM projects p WHERE p.id=$1",
+    ).bind(PERSONAL).fetch_one(&pg.runtime).await.unwrap();
+    assert!(reset);
+
+    let id = issue(&pg, &actor, &payload(SHARED)).await;
+    decide(&pg, &operator, id, "apply", true).await;
+    let preserved: bool = sqlx::query_scalar(
+        "SELECT p.agent_activation='allow' AND effective_activation_policy(p.id,NULL)='allow'
+            AND i.agent_activation='human' AND effective_activation_policy(p.id,i.id)='human'
+         FROM projects p JOIN items i ON i.project_id=p.id WHERE p.id=$1 AND i.id=$2",
+    )
+    .bind(SHARED)
+    .bind(team_folder)
+    .fetch_one(&pg.runtime)
+    .await
+    .unwrap();
+    assert!(preserved);
 }

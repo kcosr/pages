@@ -21,9 +21,9 @@ export type Entry = {
   submitted_at: string
   status: VersionState | 'working' | 'discarded'
   version_no: number | null
-  base_revision: number | null
+  base_version: number | null
   base_activation: number
-  live_revision: number | null
+  active_version: number | null
   activation_no: number
   can_edit: boolean
   can_trash: boolean
@@ -53,9 +53,9 @@ export type Listing = Pick<
   | 'withdrawn'
   | 'manifest_hash'
   | 'activation_no'
-  | 'live_revision'
+  | 'active_version'
 > & {
-  revision: number
+  version_no: number
   status: VersionState
 }
 export const detail = (id: string) => '/submissions/' + id + '/version'
@@ -173,10 +173,12 @@ export function RenameCollision({
 
 export function ActivateDialog({
   version,
+  checking = false,
   close,
   reload,
 }: {
   version: Numbered
+  checking?: boolean
   close: () => void
   reload: () => void
 }) {
@@ -197,8 +199,8 @@ export function ActivateDialog({
           {version.message && <p>{version.message}</p>}
         </div>
         <p>
-          {version.live_revision
-            ? 'Readers will see v' + number + ' in place of v' + version.live_revision + '.'
+          {version.active_version
+            ? 'Readers will see v' + number + ' in place of v' + version.active_version + '.'
             : 'This makes the page visible in its folder for the first time.'}{' '}
           All saved versions keep their numbers.
         </p>
@@ -223,6 +225,7 @@ export function ActivateDialog({
           </button>
           <button
             className="primary"
+            aria-disabled={checking || undefined}
             disabled={
               task.busy ||
               !version.can_activate ||
@@ -231,6 +234,7 @@ export function ActivateDialog({
               (task.error instanceof Failure && task.error.status === 409)
             }
             onClick={() =>
+              !checking &&
               task.run(async () => {
                 await mutate('/pages/' + version.page_id + '/activations', {
                   version_no: number,

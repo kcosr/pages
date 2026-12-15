@@ -281,7 +281,7 @@ async function versionWorkflow(member, sdk, writer, api) {
   })
   const page_id = created.page_id
   assert.equal(created.status, 'saved')
-  assert.equal(created.live_revision, null)
+  assert.equal(created.active_version, null)
   assert.equal(created.activation_no, 0)
   assert.equal(created.can_activate, false)
   const initial = { page_id, version_no: 1, expected_activation: 0 }
@@ -306,17 +306,17 @@ async function versionWorkflow(member, sdk, writer, api) {
   assert.equal((await call(sdk, 'get_submission', { submission_id: created.submission_id })).can_activate, true)
   const first = await call(sdk, 'activate_version', { ...initial, operation_id: randomUUID() })
   assert.equal(first.status, 'active')
-  assert.equal(first.live_revision, 1)
+  assert.equal(first.active_version, 1)
 
   stage = 'MCP saves version 2 while version 1 remains active'
   const saved = await call(sdk, 'create_version', {
     operation_id: randomUUID(),
     page_id,
-    expected_revision: 1,
+    expected_active_version: 1,
     files: [{ path: 'index.html', text: '<h1>Second observation</h1>' }],
   })
   assert.equal(saved.status, 'saved')
-  assert.equal(saved.live_revision, 1)
+  assert.equal(saved.active_version, 1)
   const submission_id = saved.submission_id
   const path = '/pages/' + page_id + '/activations'
   const body = { operation_id: randomUUID(), version_no: 2, expected_activation: saved.activation_no }
@@ -326,14 +326,14 @@ async function versionWorkflow(member, sdk, writer, api) {
   assert.equal(await apiStatus(api, '/pages/' + page_id), 200)
   assert.equal(await apiStatus(api, path, body), 403)
   assert.equal((await call(sdk, 'get_submission', { submission_id })).status, 'saved')
-  assert.equal((await call(sdk, 'get_page', { page_id })).live_no, 1)
+  assert.equal((await call(sdk, 'get_page', { page_id })).active_version, 1)
   stage = 'the creating OAuth grant explicitly activates version 2'
   const active = await call(sdk, 'activate_version', { ...body, operation_id: randomUUID(), page_id })
   assert.equal(active.status, 'active')
   assert.equal(active.activation_no, 2)
   assert.equal(active.manifest_hash, saved.manifest_hash)
   assert.equal((await call(sdk, 'get_submission', { submission_id })).status, 'active')
-  assert.equal((await call(sdk, 'get_page', { page_id })).live_no, 2)
+  assert.equal((await call(sdk, 'get_page', { page_id })).active_version, 2)
   return page_id
 }
 

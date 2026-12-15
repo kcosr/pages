@@ -115,7 +115,7 @@ export async function capture({ page, figure, api, guide, activate }) {
   await page.locator('.version-detail').waitFor()
   const version = await api('/submissions/' + page.url().split('/').at(-1))
   assert.equal(version.status, 'saved')
-  assert.equal(version.live_revision, null)
+  assert.equal(version.active_version, null)
   assert.equal(version.title, title)
 
   // Activate v1 and let a second writer activate v2 while the private
@@ -136,9 +136,9 @@ export async function capture({ page, figure, api, guide, activate }) {
         text: await readFile(new URL('../fixtures/field-guide/sky.svg', import.meta.url), 'utf8'),
       },
     ],
-    expected_revision: 1,
+    expected_active_version: 1,
   })
-  assert.equal((await activate(live)).live_revision, 2)
+  assert.equal((await activate(live)).active_version, 2)
   await source.fill(example.replace('Warm layers', 'A warm jacket and boots'))
   await button('Save draft').click()
   const fresh = button('Save fresh draft')
@@ -169,7 +169,7 @@ export async function capture({ page, figure, api, guide, activate }) {
   assert.ok(nextId && nextId !== oldId)
   const rebased = await api('/editor/drafts/' + nextId)
   assert.equal(rebased.status, 'working')
-  assert.equal(rebased.base_revision, 2)
-  assert.equal((await api('/pages/' + first.page_id)).live_no, 2)
+  assert.equal(rebased.base_version, 2)
+  assert.equal((await api('/pages/' + first.page_id)).active_version, 2)
   assert.match(await source.inputValue(), /A warm jacket and boots/)
 }

@@ -96,7 +96,7 @@ async fn private_work_preserves_edits_until_save_version_and_discard_is_final() 
     assert_eq!(saved["status"], "saved");
     assert_eq!(saved["version_no"], 1);
     assert_eq!(saved["manifest_hash"], newer["manifest_hash"]);
-    assert!(saved["live_revision"].is_null());
+    assert!(saved["active_version"].is_null());
     assert_eq!(
         call(&app, &owner, "editor_version", promote).await.unwrap(),
         saved
@@ -146,7 +146,7 @@ async fn private_work_preserves_edits_until_save_version_and_discard_is_final() 
         .unwrap();
     assert_eq!(live["status"], "active");
     assert_eq!(live["version_no"], 2);
-    assert_eq!(live["live_revision"], 2);
+    assert_eq!(live["active_version"], 2);
     assert_eq!(live["activation_no"], 1);
     assert_eq!(status(&app, &owner, &saved).await["status"], "saved");
     assert_eq!(history(&app, &owner, &saved).await.len(), 2);
@@ -258,7 +258,7 @@ async fn editor_rebase_detects_an_intervening_activation_and_is_atomic() {
             .await
             .unwrap_err()
             .code,
-        "revision_conflict"
+        "active_version_conflict"
     );
     activate(&app, &owner, &page, 1, 2).await;
     // The active version number matches the original now, but an unsaved
@@ -268,7 +268,7 @@ async fn editor_rebase_detects_an_intervening_activation_and_is_atomic() {
             .await
             .unwrap_err()
             .code,
-        "revision_conflict"
+        "active_version_conflict"
     );
     request["operation_id"] = json!(Uuid::new_v4());
     request["replaces_submission_id"] = mine["submission_id"].clone();
@@ -277,7 +277,7 @@ async fn editor_rebase_detects_an_intervening_activation_and_is_atomic() {
             .await
             .unwrap_err()
             .code,
-        "revision_conflict"
+        "active_version_conflict"
     );
     assert_eq!(history(&app, &owner, &page).await.len(), 2);
     let current = call(&app, &owner, "editor_get", target(&mine))
@@ -372,7 +372,7 @@ async fn discarding_is_limited_to_unactivated_versions_by_the_author_or_owner() 
             &app,
             &owner,
             "read_page_files",
-            json!({"page_id":id(9),"revision":2})
+            json!({"page_id":id(9),"version_no":2})
         )
         .await
         .is_err()
@@ -454,7 +454,7 @@ async fn competing_save_and_activate_keeps_the_other_draft_without_numbering_it(
         (Err(error), Ok(saved)) => (saved, &first, error),
         _ => panic!("exactly one editor may commit through the original active version"),
     };
-    assert_eq!(error.code, "revision_conflict");
+    assert_eq!(error.code, "active_version_conflict");
     assert_eq!(saved["version_no"], 2);
     assert_eq!(saved["activation_no"], 2);
     assert_eq!(saved["status"], "active");

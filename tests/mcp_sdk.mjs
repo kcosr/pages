@@ -45,7 +45,7 @@ async function verify() {
     })
     assert.equal(created.status, 'saved')
     assert.equal(created.version_no, 1)
-    assert.equal(created.live_revision, null)
+    assert.equal(created.active_version, null)
     assert.equal(created.activation_no, 0)
     assert.equal(created.can_activate, true)
     const page_id = created.page_id
@@ -62,23 +62,23 @@ async function verify() {
       hits.items.map((item) => item.id),
       [page_id],
     )
-    const source = await call('read_page_files', { page_id, path: 'index.html', revision: 1 })
+    const source = await call('read_page_files', { page_id, path: 'index.html', version_no: 1 })
     assert.equal(Buffer.from(source.data_base64, 'base64').toString(), first)
     const updated = '<h1>Galacticspectroscopy</h1>'
     const operation_id = crypto.randomUUID()
     const saved = await call('create_version', {
       operation_id,
       page_id,
-      expected_revision: 1,
+      expected_active_version: 1,
       files: [{ path: 'index.html', text: updated }],
     })
     assert.equal(saved.status, 'saved')
-    assert.equal(saved.live_revision, 1)
+    assert.equal(saved.active_version, 1)
     assert.equal(saved.version_no, 2)
     const submission_id = saved.submission_id
     assert.equal((await call('get_submission', { submission_id })).status, 'saved')
-    assert.equal((await call('get_page', { page_id })).live_no, 1)
-    const inactive = await call('read_page_files', { page_id, path: 'index.html', revision: 2 })
+    assert.equal((await call('get_page', { page_id })).active_version, 1)
+    const inactive = await call('read_page_files', { page_id, path: 'index.html', version_no: 2 })
     assert.equal(Buffer.from(inactive.data_base64, 'base64').toString(), updated)
     const versions = await call('list_versions', { page_id })
     assert.deepEqual(
@@ -94,7 +94,7 @@ async function verify() {
     assert.equal(active.status, 'active')
     assert.equal(active.activation_no, 2)
     assert.equal((await call('get_submission', { submission_id })).status, 'active')
-    assert.equal((await call('get_page', { page_id })).live_no, 2)
+    assert.equal((await call('get_page', { page_id })).active_version, 2)
     assert.deepEqual(await call('get_operation', { operation_id }), saved)
     assert.deepEqual((await call('search_pages', { q: 'Stellarphotometry', include_text: true })).items, [])
   } finally {

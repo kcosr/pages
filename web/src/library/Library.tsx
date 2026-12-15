@@ -141,7 +141,7 @@ function Entry({ item, paths, q }: { item: Item; paths?: boolean; q?: string }) 
           )}
         </span>
       </button>
-      {item.live_no && <span className="sub">v{item.live_no}</span>}
+      {item.active_version && <span className="sub">v{item.active_version}</span>}
       <time dateTime={item.changed_at} className="touch-hide sub">
         {shortDate(item.changed_at)}
       </time>

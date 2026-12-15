@@ -137,7 +137,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             "viewer",
             schema::<Page>(),
             out::page(),
-            "Read visible metadata, the active version (live_no) and the activation counter (activation_no)."
+            "Read a listed page’s active_version and activation_no. Before first activation this returns 404. Use get_submission or list_versions with the IDs from creation."
         ),
         entry!(
             list_versions,
@@ -145,9 +145,9 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             "/pages/{page_id}/versions",
             "source",
             "editor",
-            schema::<Revisions>(),
+            schema::<Versions>(),
             out::list(out::version()),
-            "List numbered versions of a page. The revision field identifies the version."
+            "List the page’s numbered versions, including inactive ones. Use version_no to read the files."
         ),
         entry!(
             read_page_files,
@@ -157,7 +157,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             "editor",
             schema::<Files>(),
             out::files(),
-            "List a manifest or read a file by path and offset. Set revision to the exact version number."
+            "List a manifest or read a file by path and offset. Specify version_no from list_versions."
         ),
         entry!(
             start_upload,
@@ -217,7 +217,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             "editor",
             package_schema::<Update>(true),
             out::receipt(&["saved"]),
-            "Save a complete inactive version. Set expected_revision to the active version number or null if none."
+            "Save a complete inactive version. Set expected_active_version to the active version number or null if none."
         ),
         entry!(
             activate_version,

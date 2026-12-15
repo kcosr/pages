@@ -29,7 +29,7 @@ const folder = {
   kind: 'folder',
   title: 'Field guides',
   path: rootPath,
-  live_no: null,
+  active_version: null,
   allowed_actions: ['browse', 'create_page', 'create_folder', 'rename', 'move', 'trash'],
 }
 const path = [...rootPath, { id: folder.id, kind: folder.kind, title: folder.title }]
@@ -40,7 +40,7 @@ const publication = {
   title: 'Through Webb’s eyes',
   path,
   parent_id: folder.id,
-  live_no: 3,
+  active_version: 3,
   activation_no: 5,
   allowed_actions: ['view', 'history', 'submit', 'activate', 'rename', 'move', 'trash', 'withdraw', 'share'],
 }
@@ -49,12 +49,12 @@ const draft = {
   page_id: publication.id,
   submission_id: 'working',
   status: 'working',
-  base_revision: 3,
+  base_version: 3,
   base_activation: 5,
   activation_no: 5,
   version_no: null,
   agent: false,
-  live_revision: 3,
+  active_version: 3,
   author: 'Ada',
   credential: 'Editor',
   warnings: [],
@@ -177,8 +177,8 @@ export async function install(page: Page, options: { team?: boolean; apiTokens?:
         return respond({
           ...draft,
           version_no: 1,
-          base_revision: null,
-          live_revision: body.activate ? 1 : null,
+          base_version: null,
+          active_version: body.activate ? 1 : null,
           base_activation: 0,
           activation_no: body.activate ? 1 : 0,
           status: body.activate ? 'active' : 'saved',
@@ -188,8 +188,8 @@ export async function install(page: Page, options: { team?: boolean; apiTokens?:
           ...draft,
           status: 'saved',
           version_no: 1,
-          live_revision: null,
-          base_revision: null,
+          active_version: null,
+          base_version: null,
           base_activation: 0,
           activation_no: 0,
           can_activate: true,
@@ -202,14 +202,14 @@ export async function install(page: Page, options: { team?: boolean; apiTokens?:
           ...draft,
           status: 'active',
           version_no: body.version_no,
-          live_revision: body.version_no,
+          active_version: body.version_no,
           activation_no: body.expected_activation + 1,
         })
       case '/views':
         return respond({
           url: 'https://render.example.test/v/fixture/index.html',
           ticket: 'fixture',
-          revision: 3,
+          version_no: 3,
           title: publication.title,
           expires_at: new Date(Date.now() + 900000).toISOString(),
         })

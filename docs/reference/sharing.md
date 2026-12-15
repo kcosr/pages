@@ -24,17 +24,19 @@ The strongest active role wins across project membership, direct grants, groups 
 | `GET /projects/{id}/members` | A shared project Owner gets all direct `grants`, including **every Owner**, and the current `access_version`. Use this list to edit membership. The project's `owner_id` identifies one custodian and gives that person no extra privileges. |
 | `GET /projects/{id}/audit` | Any current Owner gets recent project activity, including changes to membership, policy, grants, groups and links. |
 | `GET /items/{id}/grants` | An Owner gets direct `grants`, read-only `inherited` entries and the project's current `access_version`. Inherited entries identify the source through `via` (owner, project or folder), `source_id` and `source_name`. |
-| `PUT /projects/{id}/members` | Send the complete replacement membership, including Owners. People can have any role. Groups can be Viewers or Editors. |
+| `POST /projects/{id}/members-preview` | Preview a change to the Owner list. Send `access_version` and the entire proposed `grants` list. Returns the impact and a signed `confirmation`. |
+| `PUT /projects/{id}/members` | Send the complete replacement membership, including Owners. Include the preview's `confirmation` for any change to the Owner list. People can have any role. Groups can be Viewers or Editors. |
 | `PUT /items/{id}/grants` | Replace the direct assignments on this listed page or folder. People and groups can be Viewers or Editors. An empty list removes all direct grants at this scope. |
 | `GET /items/{id}/access` | Inspect your effective role and its sources. An Owner can add `user_id` to inspect another person's access. |
 
 ## Change shared ownership
 
-Read the current membership, keep each desired recipient once and send only `principal_id` and `role` per direct entry. For example, this body for `PUT /projects/{id}/members` keeps the first Owner, adds a second person as an Owner and assigns Editor to a group. Anyone omitted loses their direct project role.
+Read the current membership. Keep each desired recipient once and send only `principal_id` and `role` per direct entry. Anyone omitted loses their direct project role. For changes limited to Viewers and Editors, send `PUT /projects/{id}/members` directly with `access_version`, `grants` and `operation_id`. Omit `confirmation` in this case.
+
+For any promotion, addition, demotion or removal of an Owner, first send `POST /projects/{id}/members-preview`. This example keeps the first Owner, adds a second person as an Owner and assigns Editor to a group.
 
 ```json
 {
-  "operation_id": "26fc25c4-3895-4b51-ac1e-fd3896ca4b71",
   "access_version": 3,
   "grants": [
     {"principal_id": "3dfab545-1ba5-494e-8914-895c5484b9cb", "role": "owner"},
@@ -44,11 +46,21 @@ Read the current membership, keep each desired recipient once and send only `pri
 }
 ```
 
-An Owner can remove or demote themselves. Changes to the Owner set require sign-in within five minutes. A stale session gets HTTP 403 `reauthenticate`. Removing the last active Owner returns HTTP 409 `last_active_owner`. A grant marked `disabled: true` can be retained unchanged or removed. Duplicates, invalid roles and new or changed assignments to disabled recipients fail the whole write.
+Check the following fields before saving.
+
+- `owners_before` and `owners_after` show every affected or retained Owner with `id`, `display_name` and `disabled`. Check IDs when names match.
+- `remaining_role` gives your resulting project role including group memberships. You can remove or demote yourself. A null role means you lose project-wide access. Separate item grants and links can still apply.
+- `project_members` counts all proposed direct entries, including groups and Owners. `pages` and `folders` include Trash and exclude private working copies without a numbered version. `item_grants` and `active_links` count existing item assignments and unexpired, unrevoked links.
+
+To accept, add the returned `confirmation` and a fresh `operation_id` to the same body and send `PUT /projects/{id}/members`. Keep the grant order unchanged. The server checks the full list, the current impact, the project versions and the signing session. A missing, expired or mismatched confirmation returns HTTP 409 `preview_stale`. Review a new preview before retrying. A preview without any Owner changes returns HTTP 400 `invalid_request`.
+
+The confirmation expires after five minutes. Both preview and save require sign-in within five minutes. A stale session gets HTTP 403 `reauthenticate`. Removing the last active Owner returns HTTP 409 `last_active_owner`. A grant marked `disabled: true` can be retained unchanged or removed. Duplicates, invalid roles and new or changed assignments to disabled recipients fail the whole write.
 
 All changes share the project's `access_version`. On HTTP 409 `access_conflict`, read the list again, reconcile the changes and submit a new operation. After giving up ownership, the caller receives the updated version with empty `grants` and `inherited` arrays. Their remaining access depends on the resulting roles. Membership edits preserve existing item grants, links and versions. If all Owners have been disabled or directory-blocked, use [operator recovery](../operators/recovery.md#when-someone-leaves).
 
 ## Agent activation policy
+
+The membership and item grant responses flag the effective policy with `agent_activation_allowed`. The Share dialog warns when an authorized agent can change what readers see. The link preview binds this flag to confirmation for live links. Snapshot links always return false for this field.
 
 An Editor or Owner can activate an available version in a browser. Agent credentials have narrower rights. Saving a version alone leaves the active version unchanged. An agent can activate only a version saved by that same credential, before its first activation and while the page's activation counter still matches its base. The person needs current edit rights, the credential needs the project and both `submit` and `activate`, and the effective policy must be `allow`. See [agent operations](agents.md).
 
@@ -58,7 +70,7 @@ An Editor or Owner can activate an available version in a browser. Agent credent
 | `/projects/{id}/activation-policy` | An Owner reads or updates `policy` and `access_version`. Choose `human` (default) or `allow`. |
 | `/items/{id}/activation-policy` | An Owner reads or updates `policy` and `access_version`. Choose `inherit` (default), `human` or `allow`. Available for folders, listed pages and new pages with a saved version. |
 
-PUT requires a fresh sign-in within five minutes and `operation_id`. Responses for a project or item include the stored `policy`, nearest explicit `source`, resulting `effective` policy, `team_blocked`, `project_id`, nullable `item_id` and current `access_version`. A page override takes precedence over its folders and project. The site setting can still block agents on shared projects. Enabling that setting makes existing `allow` rules effective, so check them before enabling it. These rules also apply when a personal project has live links or item grants.
+PUT requires a fresh sign-in within five minutes and `operation_id`. Responses for a project or item include the stored `policy`, nearest explicit `source`, resulting `effective` policy, `team_blocked`, `project_id`, nullable `item_id` and current `access_version`. A page override takes precedence over its folders and project. The site setting can still block agents on shared projects. Enabling that setting makes existing `allow` rules effective, so check them before enabling it. These rules also apply when a personal project has live links or item grants. [Converting a personal library](../operators/recovery.md#verify-the-result) to a shared project resets the project to `human` and all its items to `inherit`. Reassigning an existing shared project preserves its activation rules.
 
 ## View-only links
 
@@ -66,7 +78,7 @@ Any Owner can issue, inspect or revoke a link for a page that has been active. L
 
 1. Use `GET /pages/{page_id}/links` to retrieve `access_version` and link metadata, including recipients, snapshot version, expiry and revocation time.
 2. Use `POST /pages/{page_id}/link-preview` with the five fields shown below. This example shares version 3 with one group and no expiry.
-3. Check `title`, `revision`, `restricted`, `recipients`, `person_count` and `expires_at`. Named groups have a current `member_count`. Only site administrators see their eligible `members`. The total counts each person once.
+3. Check `title`, `version_no`, `restricted`, `recipients`, `person_count` and `expires_at`. Named groups have a current `member_count`. Only site administrators see their eligible `members`. The total counts each person once.
 4. Send the same body plus the returned `confirmation` and a fresh `operation_id` to `POST /pages/{page_id}/links`. The confirmation lasts five minutes in that session. A change to a group's eligible membership invalidates the preview even if the count stays the same. On HTTP 409 `preview_stale`, obtain and check a new preview.
 5. Copy the returned `url` immediately. The secret appears only in that first response, in the fragment after `/s#`. If lost, revoke the link and issue another.
 6. Use `POST /links/{link_id}/revoke` with `operation_id` and a current `access_version` to stop future opens and invalidate tickets. Previously downloaded copies can remain.
@@ -84,7 +96,7 @@ Any Owner can issue, inspect or revoke a link for a page that has been active. L
 Both `snapshot_no` and `expires_at` are required. The interface suggests a fixed version and a 30-day expiry. Set `expires_at` to a future RFC 3339 timestamp or null for no expiry.
 
 - **Snapshot** uses the version number of an Active or Previously active version. Inactive, discarded and withdrawn versions are unavailable. The link stays fixed through future activations.
-- **Live** uses `snapshot_no: null`. Each new open follows the active version, including a return to an older version. An open tab keeps its original package. If renewal reports `revision_changed`, reload to see the new version.
+- **Live** uses `snapshot_no: null`. Each new open follows the active version, including a return to an older version. An open tab keeps its original package. If renewal reports `active_version_changed`, reload to see the new version.
 - **Restricted** requires multi-user mode, named recipients and a signed-in person who currently qualifies directly or through an eligible group. A forwarded link alone gives no access. Group changes can add or remove readers.
 - **Anyone** requires public sharing enabled, `restricted: false` and an empty `recipient_ids` array. Anyone with the link can read it, including in single-user mode. Turning public sharing off revokes existing public links permanently.
 

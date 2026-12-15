@@ -26,20 +26,20 @@ candidates(id,tier,at) AS (
     /* source */
 ),
 live AS MATERIALIZED (
-    SELECT i.id, i.project_id, i.parent_id, i.title_key, c.tier, c.at, h.live_no, h.activation_no, r.rank AS base,
+    SELECT i.id, i.project_id, i.parent_id, i.title_key, c.tier, c.at, h.active_version, h.activation_no, r.rank AS base,
            w.withdrawn
     FROM candidates c JOIN items i ON i.id=c.id JOIN roots r ON r.id=i.project_id
     LEFT JOIN page_heads h ON h.page_id=i.id
     CROSS JOIN LATERAL (
-        SELECT (i.kind='page' AND h.live_no IS NOT NULL AND EXISTS (
+        SELECT (i.kind='page' AND h.active_version IS NOT NULL AND EXISTS (
             SELECT 1 FROM publications n
             JOIN submissions s ON s.id=n.submission_id
             JOIN withdrawals blocked ON blocked.package_id=s.package_id
-            WHERE n.page_id=i.id AND n.revision_no=h.live_no
+            WHERE n.page_id=i.id AND n.version_no=h.active_version
         )) AS withdrawn
     ) w
     WHERE i.listed AND i.trash_id IS NULL
-      AND (i.kind='folder' OR h.live_no IS NOT NULL)
+      AND (i.kind='folder' OR h.active_version IS NOT NULL)
       AND (NOT w.withdrawn OR /* browser history */ false)
 ),
 -- Siblings have the same inherited grants. Walk each distinct parent only
@@ -111,7 +111,7 @@ SELECT s.id, s.tier, s.score, s.title_key, s.at, s.rank, s.parent_rank,
        i.kind::text AS kind, i.title, i.version, i.changed_at,
        CASE WHEN s.base>0 THEN s.project_id END AS project_id,
        CASE WHEN s.parent_rank>0 THEN s.parent_id END AS parent_id,
-       s.live_no, s.activation_no, s.withdrawn, ap.path,
+       s.active_version, s.activation_no, s.withdrawn, ap.path,
        CASE WHEN s.tier=6 THEN left(ts_headline('simple',t.body,plainto_tsquery('simple',
            -- Case folding can change character counts (Straße becomes strasse).
            -- Both projections use the extractor's single word separator. Use
@@ -121,6 +121,6 @@ SELECT s.id, s.tier, s.score, s.title_key, s.at, s.rank, s.parent_rank,
            ELSE $3 END),
            'MaxWords=24, MinWords=8, StartSel="", StopSel=""'),320) END AS excerpt
 FROM selected s JOIN items i ON i.id=s.id JOIN allowed_paths ap ON ap.target=s.id
-LEFT JOIN page_text t ON s.tier=6 AND t.page_id=s.id AND t.revision_no=s.live_no
+LEFT JOIN page_text t ON s.tier=6 AND t.page_id=s.id AND t.version_no=s.active_version
 CROSS JOIN LATERAL (SELECT strpos(t.folded,split_part($3,' ',1)) AS position) hit
 ORDER BY s.at DESC, CASE WHEN s.at IS NOT NULL THEN s.id END DESC, s.tier, s.score, s.title_key COLLATE "C", s.id

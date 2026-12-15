@@ -348,7 +348,7 @@ impl Package {
             json!({"project_id":api.project,"upload_id":uid,"title":format!("Bundle {sequence}")});
         let version = api.post("/pages", submission).await;
         assert_eq!(version["status"], "saved");
-        assert!(version["live_revision"].is_null());
+        assert!(version["active_version"].is_null());
         let saved = start.elapsed();
         let page = version["page_id"].as_str().unwrap();
         let receipt = api
@@ -472,7 +472,7 @@ async fn concurrent(
             let start = Instant::now();
             let input = json!({
                 "files":[{"path":"index.html","text":format!("<p>New {page}</p>")}],
-                "expected_revision":1
+                "expected_active_version":1
             });
             let proposal = author
                 .post(&format!("/pages/{page}/versions"), input)
@@ -513,7 +513,7 @@ async fn concurrent(
         &changes.iter().map(|v| v.2).collect::<Vec<_>>(),
     );
     report("parallel folder", &reads);
-    let updated: i64 = sqlx::query_scalar("SELECT count(*) FROM page_heads WHERE live_no=2")
+    let updated: i64 = sqlx::query_scalar("SELECT count(*) FROM page_heads WHERE active_version=2")
         .fetch_one(&pg.owner)
         .await
         .unwrap();
@@ -558,7 +558,7 @@ async fn restore(pg: &mut Postgres, page: Uuid) {
     .unwrap();
     assert_eq!((files, size), (51, (25 * MIB) as i64));
     let state: (i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM page_heads WHERE live_no=2),
+        "SELECT (SELECT count(*) FROM page_heads WHERE active_version=2),
                 (SELECT count(*) FROM credentials WHERE revoked_at IS NULL),
                 (SELECT count(*) FROM view_tickets)",
     )

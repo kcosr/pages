@@ -84,18 +84,18 @@ container AS MATERIALIZED (
        OR ($4::uuid IS NOT NULL AND f.rank >= 1)
 ),
 selected AS MATERIALIZED (
-    SELECT i.id, i.kind, i.title, i.title_key, i.version, i.changed_at, h.live_no
+    SELECT i.id, i.kind, i.title, i.title_key, i.version, i.changed_at, h.active_version
     FROM container ct
     JOIN items i ON i.project_id = ct.project_id AND /* parent predicate */
     LEFT JOIN page_heads h ON h.page_id = i.id
     WHERE i.trash_id IS NULL AND i.listed
-      AND (i.kind = 'folder' OR h.live_no IS NOT NULL)
+      AND (i.kind = 'folder' OR h.active_version IS NOT NULL)
       AND (i.kind = 'folder' OR NOT EXISTS (
           SELECT 1
           FROM publications n
           JOIN submissions s ON s.id = n.submission_id
           JOIN withdrawals w ON w.package_id = s.package_id
-          WHERE n.page_id = i.id AND n.revision_no = h.live_no
+          WHERE n.page_id = i.id AND n.version_no = h.active_version
       ))
       /* cursor predicate */
     ORDER BY i.kind, i.title_key, i.id
@@ -123,7 +123,7 @@ SELECT ct.project_id, ct.project_name, ct.project_shared, ct.project_owner_id,
                'title_key', c.title_key,
                'version', c.version,
                'changed_at', c.changed_at,
-               'live_no', c.live_no,
+               'active_version', c.active_version,
                'rank', greatest(ct.container_rank, coalesce(cg.rank, 0))
            ) ORDER BY c.kind, c.title_key, c.id)
            FROM selected c LEFT JOIN child_grants cg ON cg.id = c.id

@@ -412,7 +412,7 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
     )
     .await;
     assert_eq!(saved["status"], "saved");
-    assert!(saved["live_revision"].is_null());
+    assert!(saved["active_version"].is_null());
     let activations = format!("/pages/{}/activations", text(&saved["page_id"]));
     let activation = json!({"version_no":saved["version_no"],"expected_activation":0});
     let mut denied = activation.clone();
@@ -427,7 +427,7 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
     .await;
     assert_eq!(failure["error"]["code"], "activation_denied");
     let active = owner.write(Method::POST, &activations, activation).await;
-    assert_eq!(active["live_revision"], 1);
+    assert_eq!(active["active_version"], 1);
     let members = format!("/projects/{}/members", text(id));
     owner.write(Method::PUT,&members,json!({"access_version":owner.get(&members).await["access_version"],
         "grants":[{"principal_id":owner.info["user_id"],"role":"owner"},

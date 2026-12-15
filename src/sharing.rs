@@ -5,7 +5,7 @@
 use crate::library::confirmation;
 use crate::{Actor, App, Error, Result, Role, digest, library, parse, secret, title_key};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +34,7 @@ struct Rename {
     name: String,
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum GrantRole {
     Viewer,
@@ -52,7 +52,7 @@ impl GrantRole {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     principal_id: Uuid,
@@ -77,6 +77,14 @@ struct Members {
     project_id: Uuid,
     access_version: i64,
     grants: Vec<Grant>,
+    confirmation: Option<String>,
+}
+
+struct Replacement {
+    access_version: i64,
+    grants: Vec<Grant>,
+    preview: bool,
+    confirmation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -318,13 +326,13 @@ async fn rename(db: &mut PgConnection, actor: &Actor, request: Rename) -> Result
 /// custodian and all additional owners are user-only project member rows.
 /// Keep the current custodian when possible and never make a disabled member
 /// the successor. The caller holds the project lock and checked access_version.
-async fn update_owners(
+async fn owner_change(
     db: &mut PgConnection,
     actor: &Actor,
     project: &Project,
     grants: &[Grant],
     active: &BTreeSet<Uuid>,
-) -> Result<Uuid> {
+) -> Result<Option<(Uuid, Value)>> {
     let desired: BTreeSet<_> = grants
         .iter()
         .filter(|g| g.role == GrantRole::Owner)
@@ -339,7 +347,7 @@ async fn update_owners(
             .collect();
     if previous == desired {
         // The requesting owner is currently authorized and remains in the set.
-        return Ok(project.owner_id);
+        return Ok(None);
     }
     actor.require_fresh()?;
     if desired.is_empty() || desired.is_disjoint(active) {
@@ -358,35 +366,72 @@ async fn update_owners(
     {
         return Err(Error::bad("Only individual people can own projects."));
     }
-    if desired.contains(&project.owner_id) && active.contains(&project.owner_id) {
-        return Ok(project.owner_id);
-    }
-    let next = *desired
-        .intersection(active)
-        .next()
-        .ok_or_else(Error::internal)?;
-    sqlx::query("UPDATE projects SET owner_id=$1 WHERE id=$2")
-        .bind(next)
-        .bind(project.id)
-        .execute(db)
-        .await?;
-    Ok(next)
+    let next = if desired.contains(&project.owner_id) && active.contains(&project.owner_id) {
+        project.owner_id
+    } else {
+        *desired
+            .intersection(active)
+            .next()
+            .ok_or_else(Error::internal)?
+    };
+    // Count the whole project, including Trash, without disclosing even a
+    // count of someone else's private working copies. Evaluate the caller's
+    // projected root role using their current direct and group identities.
+    let previous: Vec<_> = previous.into_iter().collect();
+    let requested: Vec<_> = grants.iter().map(|g| g.principal_id).collect();
+    let roles: Vec<_> = grants.iter().map(|g| g.role.name()).collect();
+    let impact:Value=sqlx::query_scalar(
+        "WITH owners AS MATERIALIZED (
+            SELECT p.id,jsonb_build_object('id',p.id,'display_name',p.display_name,'disabled',
+                NOT EXISTS(SELECT FROM effective_principals(p.id) x WHERE x.id=p.id)) AS person
+            FROM principals p WHERE p.id=ANY($2) OR p.id=ANY($3)
+         ), requested AS (
+            SELECT id,role::grant_role FROM unnest($4::uuid[],$5::text[]) x(id,role)
+         ), tree AS MATERIALIZED (
+            SELECT id,kind FROM items i WHERE project_id=$1 AND
+              (listed OR EXISTS(SELECT FROM submissions s WHERE s.page_id=i.id AND s.version_no IS NOT NULL))
+         )
+         SELECT jsonb_build_object(
+            'project_id',id,'name',name,'access_version',access_version,'tree_version',tree_version,
+            'owners_before',(SELECT jsonb_agg(person ORDER BY id) FROM owners WHERE id=ANY($2)),
+            'owners_after',(SELECT jsonb_agg(person ORDER BY id) FROM owners WHERE id=ANY($3)),
+            'remaining_role',(SELECT max(role) FROM requested JOIN effective_principals($6) USING(id)),
+            'pages',(SELECT count(*) FROM tree WHERE kind='page'),
+            'folders',(SELECT count(*) FROM tree WHERE kind='folder'),
+            'project_members',(SELECT count(*) FROM requested),
+            'item_grants',(SELECT count(*) FROM item_grants WHERE item_id IN (SELECT id FROM tree)),
+            'active_links',(SELECT count(*) FROM share_links WHERE page_id IN (SELECT id FROM tree)
+                 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>statement_timestamp())))
+         FROM projects WHERE id=$1",
+    ).bind(project.id).bind(previous).bind(users).bind(requested).bind(roles).bind(actor.user_id)
+        .fetch_one(db).await?;
+    Ok(Some((next, impact)))
 }
 
 async fn grants(
+    app: &App,
     db: &mut PgConnection,
     actor: &Actor,
     target: Target,
-    update: Option<(i64, Vec<Grant>)>,
+    update: Option<Replacement>,
 ) -> Result<Value> {
-    let requested = update
-        .as_ref()
-        .map(|(_, grants)| grants.iter().map(|g| g.principal_id).collect::<Vec<_>>());
+    let requested = update.as_ref().map(|edit| {
+        edit.grants
+            .iter()
+            .map(|g| g.principal_id)
+            .collect::<Vec<_>>()
+    });
     let active = eligible(db, requested.as_deref().unwrap_or_default(), false).await?;
     let p = target
-        .authorize(db, actor, update.as_ref().map(|(version, _)| *version))
+        .authorize(db, actor, update.as_ref().map(|edit| edit.access_version))
         .await?;
-    let version = if let Some((_, mut grants)) = update {
+    let version = if let Some(Replacement {
+        mut grants,
+        preview,
+        confirmation: token,
+        ..
+    }) = update
+    {
         let mut ids = requested.ok_or_else(Error::internal)?;
         if target.item().is_some() && grants.iter().any(|g| g.role == GrantRole::Owner) {
             return Err(Error::bad(
@@ -422,7 +467,26 @@ async fn grants(
         }
         let mut still_owner = true;
         if target.item().is_none() {
-            let custodian = update_owners(db, actor, &p, &grants, &active).await?;
+            let mut custodian = p.owner_id;
+            if let Some((next, mut impact)) = owner_change(db, actor, &p, &grants, &active).await? {
+                // Bind the full replacement, including unrelated grants in this form.
+                let scope = json!(["set_members", impact, grants]);
+                if preview {
+                    impact["confirmation"] = json!(confirmation::issue(app, actor, &scope)?);
+                    return Ok(impact);
+                }
+                confirmation::verify(app, actor, &scope, token.as_deref().unwrap_or_default())?;
+                if next != custodian {
+                    sqlx::query("UPDATE projects SET owner_id=$1 WHERE id=$2")
+                        .bind(next)
+                        .bind(p.id)
+                        .execute(&mut *db)
+                        .await?;
+                    custodian = next;
+                }
+            } else if preview || token.is_some() {
+                return Err(Error::bad("Preview only changes to the Owner list."));
+            }
             still_owner = grants
                 .iter()
                 .any(|g| g.principal_id == actor.user_id && g.role == GrantRole::Owner);
@@ -459,6 +523,12 @@ async fn grants(
     } else {
         p.access_version
     };
+    let agent_activation: bool =
+        sqlx::query_scalar("SELECT effective_activation_policy($1,$2)='allow'")
+            .bind(p.id)
+            .bind(target.item())
+            .fetch_one(&mut *db)
+            .await?;
     let rows: Vec<Value> = sqlx::query_scalar(
         "WITH RECURSIVE ancestors AS (
             SELECT f.id,f.parent_id,f.title FROM items node JOIN items f ON node.parent_id=f.id
@@ -488,7 +558,7 @@ async fn grants(
     let (direct, inherited): (Vec<_>, Vec<_>) =
         rows.into_iter().partition(|row| row["via"] == "direct");
     Ok(
-        json!({"project_id":p.id,"item_id":target.item(),"access_version":version,"grants":direct,"inherited":inherited}),
+        json!({"project_id":p.id,"item_id":target.item(),"access_version":version,"grants":direct,"inherited":inherited,"agent_activation_allowed":agent_activation}),
     )
 }
 
@@ -590,17 +660,20 @@ async fn create_link(
     if request.expires_at.is_some_and(|at| at <= Utc::now()) {
         return Err(Error::bad("Choose a future expiry time."));
     }
-    let (title,revision,publication,version):(String,i64,Uuid,i64)=sqlx::query_as(
-        "SELECT i.title,p.revision_no,p.submission_id,i.version FROM page_heads h JOIN publications p
-           ON p.page_id=h.page_id AND p.revision_no=coalesce($2,h.live_no)
+    let (title,version_no,publication,version,agent_activation):(String,i64,Uuid,i64,bool)=sqlx::query_as(
+        "SELECT i.title,p.version_no,p.submission_id,i.version,
+           ($2 IS NULL AND effective_activation_policy(i.project_id,i.id)='allow')
+         FROM page_heads h JOIN publications p
+           ON p.page_id=h.page_id AND p.version_no=coalesce($2,h.active_version)
          JOIN items i ON i.id=h.page_id JOIN submissions s ON s.id=p.submission_id
          WHERE h.page_id=$1 AND NOT EXISTS(SELECT FROM withdrawals w WHERE w.package_id=s.package_id)")
         .bind(page).bind(request.snapshot_no).fetch_optional(&mut *db).await?
-        .ok_or_else(|| Error::conflict("revision_unavailable","Select an available version that has been active."))?;
+        .ok_or_else(|| Error::conflict("version_unavailable","Select an available version that has been active."))?;
     let (recipients, person_count, proof) = audience(db, actor, &request.recipient_ids).await?;
     let mut review = json!({"title":title,"page_id":page,"access_version":project.access_version,
+        "agent_activation_allowed":agent_activation,
         "restricted":request.restricted,"recipients":recipients,"person_count":person_count,
-        "snapshot_no":request.snapshot_no,"revision":revision,"expires_at":request.expires_at});
+        "snapshot_no":request.snapshot_no,"version_no":version_no,"expires_at":request.expires_at});
     let scope = json!([
         "create_link",
         review,
@@ -703,6 +776,7 @@ pub async fn run(
         "rename_project" => rename(db, actor, parse(input)?).await,
         "members" => {
             grants(
+                app,
                 db,
                 actor,
                 Target::Project(parse::<ProjectId>(input)?.project_id),
@@ -710,18 +784,29 @@ pub async fn run(
             )
             .await
         }
-        "set_members" => {
+        "members_preview" | "set_members" => {
             let m: Members = parse(input)?;
+            let preview = op == "members_preview";
+            if preview && m.confirmation.is_some() {
+                return Err(Error::bad("Omit confirmation when requesting a preview."));
+            }
             grants(
+                app,
                 db,
                 actor,
                 Target::Project(m.project_id),
-                Some((m.access_version, m.grants)),
+                Some(Replacement {
+                    access_version: m.access_version,
+                    grants: m.grants,
+                    preview,
+                    confirmation: m.confirmation,
+                }),
             )
             .await
         }
         "grants" => {
             grants(
+                app,
                 db,
                 actor,
                 Target::Item(parse::<ItemId>(input)?.item_id),
@@ -732,10 +817,16 @@ pub async fn run(
         "set_grants" => {
             let g: Grants = parse(input)?;
             grants(
+                app,
                 db,
                 actor,
                 Target::Item(g.item_id),
-                Some((g.access_version, g.grants)),
+                Some(Replacement {
+                    access_version: g.access_version,
+                    grants: g.grants,
+                    preview: false,
+                    confirmation: None,
+                }),
             )
             .await
         }

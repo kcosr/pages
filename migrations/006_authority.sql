@@ -253,14 +253,15 @@ DECLARE
     person uuid;
     batches bigint;
     contents bytea;
+    allow_shared boolean;
 BEGIN
-    PERFORM FROM pages.site WHERE allow_empty_trash FOR SHARE;
+    SELECT multi_user INTO allow_shared FROM pages.site WHERE allow_empty_trash FOR SHARE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'empty trash disabled' USING ERRCODE = '42501';
     END IF;
     person := pages.active_session(session_key, true);
     PERFORM FROM pages.projects WHERE id = project
-        AND tree_version = expected_tree AND suspended_at IS NULL FOR UPDATE;
+        AND (allow_shared OR NOT shared) AND tree_version = expected_tree AND suspended_at IS NULL FOR UPDATE;
     IF NOT FOUND OR NOT EXISTS (SELECT FROM pages.project_owners WHERE project_id=project AND user_id=person) THEN
         RAISE EXCEPTION 'unavailable purge target' USING ERRCODE = '23514';
     END IF;
@@ -284,14 +285,15 @@ DECLARE
     tree bigint;
     contents bytea;
     affected uuid[];
+    allow_shared boolean;
 BEGIN
-    PERFORM FROM pages.site WHERE allow_empty_trash FOR SHARE;
+    SELECT multi_user INTO allow_shared FROM pages.site WHERE allow_empty_trash FOR SHARE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'empty trash disabled' USING ERRCODE = '42501';
     END IF;
     person := pages.active_session(session_key, true);
     SELECT tree_version INTO tree FROM pages.projects WHERE id = project
-        AND suspended_at IS NULL FOR UPDATE;
+        AND (allow_shared OR NOT shared) AND suspended_at IS NULL FOR UPDATE;
     IF NOT FOUND OR NOT EXISTS (SELECT FROM pages.project_owners WHERE project_id=project AND user_id=person) THEN
         RAISE EXCEPTION 'unavailable purge target' USING ERRCODE = '42501';
     END IF;
@@ -405,7 +407,7 @@ GRANT SELECT, INSERT ON principals, users, groups, entra_users, entra_groups, pr
     trash_batches, credentials, page_heads, packages, blobs, package_files, submissions,
     publications, activations, withdrawals, share_links, link_recipients, receipts, audit_events,
     audit_project_impact TO pages_runtime;
-GRANT SELECT (id,expires_at), INSERT (id,project_id,requested_by,old_owner_id,new_owner_id,kind,reason,
+GRANT SELECT (id,expires_at,old_owner_ids), INSERT (id,project_id,requested_by,old_owner_id,old_owner_ids,new_owner_id,kind,reason,
     "authorization",owner_version,owner_security_version,new_owner_version,new_owner_security_version,
     requester_security_version,access_version,tree_version,created_at,expires_at)
     ON recovery_requests TO pages_runtime;
@@ -430,7 +432,7 @@ GRANT UPDATE (agent_activation,parent_id,title,title_key,listed,version,changed_
 GRANT UPDATE (restored_at) ON trash_batches TO pages_runtime;
 GRANT UPDATE (last_used_at,revoked_at,revocation_reason,authenticated_at,csrf_hash)
     ON credentials TO pages_runtime;
-GRANT UPDATE (live_no,activation_no) ON page_heads TO pages_runtime;
+GRANT UPDATE (active_version,activation_no) ON page_heads TO pages_runtime;
 GRANT UPDATE (sealed) ON packages TO pages_runtime;
 GRANT UPDATE (state,version_no) ON submissions TO pages_runtime;
 GRANT UPDATE (revoked_at) ON share_links TO pages_runtime;

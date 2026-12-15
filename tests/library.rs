@@ -174,7 +174,7 @@ async fn search_cursor_rechecks_group_roles_and_skips_revoked_excerpts() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO page_text(page_id,revision_no,body,folded)
+        "INSERT INTO page_text(page_id,version_no,body,folded)
                  VALUES($1,1,'Direct asterism notes','direct asterism notes')",
     )
     .bind(id(10))
@@ -286,7 +286,7 @@ async fn search_tiers_cursor_filters_and_live_text() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO page_text(page_id,revision_no,body,folded)
+        "INSERT INTO page_text(page_id,version_no,body,folded)
         VALUES($1,1,'Secret zirconium','secret zirconium')",
     )
     .bind(id(10))
@@ -392,7 +392,7 @@ async fn nested_trash_and_owner_only_permanent_removal() {
     let (pg, app) = setup().await;
     let ada = person(1);
     sqlx::query(
-        "INSERT INTO page_text_errors(page_id,revision_no,generation,attempts,last_attempt_at,retry_at,reason)
+        "INSERT INTO page_text_errors(page_id,version_no,generation,attempts,last_attempt_at,retry_at,reason)
          VALUES ($1,1,1,1,now(),now()+interval '1 hour','extraction')",
     )
     .bind(id(9)).execute(&pg.runtime).await.unwrap();
@@ -450,7 +450,7 @@ async fn nested_trash_and_owner_only_permanent_removal() {
     confirmed(&app, "restore_trash", restore).await;
     let page = call(&app, &ada, "get_page", json!({"page_id":id(9)})).await;
     assert_eq!(page["path"][1]["title"], "My guides");
-    assert_eq!(page["live_no"], 1);
+    assert_eq!(page["active_version"], 1);
     assert_hits(&app, &ada, "Atlas", 1).await;
     assert_hits(&app, &ada, "common", 0).await;
     library::rebuild(&pg.runtime).await.unwrap();
@@ -585,7 +585,7 @@ async fn move_previews_detect_changes_cycles_and_transfer_permissions() {
     assert_eq!(result["source_project_id"], json!(id(6)));
     let page = call(&app, &sam, "get_page", json!({"page_id":id(9)})).await;
     assert_eq!(page["role"], "viewer");
-    assert_eq!(page["live_no"], 1);
+    assert_eq!(page["active_version"], 1);
     assert_eq!(page["path"][0]["title"], "Team library");
     let mut credential = ada.clone();
     credential.session = false;
@@ -633,7 +633,7 @@ async fn activate(app: &App, actor: &Actor, page: &Value, version: i64, expected
         "operation_id": Uuid::new_v4(),"page_id":page,"version_no":version,"expected_activation":expected
     })).await;
     assert_eq!(receipt["status"], "active");
-    assert_eq!(receipt["live_revision"], version);
+    assert_eq!(receipt["active_version"], version);
     assert_eq!(receipt["activation_no"], expected + 1);
 }
 
@@ -695,7 +695,7 @@ async fn index_tracks_activations_and_excludes_saved_and_discarded_versions() {
 
     let propose = |word: &str| {
         json!({"operation_id":Uuid::new_v4(),"page_id":created["page_id"],
-        "expected_revision":1,"files":files(word)})
+        "expected_active_version":1,"files":files(word)})
     };
     for (word, number) in [("darkmatter", 2), ("apoapsis", 3)] {
         let saved = version_operation(&app, &agent, "create_version", propose(word)).await;
@@ -780,7 +780,7 @@ async fn index_tracks_activations_and_excludes_saved_and_discarded_versions() {
         &ada,
         "withdraw_preview",
         json!({
-           "page_id":created["page_id"],"revision":3
+           "page_id":created["page_id"],"version_no":3
         }),
     )
     .await;
@@ -789,7 +789,7 @@ async fn index_tracks_activations_and_excludes_saved_and_discarded_versions() {
         &ada,
         "withdraw",
         json!({
-           "operation_id":Uuid::new_v4(),"page_id":created["page_id"],"revision":3,
+           "operation_id":Uuid::new_v4(),"page_id":created["page_id"],"version_no":3,
            "reason":"Test index removal","preconditions":preview["preconditions"]
         }),
     )
@@ -929,7 +929,7 @@ async fn owner_can_trash_and_restore_a_saved_version_without_reserving_a_title()
     assert_eq!(result["items"][0]["id"], folder["id"]);
     let restored = version_operation(&app, &ada, "version_detail", target).await;
     assert_eq!(restored["status"], "saved");
-    assert!(restored["live_revision"].is_null());
+    assert!(restored["active_version"].is_null());
     let conflict = pages::execute(
         &app,
         &ada,
@@ -956,7 +956,7 @@ async fn withdrawn_heads_allow_browser_history_for_editors_and_owners() {
         .unwrap();
     let address = json!({"page_id":id(9)});
     let metadata = call(&app, &ada, "get_page", address.clone()).await;
-    assert_eq!(metadata["live_no"], 1);
+    assert_eq!(metadata["active_version"], 1);
     assert_eq!(metadata["live_withdrawn"], true);
     let actions = metadata["allowed_actions"].as_array().unwrap();
     assert!(actions.contains(&json!("history")));
@@ -1159,12 +1159,12 @@ async fn folder_listing_scopes_withdrawal_check_to_selected_candidates() {
          SELECT md5('wd_sub'||n)::uuid,md5('wd_page'||n)::uuid,md5('wd_pkg'||n)::uuid,
                 '00000000-0000-0000-0000-000000000005',1,'activated'
          FROM generate_series(1,1000) n;
-         INSERT INTO publications(page_id,revision_no,submission_id)
+         INSERT INTO publications(page_id,version_no,submission_id)
          SELECT md5('wd_page'||n)::uuid,1,md5('wd_sub'||n)::uuid FROM generate_series(1,1000) n;
          INSERT INTO activations(page_id,activation_no,version_no,activated_by)
          SELECT md5('wd_page'||n)::uuid,1,1,'00000000-0000-0000-0000-000000000004'
          FROM generate_series(1,1000) n;
-         UPDATE page_heads SET live_no=1,activation_no=1 WHERE live_no IS NULL;
+         UPDATE page_heads SET active_version=1,activation_no=1 WHERE active_version IS NULL;
          INSERT INTO withdrawals(package_id,withdrawn_by,reason)
          SELECT md5('wd_pkg'||n)::uuid,'00000000-0000-0000-0000-000000000001','cleanup'
          FROM generate_series(1,1000) n;

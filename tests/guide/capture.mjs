@@ -192,7 +192,7 @@ async function scenario(browser, chapter, figure, sensitive) {
       expected_activation: version.activation_no,
     })
     assert.equal(active.status, 'active')
-    assert.equal(active.live_revision, version.version_no)
+    assert.equal(active.active_version, version.version_no)
     return active
   }
   const createActive = async (input) => activate(await agent('/pages', input))
@@ -207,9 +207,9 @@ async function scenario(browser, chapter, figure, sensitive) {
     (i) => i.title === 'Through Webb’s eyes',
   )
   const guide = existingPage
-    ? await api('/pages/' + existingPage.id).then(({ live_no }) => ({
+    ? await api('/pages/' + existingPage.id).then(({ active_version }) => ({
         page_id: existingPage.id,
-        live_revision: live_no,
+        active_version: active_version,
       }))
     : await createActive({ title: 'Through Webb’s eyes', project_id: project, parent_id: folder, files })
   await page.goto('/')

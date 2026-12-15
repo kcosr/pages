@@ -18,7 +18,7 @@ List results have `items` and `next_cursor`. Send the latter as `cursor` with th
 
 A project has `id`, `kind` (personal or shared), `name`, `owner_id`, `role`, `access_version`, `tree_version` and `allowed_actions`. Use `role` and `allowed_actions` for the current caller. A shared project's `owner_id` names one custodian. Other Owners have identical rights. See [membership and grants](sharing.md#projects-and-grants) for the complete Owner list.
 
-An item has `id`, `kind` (folder or page), `title`, `version`, `changed_at`, `project_id`, `parent_id`, `live_no`, `role`, `allowed_actions` and `path`. Unavailable IDs and version numbers are null. The path includes visible ancestors in root-first order. Each segment contains `id`, `title` and `kind` (project or folder). The listing path includes the selected folder. Roles are `viewer`, `editor` and `owner`. Opening a view-only link never adds a library grant.
+An item has `id`, `kind` (folder or page), `title`, `version`, `changed_at`, `project_id`, `parent_id`, `active_version`, `role`, `allowed_actions` and `path`. Unavailable IDs and version numbers are null. The path includes visible ancestors in root-first order. Each segment contains `id`, `title` and `kind` (project or folder). The listing path includes the selected folder. Roles are `viewer`, `editor` and `owner`. Opening a view-only link never adds a library grant.
 
 ## Versions and visibility
 
@@ -27,7 +27,7 @@ A new page appears in the library after its first activation. Further saves crea
 | Number | Meaning |
 | --- | --- |
 | Item `version` | Optimistic concurrency value for organizing a page or folder. Send it as `expected_version`. |
-| `live_no` | Active content version. It can decrease when a person reactivates an older version. Version receipts and history call this `live_revision`. |
+| `active_version` | Active content version. It can decrease when a person reactivates an older version. It is null on a saved version if the page has never been active. |
 | `activation_no` | Monotonically increasing count of successful activations. Before the first activation it is zero. Read it from page detail or version data. Collection rows omit it. |
 
 | Route | Who can use it and what it returns |
@@ -35,8 +35,8 @@ A new page appears in the library after its first activation. Further saves crea
 | `GET /drafts` | Editor or Owner session. Defaults to the caller's working drafts and accessible inactive versions. Filter by `project_id`, `page_id` or `status` (`working`, `saved`, `all`, or `discarded` for Owners inspecting discarded numbered versions). |
 | `GET /submissions/{submission_id}/version` | Editor or Owner session. Inspect the numbered version, changed files, audience, warnings and available actions. |
 | `GET /editor/drafts/{submission_id}` | The author with current edit rights can open their private working draft in a session. |
-| `GET /pages/{page_id}/versions` | Editors and Owners, with `source` for agents. Lists numbered versions newest first. `revision` is the content version number. Status is `saved`, `active` or `previous`. Check `withdrawn` separately. |
-| `GET /pages/{page_id}/files?revision=3` | Same source permission. Retrieve a version's manifest or add `path` to read an available file. |
+| `GET /pages/{page_id}/versions` | Editors and Owners, with `source` for agents. Lists numbered versions newest first. `version_no` is the content version number. Status is `saved`, `active` or `previous`. Check `withdrawn` separately. |
+| `GET /pages/{page_id}/files?version_no=3` | Same source permission. Retrieve a version's manifest or add `path` to read an available file. |
 | `GET /pages/{page_id}/activations` | Editor or Owner session. Returns activation events newest first. Each event records its own `activation_no`, the chosen `version_no`, actor, credential and time. |
 | `POST /pages/{page_id}/activations` | Send `version_no`, `expected_activation` and `operation_id`. Editors and Owners can activate an available version. [Additional limits apply to agents](sharing.md#agent-activation-policy). |
 | `POST /submissions/{submission_id}/discard` | The author with current edit rights or an Owner can discard a never-activated numbered version in a browser. The number stays reserved. |
@@ -47,7 +47,7 @@ For example, switching from v1 to v3 and back to v1 gives three activations. The
 
 Search favors exact, prefix, all words, substring and similar title matches, then indexed active page text if enabled and requested. Search rows add `match_reason` and a nullable plain text `excerpt` for body matches. Render excerpts as text. Only authorized, listed content is searched. The server folds Unicode case and normalizes to NFC before matching. Excerpts use the original text and stop at 320 characters.
 
-A browser session with Editor or Owner access can request a known page address after its active package is withdrawn. In that case `GET /pages/{page_id}` returns `live_withdrawn=true`, the last `live_no` and `activation_no` for recovery. There is no current view. Unaffected versions remain available and an Editor can activate a clean version. Viewer and agent requests for the withdrawn page metadata return 404. The page disappears from browsing, Recent and search for everyone while its active package is withdrawn. [Affected links](sharing.md#view-only-links) stay revoked.
+A browser session with Editor or Owner access can request a known page address after its active package is withdrawn. In that case `GET /pages/{page_id}` returns `live_withdrawn=true`, the last `active_version` and `activation_no` for recovery. There is no current view. Unaffected versions remain available and an Editor can activate a clean version. Viewer and agent requests for the withdrawn page metadata return 404. The page disappears from browsing, Recent and search for everyone while its active package is withdrawn. [Affected links](sharing.md#view-only-links) stay revoked.
 
 ## Organize
 
@@ -67,6 +67,10 @@ Except for folder creation, these actions require a session. A preview omits the
 - **Trash** preserves versions and item grants, revokes links, removes view tickets and clears text projections and indexing errors. An Owner can also trash a page before its first activation if it has a saved or discarded numbered version. Use `can_trash` and `expected_version` from its version data. A private working draft alone never exposes a page to an Owner.
 - **Restore** returns just the selected batch. Earlier independent deletions remain in Trash. Check the destination and inherited roles. Resolve any title conflict. Links stay revoked. A page awaiting first activation remains unlisted and reserves no title. Listed titles return to search immediately. A background worker checks the current active version before rebuilding body text.
 - **Empty Trash** permanently removes all active batches in that project. Reclaiming unreferenced blob storage happens separately. Copies already downloaded and backups may survive.
+
+## Storage usage
+
+`GET /account/usage` returns the signed-in person's unsuspended owned projects with their IDs, names and logical package bytes, plus the caller's outstanding upload count and reserved bytes. In single-user mode both the report and Empty Trash are limited to the owner's personal project. The database checks the installation mode when preparing and when consuming a purge confirmation.
 
 ## Local query measurements
 

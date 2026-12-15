@@ -63,7 +63,7 @@ async function source(pageId: string, draftId?: string, copyId?: string): Promis
     return {
       title: draft.title,
       pageId,
-      base: draft.base_revision,
+      base: draft.base_version,
       activation: draft.base_activation,
       readUrl: url + '/files',
       files: draft.files,
@@ -80,7 +80,7 @@ async function source(pageId: string, draftId?: string, copyId?: string): Promis
     return {
       title: version.title,
       pageId,
-      base: version.live_revision,
+      base: version.active_version,
       activation: version.activation_no,
       copy: version.version_no,
       readUrl,
@@ -88,20 +88,20 @@ async function source(pageId: string, draftId?: string, copyId?: string): Promis
     }
   }
   const page = await get<Item>('/pages/' + pageId)
-  if (!page.live_no || !page.allowed_actions.includes('submit'))
+  if (!page.active_version || !page.allowed_actions.includes('submit'))
     throw new Error('You need permission to edit this page.')
   if (page.live_withdrawn)
     return {
       files: [{ path: 'index.html', size: starter.length, bytes: starter }],
       pageId,
       title: page.title,
-      base: page.live_no,
+      base: page.active_version,
       activation: page.activation_no,
       readUrl: '',
     }
-  const readUrl = query('/pages/' + pageId + '/files', { revision: page.live_no })
+  const readUrl = query('/pages/' + pageId + '/files', { version_no: page.active_version })
   const { files } = await get<Package>(readUrl)
-  return { files, title: page.title, pageId, base: page.live_no, activation: page.activation_no, readUrl }
+  return { files, title: page.title, pageId, base: page.active_version, activation: page.activation_no, readUrl }
 }
 
 export default function Editor() {
@@ -217,19 +217,23 @@ function Workspace({ initial }: { initial: Loaded }) {
     }
   }, [current, readUrl])
   async function checkConflict(e: unknown): Promise<never> {
-    if (pageId && e instanceof Failure && (e.code === 'revision_conflict' || e.code === 'activation_conflict')) {
+    if (
+      pageId &&
+      e instanceof Failure &&
+      (e.code === 'active_version_conflict' || e.code === 'activation_conflict')
+    ) {
       const page = await get<Item>('/pages/' + pageId)
       if (page.live_withdrawn)
         throw new Error('The active version was withdrawn. Open Edit source from the page to start a replacement.')
-      if (page.live_no && (page.live_no !== base || page.activation_no !== activation)) {
+      if (page.active_version && (page.active_version !== base || page.activation_no !== activation)) {
         ask(undefined)
-        conflict({ number: page.live_no, activation: page.activation_no })
+        conflict({ number: page.active_version, activation: page.activation_no })
       }
     }
     throw e
   }
-  async function save(next = files, revision = base, counter = activation) {
-    const rebased = revision !== base || counter !== activation
+  async function save(next = files, versionNo = base, counter = activation) {
+    const rebased = versionNo !== base || counter !== activation
     if (draft && !modified && !rebased) return draft
     if (!title.trim()) throw new Error('Name this page before saving.')
     const destination = pageId
@@ -247,7 +251,7 @@ function Workspace({ initial }: { initial: Loaded }) {
         ...(pageId
           ? {
               page_id: pageId,
-              expected_revision: revision,
+              expected_active_version: versionNo,
               expected_activation: counter,
               replaces_submission_id: draft?.submission_id,
             }
@@ -259,7 +263,7 @@ function Workspace({ initial }: { initial: Loaded }) {
       setReadUrl('/editor/drafts/' + saved.submission_id + '/files')
       setFiles(next.map((file) => ({ ...file, original: file.path })))
       if (rebased) {
-        setBase(revision)
+        setBase(versionNo)
         if (!next.some((file) => file.path === selected)) choose('index.html')
         edits.reset()
         task.clear()
@@ -593,7 +597,7 @@ function Workspace({ initial }: { initial: Loaded }) {
                 } else if (modal === 'discard' && draft) {
                   await mutate('/editor/drafts/' + draft.submission_id + '/discard')
                   dirty.current = false
-                  go(draft.live_revision ? stem : '/drafts', true)
+                  go(draft.active_version ? stem : '/drafts', true)
                   refresh('Draft discarded')
                 } else if (modal === 'remove' && selected !== 'index.html') {
                   update(files.filter((f) => f !== current))
@@ -703,8 +707,8 @@ function Workspace({ initial }: { initial: Loaded }) {
           readUrl={readUrl}
           replace={!!draft}
           close={() => conflict(undefined)}
-          save={async (files, revision) => {
-            await save(files, revision, stale.activation)
+          save={async (files, versionNo) => {
+            await save(files, versionNo, stale.activation)
           }}
         />
       )}

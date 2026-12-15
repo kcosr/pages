@@ -113,31 +113,26 @@ async fn destination(
         return Err(Error::missing());
     }
     lock_project(db, id, exclusive).await?;
-    let role = required_role(db, actor, id, parent.or(target), Role::Editor).await?;
+    required_role(db, actor, id, parent.or(target), Role::Editor).await?;
     if let Some(target) = target {
-        check_page_visibility(db, actor, target, role).await?;
+        check_page_visibility(db, actor, target).await?;
     }
     Ok(id)
 }
 
-/// A known UUID alone cannot expose someone else's private editor work.
-async fn check_page_visibility(
-    db: &mut PgConnection,
-    actor: &Actor,
-    page: Uuid,
-    role: Role,
-) -> Result<()> {
+/// After the Editor check, an inactive version is a valid target for all
+/// editors. A working copy alone is visible only in its author's sessions.
+async fn check_page_visibility(db: &mut PgConnection, actor: &Actor, page: Uuid) -> Result<()> {
     let visible: bool = sqlx::query_scalar(
         "SELECT h.listed OR EXISTS (
          SELECT 1 FROM submissions s JOIN credentials c ON s.submitted_by=c.id
          WHERE s.page_id=h.page_id AND (
-           (s.state='saved' AND (c.user_id=$2 OR ($3 AND $4))) OR
-           (s.state='working' AND $3 AND c.user_id=$2))) FROM page_heads h WHERE h.page_id=$1",
+           s.state='saved' OR (s.state='working' AND $3 AND c.user_id=$2)))
+         FROM page_heads h WHERE h.page_id=$1",
     )
     .bind(page)
     .bind(actor.user_id)
     .bind(actor.session)
-    .bind(role >= Role::Editor)
     .fetch_one(db)
     .await?;
     visible.then_some(()).ok_or_else(Error::missing)
@@ -152,7 +147,7 @@ async fn lock_page(db: &mut PgConnection, project: Uuid, page: Uuid) -> Result<O
     .fetch_one(&mut *db)
     .await?;
     Ok(
-        sqlx::query_scalar("SELECT live_no FROM page_heads WHERE page_id=$1 FOR UPDATE")
+        sqlx::query_scalar("SELECT active_version FROM page_heads WHERE page_id=$1 FOR UPDATE")
             .bind(page)
             .fetch_one(db)
             .await?,
@@ -175,7 +170,7 @@ fn check_base(current: Option<i64>, expected: Option<i64>) -> Result<()> {
     if current != expected {
         let current = current.map_or_else(|| "none".to_string(), |v| v.to_string());
         return Err(Error::conflict(
-            "revision_conflict",
+            "active_version_conflict",
             format!("The active version is {current}. Reload and reapply the change."),
         ));
     }

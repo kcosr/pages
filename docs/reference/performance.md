@@ -34,6 +34,24 @@ The release test runs the management and content HTTP routers on separate local 
 
 **Functional check on 15 December 2026.** The versioned workload passed on an isolated PostgreSQL 16.16 cluster with the unoptimized test build. All three uploads, 20 second-version activations, HTTP reads, file comparisons, encrypted backup and restore checks passed. That run omitted Chromium. Use the optimized command above to collect release timings.
 
+### Prefix search with folder grants in the 50,000-page project
+
+The [plan test](../../tests/library_plans.rs) grants a reader access to branches 435 through 499 of the same 500-branch project. The reader has no project role. Of the 49,999 titles matching `re`, the reader can see 6,500. Many inaccessible titles sort before the first match. The test checks the 50 ordered IDs for Report 43500 through Report 43549, verifies that the private parent and project ID stay hidden and checks for a next-page cursor.
+
+Each row shows one `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` execution and 20 separately timed calls to the library service on an isolated PostgreSQL 16.16 cluster. Service timing includes the transaction in the unoptimized test build. It excludes HTTP and browser rendering.
+
+| Reader access for `re` | SQL (ms) | Service p50 (ms) | Service p95 (ms) |
+| --- | ---: | ---: | ---: |
+| 65 late branches, previous per-title ancestor checks | 483.5 | 449.2 | 454.0 |
+| 65 late branches, cached folder IDs | 30.5 | 40.7 | 42.5 |
+| One branch and an unrelated page | 5.7 | 18.1 | 18.4 |
+| All branches through overlapping groups | 19.5 | 24.0 | 24.2 |
+| 65 folders in another project, zero hits | 3.5 | 14.4 | 16.3 |
+
+For the 65 late branches, shared buffer hits fell from 343,902 to 8,891 and shared reads from 1,592 to 1,416. Neither plan wrote temporary blocks. The earlier plan checked ancestors for 37,282 candidates. The [current query](../../src/library/search.sql) filters the ordered project title index using directly visible items and visible parent IDs computed once per query. It still probes children directly for up to 64 visible folders.
+
+The query expands at most 4,097 folders to detect when the 4,096-folder budget is exceeded. It checks uncached paths individually in that case. A separate case adds 4,096 child folders and verifies that a deeper result remains accessible in both library and folder search. Broad prefixes with many inaccessible titles and more than 4,096 granted or inherited folders can still require repeated path checks. Measure that distribution separately if it is common in a deployment.
+
 ## Historical release baseline
 
 The measurements in the rest of this document predate separate saves and activations. The measured build combined initial submission and publication, then used a review decision for updates. The historical tables retain the operation names and timings from those trials. Run the current workload for comparable measurements of saves, version details, activation, database growth and recovery on the versioned schema.

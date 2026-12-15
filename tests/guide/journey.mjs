@@ -28,7 +28,7 @@ try {
     )
   const webb = save('examples/webb', 'Through Webb’s eyes', field)
   assert.equal(webb.status, 'saved')
-  assert.equal(webb.live_revision, null)
+  assert.equal(webb.active_version, null)
   const saved = [
     save('tests/fixtures/field-guide', 'Night photography', field),
     save('tests/fixtures/scroll', 'Sky journal', field),
@@ -122,13 +122,13 @@ try {
   assert(!(await call('search_pages', { q: seed.private })).items.some((i) => i.id === page_id))
   await activate(first)
   assert((await call('search_pages', { q: seed.private })).items.some((i) => i.id === page_id))
-  const file = await call('read_page_files', { page_id, revision: 1, path: 'index.html' })
+  const file = await call('read_page_files', { page_id, version_no: 1, path: 'index.html' })
   assert.match(Buffer.from(file.data_base64, 'base64').toString(), /First observation/)
   const operation_id = crypto.randomUUID()
   const receipt = await call('create_version', {
     operation_id,
     page_id,
-    expected_revision: 1,
+    expected_active_version: 1,
     message: 'Verified in the field',
     files: [{ path: 'index.html', text: '<main>Observation complete</main>' }],
   })

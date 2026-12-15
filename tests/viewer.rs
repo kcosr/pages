@@ -91,7 +91,7 @@ async fn library_view_never_outlives_its_authority() {
         404
     );
     let ticket = view(&app, Some(&reader), "views", &target).await.unwrap();
-    assert_eq!(ticket["revision"], 1);
+    assert_eq!(ticket["version_no"], 1);
     assert_eq!(ticket["title"], "Atlas");
     assert_eq!(
         ticket["url"],
@@ -148,7 +148,7 @@ async fn library_view_never_outlives_its_authority() {
         &app,
         Some(&reader),
         "views",
-        &json!({"page_id":id(9),"revision":1}),
+        &json!({"page_id":id(9),"version_no":1}),
     )
     .await
     .unwrap();
@@ -256,19 +256,19 @@ async fn previews_close_on_activation_live_views_pin_bytes_and_snapshots_renew()
         &app,
         Some(&reader),
         "views",
-        &json!({"page_id":id(9),"revision":1}),
+        &json!({"page_id":id(9),"version_no":1}),
     )
     .await
     .unwrap();
     let proposal = execute(&app,&owner,"editor_save",
-        json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"expected_revision":1,
+        json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"expected_active_version":1,
                "files":[{"path":"index.html","text":"Atlas 2"},{"path":"images/étoile.txt","text":"star"}]}))
         .await.unwrap();
     let submission = json!({"submission_id":proposal["submission_id"]});
     let working = view(&app, Some(&owner), "views", &submission)
         .await
         .unwrap();
-    assert!(working["revision"].is_null());
+    assert!(working["version_no"].is_null());
     // This second editor can preview saved versions but cannot open private work.
     assert!(
         view(&app, Some(&reader), "views", &submission)
@@ -287,7 +287,7 @@ async fn previews_close_on_activation_live_views_pin_bytes_and_snapshots_renew()
     .unwrap();
     assert!(asset(&app, &path(&working, "index.html")).await.is_err());
     assert_eq!(saved["status"], "saved");
-    assert_eq!(saved["live_revision"], 1);
+    assert_eq!(saved["active_version"], 1);
     assert_eq!(saved["version_no"], 2);
     let preview = view(&app, Some(&reader), "views", &submission)
         .await
@@ -298,7 +298,7 @@ async fn previews_close_on_activation_live_views_pin_bytes_and_snapshots_renew()
             &app,
             Some(&reader),
             "views",
-            &json!({"page_id":id(9),"revision":2})
+            &json!({"page_id":id(9),"version_no":2})
         )
         .await
         .is_err()
@@ -335,27 +335,27 @@ async fn previews_close_on_activation_live_views_pin_bytes_and_snapshots_renew()
             .await
             .unwrap_err()
             .code,
-        "revision_changed"
+        "active_version_changed"
     );
     assert_eq!(
         view(&app, None, "renew", &renew(&live))
             .await
             .unwrap_err()
             .code,
-        "revision_changed"
+        "active_version_changed"
     );
     assert_eq!(
-        view(&app, None, "renew", &renew(&snapshot)).await.unwrap()["revision"],
+        view(&app, None, "renew", &renew(&snapshot)).await.unwrap()["version_no"],
         1
     );
     assert_eq!(
         view(&app, Some(&reader), "renew", &renew(&history))
             .await
-            .unwrap()["revision"],
+            .unwrap()["version_no"],
         1
     );
     let current = view(&app, None, "redeem", &public).await.unwrap();
-    assert_eq!(current["revision"], 2);
+    assert_eq!(current["version_no"], 2);
     let text = asset(&app, &path(&current, "images/%C3%A9toile.txt"))
         .await
         .unwrap();
@@ -364,7 +364,7 @@ async fn previews_close_on_activation_live_views_pin_bytes_and_snapshots_renew()
         &app,
         &owner,
         "withdraw_preview",
-        json!({"page_id":id(9),"revision":1}),
+        json!({"page_id":id(9),"version_no":1}),
     )
     .await
     .unwrap();
@@ -372,7 +372,7 @@ async fn previews_close_on_activation_live_views_pin_bytes_and_snapshots_renew()
         &app,
         &owner,
         "withdraw",
-        json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"revision":1,
+        json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"version_no":1,
         "reason":"Incorrect image","preconditions":preview["preconditions"]}),
     )
     .await

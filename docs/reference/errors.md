@@ -145,7 +145,7 @@ For conflicts, reload the current state and compare it with your planned change.
 
 | Action | Precondition | Example after someone activates v1, then v2, then v1 again |
 | --- | --- | --- |
-| Save a new version | Current active number, `expected_revision` | `--expected-active-version 1`. Use `none` before first activation. |
+| Save a new version | Current active number, `expected_active_version` | `--expected-active-version 1`. Use `none` before first activation. |
 | Activate a version | Current activation counter, `expected_activation` | `--expected-activation 3`. An agent's version must also have been saved against counter 3. |
 | Rename or move | Item's current `version` | Reload the item. Its concurrency value is independent of the active version and activation counter. |
 
@@ -163,13 +163,13 @@ For conflicts, reload the current state and compare it with your planned change.
 | `same_folder` | 409 | Choose a different destination or leave the item where it is. |
 | `transfer_blocked` | 409 | Resolve never-activated versions, working drafts, active uploads and nested Trash batches in the subtree before transferring it. |
 | `trash_empty` | 409 | Refresh Trash. There is nothing left to empty. |
-| `revision_conflict` | 409 | Preserve your changes, compare them with the active version and reapply them. A working draft can also be stale after a rollback. Save the reconciled draft against the current page before creating a version. |
+| `active_version_conflict` | 409 | Preserve your changes, compare them with the active version and reapply them. A working draft can also be stale after a rollback. Save the reconciled draft against the current page before creating a version. |
 | `version_changed` | 409 | Reload the specific working draft or version and verify its state and manifest hash. Check whether another session replaced the draft before saving or discarding. |
 | `activation_conflict` | 409 | Check whether the target is already active. If the counter changed, compare the selected version with the current page. An agent cannot activate a version based on an earlier counter, even after a rollback. Ask an editor to decide or save reconciled content as a new version. |
 | `activation_denied` | 403 | Agents may activate only a never-activated version saved by the same credential. Check `submit` and `activate`, current edit access and the nearest page, folder or project rule. Shared projects also require the site setting to allow agent activation. A person with edit access can activate an eligible version or roll back. |
 | `author_blocked` | 403 | A disabled or blocked author or a security revocation of the submitting credential prevents first activation. Resolve the block or have an authorized editor inspect the content and save a new version. Routine sign-out or token rotation leaves human activation available. |
-| `revision_changed` | 409 | Reload the viewer to open the current active version. |
-| `revision_unavailable` | 409 | Select an available version that has been active for the snapshot link. |
+| `active_version_changed` | 409 | Reload the viewer to open the current active version. |
+| `version_unavailable` | 409 | Select an available version that has been active for the snapshot link. |
 | `package_changed` | 409 | Reload the page and verify the selected package and target before retrying. |
 | `package_withdrawn` | 409 | Select a safe version or save a corrected package. Withdrawal applies to identical packages on the same page, including copies under other numbers. |
 | `index_changed` | 409 | Search indexing changed during the operation. Refresh and try again. |

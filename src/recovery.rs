@@ -52,12 +52,18 @@ impl Request {
 async fn impact(db: &mut PgConnection, project: Uuid) -> Result<Value> {
     // Counts only. A request or inspection never returns library paths or files.
     Ok(sqlx::query_scalar(
-        "WITH tree AS MATERIALIZED (SELECT id,kind FROM items WHERE project_id=$1)
+        "WITH tree AS MATERIALIZED (
+            SELECT id,kind FROM items i WHERE project_id=$1 AND
+              (listed OR EXISTS(SELECT FROM submissions s WHERE s.page_id=i.id AND s.version_no IS NOT NULL))
+        ), members AS (
+            SELECT principal_id FROM project_members WHERE project_id=$1
+            UNION SELECT owner_id FROM projects WHERE id=$1 AND shared
+        )
         SELECT jsonb_build_object(
             'pages',(SELECT count(*) FROM tree WHERE kind='page'),
             'folders',(SELECT count(*) FROM tree WHERE kind='folder'),
             'publications',(SELECT count(*) FROM publications WHERE page_id IN (SELECT id FROM tree)),
-            'memberships',(SELECT count(*) FROM project_members WHERE project_id=$1),
+            'memberships',(SELECT count(*) FROM members),
             'item_grants',(SELECT count(*) FROM item_grants WHERE item_id IN (SELECT id FROM tree)),
             'active_links',(SELECT count(*) FROM share_links WHERE revoked_at IS NULL
                 AND (expires_at IS NULL OR expires_at>clock_timestamp()) AND page_id IN (SELECT id FROM tree)))"
@@ -73,7 +79,10 @@ pub async fn run(db: &mut PgConnection, actor: &Actor, op: &str, input: &Value) 
         }
         let items: Vec<Value> = sqlx::query_scalar(
             "SELECT jsonb_build_object('project_id',p.id,'name',p.name,'owner_id',p.owner_id,
-                'shared',p.shared,'owner_version',o.version,'owner_display_name',o.display_name,
+                'shared',p.shared,'owner_version',o.version,
+                'owners',(SELECT jsonb_agg(jsonb_build_object('id',pr.id,'display_name',pr.display_name,
+                            'disabled',true) ORDER BY pr.id)
+                  FROM project_owners own JOIN principals pr ON pr.id=own.user_id WHERE own.project_id=p.id),
                 'access_version',p.access_version,'tree_version',p.tree_version)
              FROM projects p JOIN principals o ON o.id=p.owner_id
              WHERE NOT EXISTS (
@@ -94,12 +103,14 @@ pub async fn run(db: &mut PgConnection, actor: &Actor, op: &str, input: &Value) 
     let req: Request = parse(input)?;
     req.validate()?;
     // The shared operation wrapper owns the site lock. Lock the selected project
-    // and bind both identities and the requester's credential generation here.
-    let issued:Option<(Uuid,DateTime<Utc>)>=sqlx::query_as(
-        r#"INSERT INTO recovery_requests(project_id,requested_by,old_owner_id,new_owner_id,kind,
+    // and capture the full Owner set and requester's credential generation here.
+    let issued:Option<(Uuid,DateTime<Utc>,Vec<Uuid>)>=sqlx::query_as(
+        r#"INSERT INTO recovery_requests(project_id,requested_by,old_owner_id,old_owner_ids,new_owner_id,kind,
             reason,"authorization",owner_version,owner_security_version,new_owner_version,
             new_owner_security_version,requester_security_version,access_version,tree_version,expires_at)
-        SELECT p.id,requester.id,old.id,recipient.id,$5,$6,$7,old.version,old_account.security_version,
+        SELECT p.id,requester.id,old.id,
+            ARRAY(SELECT user_id FROM project_owners WHERE project_id=p.id ORDER BY user_id),
+            recipient.id,$5,$6,$7,old.version,old_account.security_version,
             recipient.version,next_account.security_version,requester.security_version,
             p.access_version,p.tree_version,clock_timestamp()+interval '24 hours'
         FROM projects p JOIN principals old ON old.id=p.owner_id
@@ -120,17 +131,17 @@ pub async fn run(db: &mut PgConnection, actor: &Actor, op: &str, input: &Value) 
           AND EXISTS(SELECT FROM site WHERE multi_user)
           AND EXISTS(SELECT FROM effective_principals(recipient.id) WHERE id=recipient.id)
           AND EXISTS(SELECT FROM effective_principals(requester.id) WHERE id=requester.id)
-        FOR UPDATE OF p RETURNING id, expires_at"#,
+        FOR UPDATE OF p RETURNING id, expires_at, old_owner_ids"#,
     ).bind(req.project_id).bind(actor.user_id).bind(req.owner_id).bind(req.new_owner_id)
        .bind(&req.kind).bind(req.reason.trim()).bind(req.authorization.as_deref().map(str::trim))
        .bind(req.owner_version).bind(req.access_version).bind(req.tree_version).bind(actor.credential_id)
        .fetch_optional(&mut *db).await?;
-    let (id, expires) = issued.ok_or_else(stale)?;
+    let (id, expires, former) = issued.ok_or_else(stale)?;
     let effect = impact(db, req.project_id).await?;
     sqlx::query("INSERT INTO audit_events(actor_id,credential_id,event,project_id,details)
         VALUES($1,$2,'recovery.requested',$3,$4)")
         .bind(actor.user_id).bind(actor.credential_id).bind(req.project_id)
-        .bind(json!({"request_id":id,"kind":req.kind,"old_owner_id":req.owner_id,"new_owner_id":req.new_owner_id}))
+        .bind(json!({"request_id":id,"kind":req.kind,"old_owner_ids":former,"new_owner_id":req.new_owner_id}))
         .execute(db).await?;
     Ok(
         json!({"id":id,"project_id":req.project_id,"state":"pending","expires_at":expires,"impact":effect}),
@@ -148,7 +159,7 @@ fn stale() -> Error {
 struct Review {
     project_id: Uuid,
     requested_by: Uuid,
-    old_owner_id: Uuid,
+    old_owner_ids: Vec<Uuid>,
     new_owner_id: Uuid,
     kind: String,
     reason: String,
@@ -162,9 +173,10 @@ struct Review {
 
 async fn review(db: &mut PgConnection, id: Uuid) -> Result<Review> {
     sqlx::query_as(
-        r#"SELECT r.project_id,r.requested_by,r.old_owner_id,r.new_owner_id,r.kind,r.reason,
+        r#"SELECT r.project_id,r.requested_by,r.old_owner_ids,r.new_owner_id,r.kind,r.reason,
           r."authorization",r.expires_at,r.state,r.decided_by,r.decided_at,
           (p.owner_id=r.old_owner_id AND p.tree_version=r.tree_version AND p.access_version=r.access_version
+           AND r.old_owner_ids=ARRAY(SELECT user_id FROM project_owners WHERE project_id=p.id ORDER BY user_id)
            AND old.version=r.owner_version AND old_account.security_version=r.owner_security_version
            AND NOT EXISTS (
                SELECT FROM project_owners own JOIN principals pr ON pr.id=own.user_id
@@ -185,17 +197,11 @@ async fn review(db: &mut PgConnection, id: Uuid) -> Result<Review> {
     ).bind(id).fetch_optional(db).await?.ok_or_else(Error::missing)
 }
 
-async fn reassign(db: &mut PgConnection, request: &Review) -> Result<Vec<Uuid>> {
+async fn reassign(db: &mut PgConnection, request: &Review) -> Result<()> {
     // Team grants survive except for those naming departed owners.
     // A personal library converted to a new team starts without any grants.
     let convert = request.kind == "convert";
     let project = request.project_id;
-    let former: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM project_owners WHERE project_id=$1 ORDER BY user_id",
-    )
-    .bind(project)
-    .fetch_all(&mut *db)
-    .await?;
     sqlx::query("DELETE FROM project_members WHERE project_id=$1 AND principal_id=$2")
         .bind(project)
         .bind(request.new_owner_id)
@@ -214,7 +220,7 @@ async fn reassign(db: &mut PgConnection, request: &Review) -> Result<Vec<Uuid>> 
         sqlx::query(sql)
             .bind(project)
             .bind(convert)
-            .bind(&former)
+            .bind(&request.old_owner_ids)
             .execute(&mut *db)
             .await?;
     }
@@ -226,18 +232,31 @@ async fn reassign(db: &mut PgConnection, request: &Review) -> Result<Vec<Uuid>> 
     ] {
         sqlx::query(sql).bind(project).execute(&mut *db).await?;
     }
+    if convert {
+        // Personal activation rules do not carry over to a team, even for
+        // unlisted or trashed items that could become visible later.
+        sqlx::query(
+            "UPDATE items SET agent_activation='inherit'
+             WHERE project_id=$1 AND agent_activation<>'inherit'",
+        )
+        .bind(project)
+        .execute(&mut *db)
+        .await?;
+    }
     sqlx::query(
         "UPDATE projects SET owner_id=$2,shared=true,suspended_at=NULL,suspension_reason=NULL,
+        agent_activation=CASE WHEN $3 THEN 'human' ELSE agent_activation END,
         tree_version=tree_version+1,access_version=access_version+1 WHERE id=$1",
     )
     .bind(project)
     .bind(request.new_owner_id)
+    .bind(convert)
     .execute(&mut *db)
     .await?;
     sqlx::query("UPDATE site SET access_version=access_version+1")
         .execute(db)
         .await?;
-    Ok(former)
+    Ok(())
 }
 
 fn operator_digest() -> Result<Vec<u8>> {
@@ -344,12 +363,8 @@ pub async fn decide(pool: &PgPool, action: &str, id: Uuid) -> Result<Value> {
     .await?
     .ok_or_else(Error::forbidden)?;
     let request = review(&mut tx, id).await?;
-    if [
-        request.requested_by,
-        request.new_owner_id,
-        request.old_owner_id,
-    ]
-    .contains(&operator)
+    if [request.requested_by, request.new_owner_id].contains(&operator)
+        || request.old_owner_ids.contains(&operator)
     {
         return Err(Error::forbidden());
     }
@@ -367,12 +382,11 @@ pub async fn decide(pool: &PgPool, action: &str, id: Uuid) -> Result<Value> {
         _ => return Err(Error::bad("Choose inspect, apply or reject.")),
     };
     let mut result = json!({"id":id,"project_id":request.project_id,"state":next.unwrap_or(&request.state),
-        "kind":request.kind,"requested_by":request.requested_by,"old_owner_id":request.old_owner_id,
+        "kind":request.kind,"requested_by":request.requested_by,"old_owner_ids":request.old_owner_ids,
         "new_owner_id":request.new_owner_id,"expires_at":request.expires_at});
-    let mut former = Vec::new();
     if let Some(state) = next {
         if state == "applied" {
-            former = reassign(&mut tx, &request).await?;
+            reassign(&mut tx, &request).await?;
         }
         let updated = sqlx::query(
             "UPDATE recovery_requests SET state=$2,decided_by=$3,decided_at=clock_timestamp()
@@ -396,15 +410,16 @@ pub async fn decide(pool: &PgPool, action: &str, id: Uuid) -> Result<Value> {
         result["decided_by"] = json!(request.decided_by);
         result["decided_at"] = json!(request.decided_at);
     }
-    let mut evidence = json!({"request_id":id,"kind":request.kind,"old_owner_id":request.old_owner_id,
+    let mut evidence = json!({"request_id":id,"kind":request.kind,"old_owner_ids":request.old_owner_ids,
         "new_owner_id":request.new_owner_id,"requested_by":request.requested_by});
     if next == Some("applied") {
         evidence["target_kind"] = json!("project");
         evidence["target_id"] = json!(request.project_id);
         evidence["added"] = json!([{"principal_id":request.new_owner_id,"role":"owner"}]);
         evidence["removed"] = Value::Array(
-            former
-                .into_iter()
+            request
+                .old_owner_ids
+                .iter()
                 .map(|id| json!({"principal_id":id,"role":"owner"}))
                 .collect(),
         );
