@@ -1,0 +1,7 @@
+# Local browser and a loopback-only TLS termination point for production.
+management_origin = "http://localhost:3000"
+management_bind = "127.0.0.1:3000"
+content_origin = "http://127.0.0.1:3001"
+content_bind = "127.0.0.1:3001"
+health_bind = "127.0.0.1:3002"
+pool_size = 8

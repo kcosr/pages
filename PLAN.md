@@ -1,6 +1,6 @@
 # Pages implementation plan
 
-15 December 2026 · Proposed build sequence · **Implementation has not started**
+15 December 2026 · Proposed build sequence · **Implementation in progress**
 
 [Product requirements](DESIGN.md) · [README and illustrated guide](design/documentation.md) · [HTTP and CLI contracts](design/interfaces.md) · [Publishing and MCP](design/publishing.md) · [Identity and access](design/access.md) · [Storage](design/storage.md) · [Reuse candidates](design/reuse.md)
 

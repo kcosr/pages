@@ -1,0 +1,1923 @@
+{
+  "credentials": [
+    "session",
+    "direct_agent",
+    "broker_agent"
+  ],
+  "operations": [
+    {
+      "description": "List accessible projects, including My pages. Continue with next_cursor.",
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "viewer",
+      "name": "list_projects",
+      "output_schema": {
+        "properties": {
+          "items": {
+            "items": {
+              "properties": {
+                "access_version": {
+                  "type": "integer"
+                },
+                "allowed_actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "personal",
+                    "shared"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "owner_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "tree_version": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "path": "/projects",
+      "scope": "browse",
+      "write": false
+    },
+    {
+      "description": "Browse a project root by project_id, a folder by parent_id, or direct shares with shared=true.",
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "parent_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shared": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "viewer",
+      "name": "list_items",
+      "output_schema": {
+        "properties": {
+          "items": {
+            "items": {
+              "properties": {
+                "allowed_actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "changed_at": {
+                  "type": "string"
+                },
+                "excerpt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "live_no": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "match_reason": {
+                  "type": "string"
+                },
+                "parent_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "items": {
+                    "properties": {
+                      "id": {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "kind",
+                      "title"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "role": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "path": "/items",
+      "scope": "browse",
+      "write": false
+    },
+    {
+      "description": "Search authorized titles. Set include_text to search indexed published text when enabled.",
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_text": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "all",
+              "folder",
+              "page",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "project_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "q": {
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "library",
+              "project",
+              "folder",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "q"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "viewer",
+      "name": "search_pages",
+      "output_schema": {
+        "properties": {
+          "items": {
+            "items": {
+              "properties": {
+                "allowed_actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "changed_at": {
+                  "type": "string"
+                },
+                "excerpt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "live_no": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "match_reason": {
+                  "type": "string"
+                },
+                "parent_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "items": {
+                    "properties": {
+                      "id": {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "kind",
+                      "title"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "role": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "path": "/search",
+      "scope": "browse",
+      "write": false
+    },
+    {
+      "description": "Read visible metadata and current revision by stable page ID.",
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_id"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "viewer",
+      "name": "get_page",
+      "output_schema": {
+        "properties": {
+          "allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changed_at": {
+            "type": "string"
+          },
+          "excerpt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "live_no": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "match_reason": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "items": {
+              "properties": {
+                "id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "path": "/pages/{page_id}",
+      "scope": "browse",
+      "write": false
+    },
+    {
+      "description": "List publication history for this page.",
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_id"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "contributor",
+      "name": "list_revisions",
+      "output_schema": {
+        "properties": {
+          "items": {
+            "items": {
+              "properties": {
+                "message": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "published_at": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer"
+                },
+                "submission_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "withdrawn": {
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "path": "/pages/{page_id}/revisions",
+      "scope": "source",
+      "write": false
+    },
+    {
+      "description": "List a published manifest or read a file by path and byte offset at one revision.",
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page_id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "contributor",
+      "name": "read_page_files",
+      "output_schema": {
+        "oneOf": [
+          {
+            "properties": {
+              "files": {
+                "items": {
+                  "properties": {
+                    "media_type": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "size",
+                    "sha256",
+                    "media_type"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "manifest_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "manifest_hash",
+              "files"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data_base64": {
+                "type": "string"
+              },
+              "media_type": {
+                "type": "string"
+              },
+              "next_offset": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path",
+              "offset",
+              "data_base64",
+              "next_offset"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "path": "/pages/{page_id}/files",
+      "scope": "source",
+      "write": false
+    },
+    {
+      "description": "Reserve an upload using a sorted manifest of paths, sizes and lowercase SHA-256 digests.",
+      "idempotency": "operation_id",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "manifest": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "size": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "path",
+                "size",
+                "sha256"
+              ],
+              "type": "object"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "parent_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_page_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "operation_id",
+          "manifest"
+        ],
+        "type": "object"
+      },
+      "method": "POST",
+      "minimum_role": "contributor",
+      "name": "start_upload",
+      "output_schema": {
+        "properties": {
+          "chunk_size": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "manifest_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received_chunks": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "sealed": {
+            "type": "boolean"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id"
+        ],
+        "type": "object"
+      },
+      "path": "/uploads",
+      "scope": "submit",
+      "write": true
+    },
+    {
+      "description": "Inspect this credential's upload and received chunk indexes.",
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "contributor",
+      "name": "get_upload",
+      "output_schema": {
+        "properties": {
+          "chunk_size": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "manifest_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received_chunks": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "sealed": {
+            "type": "boolean"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id"
+        ],
+        "type": "object"
+      },
+      "path": "/uploads/{upload_id}",
+      "scope": "submit",
+      "write": false
+    },
+    {
+      "description": "Write a zero-based chunk of concatenated manifest bytes as base64. Repeat only identical bytes.",
+      "idempotency": "upload_id+index",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "data_base64": {
+            "type": "string"
+          },
+          "index": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id",
+          "index",
+          "data_base64"
+        ],
+        "type": "object"
+      },
+      "method": "PUT",
+      "minimum_role": "contributor",
+      "name": "put_upload_chunk",
+      "output_schema": {
+        "properties": {
+          "chunk_size": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "manifest_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received_chunks": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "sealed": {
+            "type": "boolean"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id"
+        ],
+        "type": "object"
+      },
+      "path": "/uploads/{upload_id}/chunks/{index}",
+      "scope": "submit",
+      "write": true
+    },
+    {
+      "description": "Verify the staged package for a single submission.",
+      "idempotency": "operation_id",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "upload_id"
+        ],
+        "type": "object"
+      },
+      "method": "POST",
+      "minimum_role": "contributor",
+      "name": "seal_upload",
+      "output_schema": {
+        "properties": {
+          "chunk_size": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "manifest_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "received_chunks": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "sealed": {
+            "type": "boolean"
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "upload_id"
+        ],
+        "type": "object"
+      },
+      "path": "/uploads/{upload_id}/seal",
+      "scope": "submit",
+      "write": true
+    },
+    {
+      "description": "Create a page from files or a sealed upload. Check status before reporting publication.",
+      "idempotency": "operation_id",
+      "input_schema": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "files"
+            ]
+          },
+          {
+            "required": [
+              "upload_id"
+            ]
+          }
+        ],
+        "properties": {
+          "draft_only": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "Full package, up to 48 KiB decoded. Use files or upload_id exclusively.",
+            "items": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data_base64": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "data_base64"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "parent_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "method": "POST",
+      "minimum_role": "contributor",
+      "name": "create_page",
+      "output_schema": {
+        "properties": {
+          "base_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "live_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "manifest_hash": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "published_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "review_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "published"
+            ]
+          },
+          "submission_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "viewer_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "operation_id",
+          "page_id",
+          "submission_id",
+          "status",
+          "live_revision",
+          "published_revision",
+          "viewer_url",
+          "review_url"
+        ],
+        "type": "object"
+      },
+      "path": "/pages",
+      "scope": "submit",
+      "write": true
+    },
+    {
+      "description": "Submit a complete replacement. Pending drafts leave the live revision unchanged.",
+      "idempotency": "operation_id",
+      "input_schema": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "files"
+            ]
+          },
+          {
+            "required": [
+              "upload_id"
+            ]
+          }
+        ],
+        "properties": {
+          "draft_only": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expected_revision": {
+            "description": "Required live revision. Use null only before the first publication.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "Full package, up to 48 KiB decoded. Use files or upload_id exclusively.",
+            "items": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data_base64": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "data_base64"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "page_id",
+          "expected_revision"
+        ],
+        "type": "object"
+      },
+      "method": "POST",
+      "minimum_role": "contributor",
+      "name": "update_page",
+      "output_schema": {
+        "properties": {
+          "base_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "live_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "manifest_hash": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "published_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "review_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "published"
+            ]
+          },
+          "submission_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "viewer_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "operation_id",
+          "page_id",
+          "submission_id",
+          "status",
+          "live_revision",
+          "published_revision",
+          "viewer_url",
+          "review_url"
+        ],
+        "type": "object"
+      },
+      "path": "/pages/{page_id}/submissions",
+      "scope": "submit",
+      "write": true
+    },
+    {
+      "description": "Propose an earlier publication as a new revision, subject to the current review policy.",
+      "idempotency": "operation_id",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "draft_only": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expected_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation_id",
+          "page_id",
+          "revision",
+          "expected_revision"
+        ],
+        "type": "object"
+      },
+      "method": "POST",
+      "minimum_role": "manager",
+      "name": "restore_revision",
+      "output_schema": {
+        "properties": {
+          "base_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "live_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "manifest_hash": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "published_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "review_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "published"
+            ]
+          },
+          "submission_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "viewer_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {},
+            "type": "array"
+          }
+        },
+        "required": [
+          "operation_id",
+          "page_id",
+          "submission_id",
+          "status",
+          "live_revision",
+          "published_revision",
+          "viewer_url",
+          "review_url"
+        ],
+        "type": "object"
+      },
+      "path": "/pages/{page_id}/restores",
+      "scope": "source+submit",
+      "write": true
+    },
+    {
+      "description": "Check current status of an authorized submission.",
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "submission_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "submission_id"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "contributor",
+      "name": "get_submission",
+      "output_schema": {
+        "properties": {
+          "base_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "live_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "manifest_hash": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "published_revision": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "review_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "submission_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "viewer_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "page_id",
+          "submission_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "path": "/submissions/{submission_id}",
+      "scope": "submit",
+      "write": false
+    },
+    {
+      "description": "Look up the original receipt by operation ID before retrying an uncertain write.",
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "contributor",
+      "name": "get_operation",
+      "output_schema": {
+        "anyOf": [
+          {
+            "properties": {
+              "base_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "live_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "manifest_hash": {
+                "type": "string"
+              },
+              "message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "operation_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "page_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "published_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "review_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "review_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "published"
+                ]
+              },
+              "submission_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "viewer_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "warnings": {
+                "items": {},
+                "type": "array"
+              }
+            },
+            "required": [
+              "operation_id",
+              "page_id",
+              "submission_id",
+              "status",
+              "live_revision",
+              "published_revision",
+              "viewer_url",
+              "review_url"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "parent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "project_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "title"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "chunk_size": {
+                "type": "integer"
+              },
+              "expires_at": {
+                "type": "string"
+              },
+              "manifest_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "received_chunks": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "sealed": {
+                "type": "boolean"
+              },
+              "total_bytes": {
+                "type": "integer"
+              },
+              "upload_id": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "upload_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "removed"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "path": "/operations/{operation_id}",
+      "scope": "submit|organize",
+      "write": false
+    },
+    {
+      "description": "Create one folder under an authorized project root or folder.",
+      "idempotency": "operation_id",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "parent_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "method": "POST",
+      "minimum_role": "manager",
+      "name": "create_folder",
+      "output_schema": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "path": "/folders",
+      "scope": "organize",
+      "write": true
+    }
+  ],
+  "version": 1
+}

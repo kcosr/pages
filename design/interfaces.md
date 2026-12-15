@@ -18,7 +18,7 @@ Use one `pages` executable and one authoritative configuration. The service acco
 
 Serve API and UI on the management origin. Resolve the content listener only to `GET` or `HEAD /v/{ticket}/{path}`. Optionally restrict agent ingress with a separate authenticated Broker listener. Refuse management cookies on agent endpoints. Never trust a client-supplied Host or forwarded header to choose a tenant, callback, origin or privileged identity.
 
-**Operational commands.** Provide `pages config check`, `pages db migrate`, `pages db verify`, `pages admin bootstrap`, `pages admin recovery`, `pages serve` and `pages search rebuild`. Restrict the database and bootstrap commands to operators. Expose process-only liveness and dependency-aware readiness on a private listener. Return build identity, migration version and dependency state to administrators without connection details or secrets.
+**Operational commands.** Provide `pages config check`, `pages db migrate`, `pages db verify`, `pages admin bootstrap`, `pages admin recovery`, `pages serve` and `pages admin rebuild-search`. Restrict the database and bootstrap commands to operators. Expose process-only liveness and dependency-aware readiness on a private listener. Return build identity, migration version and dependency state to administrators without connection details or secrets.
 
 **Installation mode.** Use [single-user mode](access.md#single-user-mode) by default. All instances read `site.multi_user` from the same database. Restrict these actions to the operator channel.
 

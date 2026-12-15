@@ -1,0 +1,129 @@
+import { useEffect, useRef, useState, useId, type ReactNode, type ButtonHTMLAttributes } from 'react'
+import { CircleAlert, Check, X, Copy, ChevronDown, CircleHelp } from 'lucide-react'
+import { Failure, get, microsoftStart, type List } from './api'
+
+export function IconButton({label, children, ...props}: ButtonHTMLAttributes<HTMLButtonElement> & {label: string}) {
+  return <button type="button" className="icon" aria-label={label} title={label} {...props}>{children}</button>
+}
+
+export function HelpLink({article}: {article: string}) {
+  return <a className="inline help-link" target="_blank" rel="noreferrer" href={'/help/' + article} title="Open guide in another tab"><CircleHelp />Help</a>
+}
+
+export function ErrorNotice({error, retry}: {error: unknown, retry?: () => void}) {
+  if (!error) return null
+  return <div className="notice error" role="alert"><CircleAlert />
+    <div>{error instanceof Error ? error.message : String(error)}
+      {error instanceof Failure && error.code === 'microsoft_sign_in_required' &&
+        <p><a href={microsoftStart()}>Sign in with Microsoft again</a></p>}
+      {error instanceof Failure && error.requestId && <small>Request {error.requestId}</small>}
+    </div>
+    {retry && <button type="button" onClick={retry}>Try again</button>}
+  </div>
+}
+
+export function Busy({children = 'Loading…'}: {children?: ReactNode}) {
+  return <p role="status" className="muted busy">{children}</p>
+}
+
+export function Dialog({title, close, children, large, locked}: {
+  title: string, close: () => void, children: ReactNode, large?: boolean, locked?: boolean
+}) {
+  const id = useId()
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return <dialog className={large ? 'large' : ''} ref={ref} aria-labelledby={id}
+    onCancel={e => {e.preventDefault(); if (!locked) close()}}>
+    <header className="row"><h2 className="grow" id={id}>{title}</h2>
+      <IconButton label="Close dialog" disabled={locked} onClick={close}><X /></IconButton>
+    </header>
+    {children}
+  </dialog>
+}
+
+export function CopyValue({value, label}: {value: string, label: string}) {
+  const [message, setMessage] = useState('')
+  const ref = useRef<HTMLInputElement>(null)
+  return <div className="stack compact">
+    <div className="row">
+      <input className="grow mono" aria-label={label} ref={ref} value={value} readOnly onFocus={e => e.target.select()} />
+      <button type="button" className="border" onClick={async () => {
+        try {await navigator.clipboard.writeText(value); setMessage('Copied')}
+        catch {ref.current?.select(); setMessage('Copy the selected text manually.')}
+      }}>{message === 'Copied' ? <Check /> : <Copy />}Copy</button>
+    </div>
+    <small role="status">{message}</small>
+  </div>
+}
+
+export function useAction() {
+  const pending = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>()
+  async function run(callback: () => Promise<void>) {
+    if (pending.current) return
+    pending.current = true
+    setBusy(true)
+    setError(undefined)
+    try { await callback() }
+    catch (cause) { setError(cause) }
+    finally {pending.current = false; setBusy(false)}
+  }
+  return {run, busy, error, clear: () => setError(undefined)}
+}
+
+export function useDebounce(value: string, delay = 220) {
+  const [result, setResult] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setResult(value), delay)
+    return () => clearTimeout(timer)
+  }, [value, delay])
+  return result
+}
+
+export function useRead<T>(path: string | null, change = 0) {
+  const [state, setState] = useState<{path: string, data?: T, error?: unknown}>()
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    if (!path) return setState(undefined)
+    const abort = new AbortController()
+    get<T>(path, abort.signal).then(
+      data => {if (!abort.signal.aborted) setState({path, data})},
+      error => {if (!abort.signal.aborted) setState({path, error})},
+    )
+    return () => abort.abort()
+  }, [path, change, attempt])
+  const current = path && state?.path === path ? state : undefined
+  const retry = () => {setState(undefined); setAttempt(n => n+1)}
+  return {...current, retry, status: current?.error ? <ErrorNotice error={current.error} retry={retry} /> : path && !current?.data ? <Busy /> : null}
+}
+
+export function useList<T, Extra extends object = object>(path: string | null, change = 0) {
+  type Result = List<T> & Extra
+  const first = useRead<Result>(path, change)
+  const more = useAction()
+  const [rest, setRest] = useState<{base: Result, items:T[], next: string|null}>()
+  const base = first.data
+  const current = base === rest?.base ? rest : undefined
+  const next = current ? current.next : base?.next_cursor
+  const items = current?.items ?? base?.items ?? []
+  const load = () => more.run(async () => {
+    if (!next || !path || !base) return
+    const result = await get<Result>(path + (path.includes('?') ? '&' : '?') + 'cursor=' + encodeURIComponent(next))
+    setRest({base, items:[...items, ...result.items], next: result.next_cursor})
+  })
+  return {...first, items, more: next ? <><ErrorNotice error={more.error}/>
+    <button type="button" className="more" disabled={more.busy} onClick={load}><ChevronDown />{more.busy ? 'Loading…' : 'Show more'}</button></> : null}
+}
+
+export function shortDate(value?: string | null) {
+  return value ? new Intl.DateTimeFormat(undefined, {day:'numeric', month:'short', year:'numeric', hour:'numeric', minute:'2-digit'}).format(new Date(value)) : '—'
+}
+export function bytes(size: number) {
+  if (size < 1024) return size + ' B'
+  return size < 1048576 ? (size / 1024).toFixed(1) + ' KiB' : (size / 1048576).toFixed(1) + ' MiB'
+}
