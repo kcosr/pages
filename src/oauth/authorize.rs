@@ -15,44 +15,51 @@ use url::Url;
 use uuid::Uuid;
 
 pub(super) async fn start(State(app): State<App>, request: Request) -> Response {
-    if let Err(e) = admit(&app, request.headers()).await {
-        return response(Err(if e.status.as_u16() == 429 {
-            Error::new(
-                429,
-                "temporarily_unavailable",
-                "Too many authorization starts.",
-            )
-        } else {
-            e
-        }));
-    }
-    response(begin(&app, request.uri().query().unwrap_or_default()).await)
+    let result = match admit(&app, request.headers()).await {
+        Ok(user) => begin(&app, request.uri().query().unwrap_or_default(), user).await,
+        Err(e) if e.code == "rate_limited" => Err(Error::new(
+            429,
+            "temporarily_unavailable",
+            "Too many authorization starts.",
+        )),
+        Err(e) => Err(e),
+    };
+    response(result)
 }
 
-// The listener rejects client addresses unless supplied by the trusted proxy.
-// Unattributed loopback traffic shares one anonymous bucket. Even straddling
-// eleven rate windows, one anonymous source can occupy at most 330 of 1,024
-// slots. A signed-in person behind a busy address can still authorize an app.
-async fn admit(app: &App, h: &HeaderMap) -> Result<()> {
-    let source = h
+// A verified account has its own pending slots, so unrelated anonymous
+// traffic cannot block a signed-in person behind a shared address.
+async fn admit(app: &App, h: &HeaderMap) -> Result<Option<Uuid>> {
+    if let Ok(Some(_)) = crate::auth::cookie(h)
+        && let Ok(actor) = crate::auth::authenticate(app, h, false, "/api/v1").await
+        && actor.session
+    {
+        crate::auth::throttle(
+            &app.pool,
+            "oauth-signed-in",
+            &actor.user_id.to_string(),
+            10,
+            60,
+        )
+        .await?;
+        return Ok(Some(actor.user_id));
+    }
+    // Only an authenticated proxy can supply a source. Mapped addresses
+    // share their IPv4 bucket and rotating IPv6 identifiers share a /64.
+    let source = match h
         .get("x-pages-client-ip")
         .and_then(|ip| ip.to_str().ok()?.parse::<std::net::IpAddr>().ok())
-        .map_or_else(|| "local".to_owned(), |ip| ip.to_canonical().to_string());
-    match crate::auth::throttle(&app.pool, "oauth-authorization", &source, 30, 60).await {
-        Ok(_) => Ok(()),
-        Err(e) if e.code == "rate_limited" => {
-            if let Ok(Some(_)) = crate::auth::cookie(h)
-                && let Ok(a) = crate::auth::authenticate(app, h, false, "/api/v1").await
-                && a.session
-            {
-                crate::auth::throttle(&app.pool, "oauth-signed-in", &a.user_id.to_string(), 10, 60)
-                    .await?;
-                return Ok(());
-            }
-            Err(e)
-        }
-        Err(e) => Err(e),
-    }
+        .map(|ip| ip.to_canonical())
+    {
+        None => "local".to_owned(),
+        Some(std::net::IpAddr::V4(v)) => v.to_string(),
+        Some(std::net::IpAddr::V6(v)) => format!(
+            "{}/64",
+            std::net::Ipv6Addr::from(u128::from(v) & (u128::MAX << 64))
+        ),
+    };
+    crate::auth::throttle(&app.pool, "oauth-authorization", &source, 30, 60).await?;
+    Ok(None)
 }
 
 // RFC 8252 permits the ephemeral port selected by a native client to
@@ -128,7 +135,7 @@ fn callback(mut url: Url, issuer: &str, state: Option<&str>, result: (&str, &str
     url.into()
 }
 
-async fn begin(app: &App, query: &str) -> Result<Response> {
+async fn begin(app: &App, query: &str, initiated_by: Option<Uuid>) -> Result<Response> {
     let args = form(query.as_bytes())?;
     let issuer = &app.config.management_origin;
     let client_id = args
@@ -158,20 +165,30 @@ async fn begin(app: &App, query: &str) -> Result<Response> {
             );
         }
     };
-    // Bound anonymous state across workers even without a terminating proxy.
-    // Serialize only admission. Successful exchanges leave this window immediately.
-    sqlx::query("SELECT pg_advisory_xact_lock(170113,2)")
-        .execute(&mut *tx)
-        .await?;
+    // Serialize the count and insert within a single admission bucket.
+    // Anonymous callers cannot reserve slots in any account's bucket.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(170113,hashtext(coalesce($1::uuid::text,'anonymous')))",
+    )
+    .bind(initiated_by)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM oauth_requests WHERE id IN
         (SELECT id FROM oauth_requests WHERE redeemed_by IS NULL AND expires_at<=statement_timestamp()
         ORDER BY expires_at LIMIT 16 FOR UPDATE SKIP LOCKED)").execute(&mut *tx).await?;
-    let full: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM oauth_requests WHERE
-        redeemed_by IS NULL AND expires_at>statement_timestamp() OFFSET 1023)",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
+    let full: bool = if let Some(id) = initiated_by {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM oauth_requests WHERE
+          initiated_by=$1 AND redeemed_by IS NULL AND expires_at>statement_timestamp() OFFSET 31)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM oauth_requests WHERE
+          initiated_by IS NULL AND redeemed_by IS NULL AND expires_at>statement_timestamp() OFFSET 1023)")
+          .fetch_one(&mut *tx).await?
+    };
     if full {
         return Err(Error::new(
             429,
@@ -182,8 +199,8 @@ async fn begin(app: &App, query: &str) -> Result<Response> {
     let binding = secret();
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO oauth_requests
-        (client_id,redirect_uri,resource,scopes,state,challenge,browser_hash,expires_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,statement_timestamp()+interval '10 minutes') RETURNING id",
+        (client_id,redirect_uri,resource,scopes,state,challenge,browser_hash,initiated_by,expires_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,statement_timestamp()+interval '10 minutes') RETURNING id",
     )
     .bind(client_id)
     .bind(redirect)
@@ -192,6 +209,7 @@ async fn begin(app: &App, query: &str) -> Result<Response> {
     .bind(state)
     .bind(params.challenge)
     .bind(digest(binding.as_bytes()))
+    .bind(initiated_by)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -267,11 +285,12 @@ pub(super) async fn consent(
         "SELECT r.client_id,c.name,c.client_secret_hash IS NOT NULL AS confidential,
             r.redirect_uri,r.resource,r.scopes,r.state,r.expires_at
         FROM oauth_requests r JOIN oauth_clients c ON c.client_id=r.client_id
-        WHERE r.id=$1 AND r.browser_hash=$2 AND r.code_hash IS NULL AND c.enabled
+        WHERE r.id=$1 AND r.browser_hash=$2 AND (r.initiated_by IS NULL OR r.initiated_by=$3) AND r.code_hash IS NULL AND c.enabled
         AND r.expires_at>statement_timestamp() FOR UPDATE OF r",
     )
     .bind(id)
     .bind(binding)
+    .bind(a.user_id)
     .fetch_one(&mut *db)
     .await?;
     if !super::resource_allowed(&issuer, &row.resource) {

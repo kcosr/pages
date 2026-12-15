@@ -23,7 +23,13 @@ async function signIn(page, env) {
       if (!line.startsWith(env.PAGES_URL + '/oauth/authorize?')) continue
       await page.goto(line).catch(() => assert.fail('CLI authorization page did not load'))
       await page.getByRole('heading', { name: 'Connect Pages CLI to Pages?' }).waitFor()
+      const callback = new URL(new URL(line).searchParams.get('redirect_uri'))
       await page.getByRole('button', { name: 'Allow access' }).click()
+      // The CLI can finish its exchange before Chromium commits the callback.
+      // Wait for both before navigating to the submission in this same tab.
+      await page
+        .waitForURL((url) => url.origin === callback.origin && url.pathname === callback.pathname)
+        .catch(() => assert.fail('The CLI callback did not load'))
       const login = await completed
       assert(login?.logged_in && login.origin === env.PAGES_URL, 'CLI authorization failed')
       return

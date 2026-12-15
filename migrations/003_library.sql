@@ -149,19 +149,21 @@ CREATE TABLE oauth_requests (
     state text,
     challenge hash32 NOT NULL,
     browser_hash hash32 NOT NULL,
+    initiated_by uuid REFERENCES users,
     expires_at timestamptz NOT NULL,
     code_hash hash32 UNIQUE,
     user_id uuid REFERENCES users,
     security_version bigint,
     project_ids uuid[],
     redeemed_by uuid REFERENCES credentials,
+    CHECK (initiated_by IS NULL OR user_id IS NULL OR initiated_by=user_id),
     CHECK ((code_hash IS NULL AND user_id IS NULL AND security_version IS NULL AND project_ids IS NULL AND redeemed_by IS NULL)
         OR (code_hash IS NOT NULL AND user_id IS NOT NULL AND security_version IS NOT NULL
             AND project_ids IS NOT NULL AND cardinality(project_ids) BETWEEN 1 AND 100))
 );
 CREATE INDEX oauth_request_expiry ON oauth_requests(expires_at);
 CREATE INDEX oauth_request_client ON oauth_requests(client_id);
-CREATE INDEX oauth_pending ON oauth_requests(expires_at) WHERE redeemed_by IS NULL;
+CREATE INDEX oauth_pending ON oauth_requests(initiated_by,expires_at) WHERE redeemed_by IS NULL;
 
 -- A credential is one consent grant. Refresh rotates both secrets without
 -- changing the attribution of submissions or ownership of an upload.

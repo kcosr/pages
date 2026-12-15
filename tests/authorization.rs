@@ -695,8 +695,50 @@ async fn anonymous_loopback_cannot_exhaust_consent_or_lock_out_signed_in_users()
         .await
         .unwrap();
     assert_eq!(occupied, 330);
-    for _ in 0..10 {
-        send(start(&s, &params).header("cookie", SESSION), 303).await;
+    let signed = digest(b"pages/oauth-signed-in/00000000-0000-0000-0000-000000000001");
+    let signed_request = || start(&s, &params).header("cookie", SESSION);
+    for round in 0..4 {
+        sqlx::query("UPDATE rate_windows SET opens_at=now() WHERE bucket=$1")
+            .bind(&signed)
+            .execute(&s.pg.owner)
+            .await
+            .unwrap();
+        for _ in 0..if round < 3 { 10 } else { 2 } {
+            send(signed_request(), 303).await;
+        }
+        send(signed_request(), 429).await;
     }
-    send(start(&s, &params).header("cookie", SESSION), 429).await;
+    sqlx::query("INSERT INTO credentials(user_id,kind,label,secret_hash,security_version,csrf_hash,expires_at)
+        VALUES ($1,'session','Member',sha256('another'),1,sha256('csrf'),now()+interval '1 hour')")
+        .bind(Uuid::from_u128(2)).execute(&s.pg.runtime).await.unwrap();
+    let reply = send(
+        start(&s, &params).header("cookie", "__Host-pages=another"),
+        303,
+    )
+    .await;
+    let path = reply.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .strip_prefix("/authorize/")
+        .unwrap();
+    let cookie = reply.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let preview = || {
+        s.client
+            .get(format!("{}/api/v1/oauth/requests/{path}", s.public))
+    };
+    send(
+        preview().header("cookie", format!("{SESSION}; {cookie}")),
+        404,
+    )
+    .await;
+    send(
+        preview().header("cookie", format!("__Host-pages=another; {cookie}")),
+        200,
+    )
+    .await;
 }

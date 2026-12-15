@@ -847,7 +847,7 @@ async fn restore(original: &Postgres, setup: &Installation) -> Postgres {
 
 // The browser returns to a different worker for consent. The client and
 // user need no affinity for refresh, publication checks or revocation.
-async fn oauth_on_two_workers(a: &Node, b: &Node, owner: &Auth, project: &str) {
+async fn oauth_on_two_workers(a: &Node, b: &Node, owner: &Auth, project: &str, db: &sqlx::PgPool) {
     let Auth::Browser { cookie, csrf } = owner else {
         panic!()
     };
@@ -872,11 +872,35 @@ async fn oauth_on_two_workers(a: &Node, b: &Node, owner: &Auth, project: &str) {
                 ("code_challenge", &challenge),
             ])
     };
-    for _ in 0..30 {
-        expect(start(b, "192.0.2.10"), 303).await;
+    // Fill all anonymous slots with four independent sources. Advance
+    // just the rate windows, preserving the ten-minute request lifetime.
+    let mut remaining = 1024;
+    for round in 0..9 {
+        if round > 0 {
+            sqlx::query("UPDATE rate_windows SET opens_at=now()")
+                .execute(db)
+                .await
+                .unwrap();
+        }
+        for ip in [
+            "192.0.2.10",
+            "2001:db8:12:34::1",
+            "192.0.2.12",
+            "192.0.2.13",
+        ] {
+            for _ in 0..remaining.min(30) {
+                expect(start(b, ip), 303).await;
+                remaining -= 1;
+            }
+        }
+        if round == 0 {
+            expect(start(a, "::ffff:192.0.2.10"), 429).await;
+            expect(start(a, "2001:db8:12:34:aaaa::2"), 429).await;
+        }
     }
-    expect(start(a, "::ffff:192.0.2.10"), 429).await;
-    let begin = response(start(a, "192.0.2.20")).await;
+    assert_eq!(remaining, 0);
+    expect(start(a, "192.0.2.20"), 429).await;
+    let begin = response(start(a, "192.0.2.20").header("cookie", cookie)).await;
     assert_eq!(begin.status(), 303);
     let id = begin.headers()["location"]
         .to_str()
@@ -965,7 +989,7 @@ async fn two_processes_share_authority_survive_loss_and_recover() {
     let project = field(&session, "project_id");
     assert_eq!(session["multi_user"], false);
     assert_eq!(b.get(&owner, "/session").await["project_id"], project);
-    oauth_on_two_workers(&a, &b, &owner, project).await;
+    oauth_on_two_workers(&a, &b, &owner, project, &pg.runtime).await;
     a.settings(&owner, false).await;
     let (agent, token_id) = b.token(&owner, project).await;
     let created = staged_publication(&a, &b, &agent, project).await;
