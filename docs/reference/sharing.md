@@ -10,7 +10,7 @@ A project owns a tree. Each person has a private **My pages** root. A team proje
 
 | Endpoint | Request and result |
 | --- | --- |
-| `GET /principals?q=astro&item_id={id}` | Owners supply one active item or shared `project_id`. Only administrators can omit both for user management. Search 2–200 characters of a display name. Returns up to 12 eligible matches with `id`, `kind` and `display_name`. Local login names are private. |
+| `GET /principals?q=astro&item_id={id}` | Owners supply one active item or shared `project_id`. Only administrators can omit both for user management. Search 2–200 characters of a display name. Returns up to 12 eligible matches with `id`, `kind` and `display_name`. Local login names are private. Lookup limits across replicas are 30 requests per session per minute and 120 per person per ten minutes. |
 | `POST /projects` | Administrator provides `name` and an enabled person's `owner_id`. Returns project ID and versions. |
 | `PATCH /projects/{id}` | Team owner supplies `name` and `access_version`. |
 | `POST /projects/{id}/transfer-owner-preview` | Current team owner supplies a different enabled person's `owner_id` and the current `access_version`. Returns the intended owner, project versions, counts of content, grants and active links, the former owner's `remaining_role` or null, and `confirmation`. |

@@ -359,6 +359,12 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
         return result?.ok_or_else(Error::missing);
     }
     match op {
+        "principals" => {
+            // Ordinary users can own personal pages too. Bound interactive
+            // name lookups across tabs, new sessions and all serving replicas.
+            auth::throttle(&app.pool, op, &a.credential_id.to_string(), 30, 60).await?;
+            auth::throttle(&app.pool, "picker_user", &a.user_id.to_string(), 120, 600).await?;
+        }
         "create_token" | "start_upload" | "password" => {
             let max = match op {
                 "password" => 6,

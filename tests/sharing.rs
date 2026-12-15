@@ -141,6 +141,56 @@ async fn picker_needs_a_display_name_query_and_never_matches_private_login() {
 }
 
 #[tokio::test]
+async fn directory_search_limits_follow_session_and_user_across_instances() {
+    let (pg, app) = setup().await;
+    let peer = App::test(pg.runtime.clone());
+    let ada = session(&app, 1).await;
+    let query = || json!({"q":"Sam","item_id":id(9)});
+    for i in 0..30 {
+        let node = if i % 2 == 0 { &app } else { &peer };
+        let result = pages::execute(node, &ada, "principals", query())
+            .await
+            .unwrap();
+        assert_eq!(result["items"][0]["display_name"], "Sam");
+    }
+    let limited = pages::execute(&peer, &ada, "principals", query())
+        .await
+        .unwrap_err();
+    assert_eq!(limited.status, 429);
+    assert_eq!(limited.code, "rate_limited");
+    // Another session has its own short window but shares the account budget.
+    let other = Actor {
+        credential_id: id(18),
+        login_at: ada.login_at,
+        ..person(1, true)
+    };
+    sqlx::query("INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,csrf_hash,expires_at,authenticated_at)
+        VALUES ($1,$2,'session','Second',sha256('other'::bytea),1,sha256('other csrf'::bytea),now()+interval '1 hour',$3)")
+        .bind(other.credential_id).bind(ada.user_id).bind(other.login_at).execute(&pg.runtime).await.unwrap();
+    pages::execute(&app, &other, "principals", query())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE rate_windows SET attempts=120 WHERE bucket=$1")
+        .bind(pages::digest(
+            format!("pages/picker_user/{}", ada.user_id).as_bytes(),
+        ))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(
+        pages::execute(&peer, &other, "principals", query())
+            .await
+            .unwrap_err()
+            .status,
+        429
+    );
+    // A lookup limit must never block authorized library reads.
+    pages::execute(&app, &other, "grants", json!({"item_id":id(9)}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn disabled_grants_allow_only_retention_or_removal_across_both_targets() {
     let (pg, app) = setup().await;
     let ada = person(1, true);
