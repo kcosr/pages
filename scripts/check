@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Focused checks for a single review scope. scripts/verify runs the complete suite.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -n "${DATABASE_URL:-}${PAGES_OWNER_DATABASE_URL:-}${DATABASE_URL_FILE:-}${PAGES_OWNER_DATABASE_URL_FILE:-}" ]]; then
+  echo 'Unset database settings. Tests initialize isolated clusters.' >&2
+  exit 2
+fi
+export RUST_TEST_THREADS=${RUST_TEST_THREADS:-4}
+run_tests() { cargo test --locked "$@"; }
+browser_scenario() { PAGES_UI_SCENARIO="$1" run_tests --test live -- --nocapture; }
+case "${1:-}" in
+  01)
+    npm run build --prefix web
+    npm test --prefix web
+    npm run test:browser --prefix web
+    npm run guide:check --prefix web
+    cargo fmt --all --check
+    cargo build --locked
+    run_tests --test config --test mcp_contract
+    run_tests --lib registry
+    npm run guide:capture --prefix web -- --check start
+    ;;
+  *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
+esac
