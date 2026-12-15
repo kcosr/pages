@@ -601,3 +601,115 @@ async fn media_seeks_are_partial_only_for_authorized_assets() {
     assert_eq!(denied.status(), 404);
     assert!(!denied.headers().contains_key(header::CONTENT_RANGE));
 }
+
+#[tokio::test]
+async fn blob_cache_serves_warm_ranges_and_still_enforces_live_withdrawal_and_db_outage() {
+    use axum::{
+        body::Body,
+        http::{Method, Request},
+    };
+    use pages::server;
+    use tower::ServiceExt;
+    let (pg, app, _owner, reader) = setup().await;
+    let ticket = view(&app, Some(&reader), "views", &json!({"page_id":id(9)}))
+        .await
+        .unwrap();
+    let content = server::content(app.clone());
+    let req = |method: Method, file: &str, range: Option<&str>| {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(path(&ticket, file))
+            .header("host", "127.0.0.1:3001");
+        if let Some(r) = range {
+            b = b.header(header::RANGE, r);
+        }
+        b.body(Body::empty()).unwrap()
+    };
+    // Cold GET populates the digest cache.
+    let first = content
+        .clone()
+        .oneshot(req(Method::GET, "extra.html", None))
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    assert_eq!(
+        to_bytes(first.into_body(), 1024).await.unwrap(),
+        "<title>Atlas</title>"
+    );
+    let (hits, misses, bytes) = app.blobs.stats();
+    assert_eq!((hits, misses, bytes), (0, 1, 20));
+    // Warm GET, 206 range, 416 range, and HEAD all hit the digest cache after live auth.
+    let second = content
+        .clone()
+        .oneshot(req(Method::GET, "extra.html", None))
+        .await
+        .unwrap();
+    assert_eq!(second.status(), 200);
+    assert_eq!(
+        to_bytes(second.into_body(), 1024).await.unwrap(),
+        "<title>Atlas</title>"
+    );
+    let partial = content
+        .clone()
+        .oneshot(req(Method::GET, "extra.html", Some("bytes=7-11")))
+        .await
+        .unwrap();
+    assert_eq!(partial.status(), 206);
+    assert_eq!(partial.headers()[header::CONTENT_RANGE], "bytes 7-11/20");
+    assert_eq!(to_bytes(partial.into_body(), 1024).await.unwrap(), "Atlas");
+    let invalid = content
+        .clone()
+        .oneshot(req(Method::GET, "extra.html", Some("bytes=99-100")))
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), 416);
+    assert_eq!(invalid.headers()[header::CONTENT_RANGE], "bytes */20");
+    let head = content
+        .clone()
+        .oneshot(req(Method::HEAD, "extra.html", None))
+        .await
+        .unwrap();
+    assert_eq!(head.status(), 200);
+    assert_eq!(head.headers()[header::CONTENT_LENGTH], "20");
+    assert!(to_bytes(head.into_body(), 1024).await.unwrap().is_empty());
+    assert_eq!(app.blobs.stats(), (4, 1, 20));
+    // Withdrawing the package immediately denies reads even while bytes remain cached.
+    sqlx::query("INSERT INTO withdrawals(package_id,withdrawn_by,reason) VALUES($1,$2,'cache')")
+        .bind(id(11))
+        .bind(id(1))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let blocked = content
+        .clone()
+        .oneshot(req(Method::GET, "extra.html", None))
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), 404);
+    assert_eq!(app.blobs.stats().0, 4);
+    // Database outage fails closed even for cached blobs (use index.html on unaffected page).
+    let other_ticket = view(&app, Some(&reader), "views", &json!({"page_id":id(9)}))
+        .await
+        .err();
+    assert!(other_ticket.is_some());
+    sqlx::query("DELETE FROM withdrawals WHERE package_id=$1")
+        .bind(id(11))
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        content
+            .clone()
+            .oneshot(req(Method::GET, "extra.html", None))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    pg.cluster.stop();
+    let outage = content
+        .oneshot(req(Method::GET, "extra.html", None))
+        .await
+        .unwrap();
+    assert_eq!(outage.status(), 503);
+}

@@ -141,6 +141,7 @@ pub struct App {
     pub pool: sqlx::PgPool,
     pub config: std::sync::Arc<Config>,
     pub microsoft: std::sync::Arc<microsoft::Microsoft>,
+    pub blobs: std::sync::Arc<viewer::BlobCache>,
 }
 
 impl App {
@@ -152,6 +153,7 @@ impl App {
             pool,
             config: config.into(),
             microsoft: Default::default(),
+            blobs: Default::default(),
         }
     }
 }

@@ -2,7 +2,7 @@
 //! checks the originating authority in the same database snapshot as the bytes.
 use crate::{Actor, App, Error, Result, auth, digest, parse, publishing, secret};
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::Request,
     http::{HeaderMap, Method, StatusCode, header},
     response::Response,
@@ -12,7 +12,135 @@ use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+};
 use uuid::Uuid;
+
+const BLOB_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+const BLOB_CACHE_MAX_ENTRY: usize = 4 * 1024 * 1024;
+const BLOB_CACHE_MAX_ENTRIES: usize = 4096;
+
+#[derive(Default)]
+struct LruState {
+    entries: HashMap<[u8; 32], (Bytes, u64)>,
+    order: VecDeque<([u8; 32], u64)>,
+    bytes: usize,
+    generation: u64,
+}
+
+/// Bounded in-memory cache for immutable, SHA-256-keyed asset bytes.
+/// Callers must authorize every request live in PostgreSQL before reading here.
+pub struct BlobCache {
+    max_bytes: usize,
+    max_entry: usize,
+    max_entries: usize,
+    state: Mutex<LruState>,
+    entry_count: AtomicUsize,
+    hits: AtomicU64,
+    misses: AtomicU64,
+}
+
+impl Default for BlobCache {
+    fn default() -> Self {
+        Self::with_limits(
+            BLOB_CACHE_MAX_BYTES,
+            BLOB_CACHE_MAX_ENTRY,
+            BLOB_CACHE_MAX_ENTRIES,
+        )
+    }
+}
+
+impl BlobCache {
+    pub fn with_limits(max_bytes: usize, max_entry: usize, max_entries: usize) -> Self {
+        Self {
+            max_bytes,
+            max_entry,
+            max_entries,
+            state: Mutex::new(LruState::default()),
+            entry_count: AtomicUsize::new(0),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+        }
+    }
+
+    fn get(&self, digest: &[u8; 32]) -> Option<Bytes> {
+        if self.entry_count.load(Ordering::Relaxed) == 0 {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let next_gen = state.generation.wrapping_add(1);
+        let found = if let Some((bytes, slot_gen)) = state.entries.get_mut(digest) {
+            *slot_gen = next_gen;
+            Some(bytes.clone())
+        } else {
+            None
+        };
+        if let Some(bytes) = found {
+            state.generation = next_gen;
+            state.order.push_back((*digest, next_gen));
+            if state.order.len() > state.entries.len().saturating_mul(4).saturating_add(64) {
+                let LruState { entries, order, .. } = &mut *state;
+                order.retain(|(k, g)| entries.get(k).is_some_and(|(_, cur)| cur == g));
+            }
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            Some(bytes)
+        } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
+
+    fn insert(&self, digest: [u8; 32], bytes: Bytes) {
+        let len = bytes.len();
+        if len > self.max_entry || len > self.max_bytes || self.max_entries == 0 {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let next_gen = state.generation.wrapping_add(1);
+        if let Some((_, slot_gen)) = state.entries.get_mut(&digest) {
+            *slot_gen = next_gen;
+            state.generation = next_gen;
+            state.order.push_back((digest, next_gen));
+            return;
+        }
+        while state.bytes.saturating_add(len) > self.max_bytes
+            || state.entries.len() >= self.max_entries
+        {
+            let Some((old_key, old_gen)) = state.order.pop_front() else {
+                break;
+            };
+            if state
+                .entries
+                .get(&old_key)
+                .is_some_and(|(_, cur)| *cur == old_gen)
+                && let Some((evicted, _)) = state.entries.remove(&old_key)
+            {
+                state.bytes = state.bytes.saturating_sub(evicted.len());
+            }
+        }
+        state.generation = next_gen;
+        state.bytes = state.bytes.saturating_add(len);
+        state.entries.insert(digest, (bytes, next_gen));
+        state.order.push_back((digest, next_gen));
+        self.entry_count
+            .store(state.entries.len(), Ordering::Relaxed);
+    }
+
+    pub fn stats(&self) -> (u64, u64, usize) {
+        let bytes = self.state.lock().unwrap_or_else(|e| e.into_inner()).bytes;
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+            bytes,
+        )
+    }
+}
 
 /// No caller-supplied identity enters the asset request. Session liveness,
 /// current roles and grants, the exact link and its current recipients must
@@ -379,8 +507,10 @@ pub async fn respond(app: &App, req: Request) -> Result<Response> {
     .await
 }
 
-/// Keep the authorization and read in one snapshot. A HEAD request transfers
-/// only metadata from PostgreSQL, and a seek transfers just the selected bytes.
+/// Authorize every asset request live in PostgreSQL first. After live
+/// authorization resolves the immutable SHA-256 digest from `package_files`,
+/// serve bytes from the bounded in-memory digest cache on a hit, or fetch the
+/// verified blob by primary key on a miss.
 async fn read_asset(
     app: &App,
     raw_path: &str,
@@ -390,29 +520,63 @@ async fn read_asset(
     let (ticket, path) = split_path(raw_path)?;
     let requested = requested_range(headers);
     let (start, end) = requested.unwrap_or((0, AFTER_FILE));
-    let (mime, total, lo, hi, bytes): (String, i32, i32, i32, Vec<u8>) = sqlx::query_as(&format!(
-        "{AUTHORIZED}, target AS (
-             SELECT f.media_type,b.bytes,octet_length(b.bytes) AS total FROM authorized
-             JOIN package_files f ON f.package_id=authorized.package_id
-             JOIN blobs b ON b.digest=f.digest WHERE f.path=$2
-         ), bounds AS (
-             SELECT *,CASE WHEN $3::int<0 THEN greatest(0,total+$3) ELSE $3 END AS lo,
-                     least(total,$4::int) AS hi FROM target
-         )
-         SELECT media_type,total,lo,hi, CASE WHEN $5 OR hi<=lo THEN ''::bytea
-                  WHEN lo=0 AND hi=total THEN bytes
-                  ELSE substring(bytes FROM lo+1 FOR hi-lo) END FROM bounds"
+    let (mime, blob_digest): (String, Vec<u8>) = sqlx::query_as(&format!(
+        "{AUTHORIZED}
+         SELECT f.media_type, f.digest::bytea
+         FROM authorized
+         JOIN package_files f ON f.package_id=authorized.package_id
+         WHERE f.path=$2"
     ))
     .bind(digest(ticket.as_bytes()))
     .bind(&path)
-    .bind(start)
-    .bind(end)
-    .bind(head)
     .fetch_one(&app.pool)
     .await?;
     if publishing::media_type(&path)? != mime {
         return Err(Error::internal());
     }
+    let digest_key: [u8; 32] = blob_digest.try_into().map_err(|_| Error::internal())?;
+    let (total, lo, hi, bytes) = if let Some(cached) = app.blobs.get(&digest_key) {
+        let total = i32::try_from(cached.len()).map_err(|_| Error::internal())?;
+        let lo = if start < 0 {
+            (total + start).max(0)
+        } else {
+            start
+        };
+        let hi = total.min(end);
+        let slice = if head || hi <= lo {
+            Bytes::new()
+        } else if lo == 0 && hi == total {
+            cached
+        } else {
+            cached.slice(lo as usize..hi as usize)
+        };
+        (total, lo, hi, slice)
+    } else {
+        let (total, lo, hi, raw): (i32, i32, i32, Vec<u8>) = sqlx::query_as(
+            "WITH target AS (
+                 SELECT bytes, octet_length(bytes) AS total FROM blobs WHERE digest=$1
+             ), bounds AS (
+                 SELECT *, CASE WHEN $2::int<0 THEN greatest(0,total+$2) ELSE $2 END AS lo,
+                        least(total,$3::int) AS hi FROM target
+             )
+             SELECT total, lo, hi,
+                    CASE WHEN $4 OR hi<=lo THEN ''::bytea
+                         WHEN lo=0 AND hi=total THEN bytes
+                         ELSE substring(bytes FROM lo+1 FOR hi-lo) END
+             FROM bounds",
+        )
+        .bind(digest_key.as_slice())
+        .bind(start)
+        .bind(end)
+        .bind(head)
+        .fetch_one(&app.pool)
+        .await?;
+        let body = Bytes::from(raw);
+        if !head && requested.is_none() && lo == 0 && hi == total {
+            app.blobs.insert(digest_key, body.clone());
+        }
+        (total, lo, hi, body)
+    };
     let mime = if mime.starts_with("text/")
         || matches!(mime.as_str(), "image/svg+xml" | "application/json")
     {
@@ -483,5 +647,28 @@ mod tests {
                 .1,
             "img/é cloud.png"
         );
+    }
+
+    #[test]
+    fn blob_cache_enforces_byte_and_entry_bounds_with_lru_eviction() {
+        let cache = BlobCache::with_limits(10, 6, 3);
+        let k = |n: u8| [n; 32];
+        // Oversized entry (> max_entry) is never cached.
+        cache.insert(k(9), Bytes::from_static(b"1234567"));
+        assert_eq!(cache.stats().2, 0);
+        assert_eq!(cache.get(&k(9)), None);
+
+        cache.insert(k(1), Bytes::from_static(b"aaaa")); // 4 bytes
+        cache.insert(k(2), Bytes::from_static(b"bbbb")); // 8 bytes
+        // Touch k(1) so k(2) becomes least recently used.
+        assert_eq!(cache.get(&k(1)), Some(Bytes::from_static(b"aaaa")));
+        // Inserting 4 more bytes (total would be 12 > 10) must evict k(2), keeping k(1).
+        cache.insert(k(3), Bytes::from_static(b"cccc"));
+        assert_eq!(cache.stats().2, 8);
+        assert_eq!(cache.get(&k(2)), None);
+        assert_eq!(cache.get(&k(1)), Some(Bytes::from_static(b"aaaa")));
+        assert_eq!(cache.get(&k(3)), Some(Bytes::from_static(b"cccc")));
+        let (hits, misses, bytes) = cache.stats();
+        assert_eq!((hits, misses, bytes), (3, 2, 8));
     }
 }

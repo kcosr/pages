@@ -85,6 +85,7 @@ async fn run(args: Args) -> Result<()> {
                 pool,
                 config: config.into(),
                 microsoft: microsoft.into(),
+                blobs: Default::default(),
             };
             pages::server::serve(app).await?;
         }
