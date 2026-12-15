@@ -1124,3 +1124,87 @@ async fn folder_listing_paginates_folders_before_pages_and_rechecks_access() {
         "not_found"
     );
 }
+
+#[tokio::test]
+async fn folder_listing_scopes_withdrawal_check_to_selected_candidates() {
+    let (pg, app) = setup().await;
+    let sam = person(2);
+    // Insert 1,000 withdrawn publications in an unrelated project.
+    sqlx::raw_sql(
+        "BEGIN;
+         INSERT INTO items(id,project_id,parent_id,kind,listed,title,title_key,created_by)
+         SELECT md5('wd_page'||n)::uuid,'00000000-0000-0000-0000-000000000007',NULL,'page',true,
+                'Withdrawn '||n,'withdrawn '||n,'00000000-0000-0000-0000-000000000001'
+         FROM generate_series(1,1000) n;
+         INSERT INTO page_heads(page_id)
+         SELECT md5('wd_page'||n)::uuid FROM generate_series(1,1000) n;
+         INSERT INTO packages(id,page_id,manifest_hash)
+         SELECT md5('wd_pkg'||n)::uuid,md5('wd_page'||n)::uuid,sha256(('wd_pkg'||n)::bytea)
+         FROM generate_series(1,1000) n;
+         INSERT INTO package_files(package_id,path,media_type,digest)
+         SELECT md5('wd_pkg'||n)::uuid,'index.html','text/html',sha256('<h1>Common content</h1>'::bytea)
+         FROM generate_series(1,1000) n;
+         UPDATE packages SET sealed=true WHERE NOT sealed;
+         INSERT INTO submissions(id,page_id,package_id,submitted_by,policy_version,state,decided_by,decided_at)
+         SELECT md5('wd_sub'||n)::uuid,md5('wd_page'||n)::uuid,md5('wd_pkg'||n)::uuid,
+                '00000000-0000-0000-0000-000000000005',1,'published','00000000-0000-0000-0000-000000000005',now()
+         FROM generate_series(1,1000) n;
+         INSERT INTO publications(page_id,revision_no,submission_id)
+         SELECT md5('wd_page'||n)::uuid,1,md5('wd_sub'||n)::uuid FROM generate_series(1,1000) n;
+         UPDATE page_heads SET live_no=1 WHERE live_no IS NULL;
+         INSERT INTO withdrawals(package_id,withdrawn_by,reason)
+         SELECT md5('wd_pkg'||n)::uuid,'00000000-0000-0000-0000-000000000001','cleanup'
+         FROM generate_series(1,1000) n;
+         COMMIT;",
+    )
+    .execute(&pg.runtime)
+    .await
+    .unwrap();
+    sqlx::raw_sql("ANALYZE").execute(&pg.owner).await.unwrap();
+    let sql = format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}",
+        include_str!("../src/library/children.sql")
+            .replace("/* parent predicate */", "i.parent_id = $4")
+            .replace("/* cursor predicate */", "")
+    );
+    let plan: Value = sqlx::query_scalar(&sql)
+        .bind(sam.user_id)
+        .bind(Option::<Vec<Uuid>>::None)
+        .bind(Option::<Uuid>::None)
+        .bind(Some(id(8)))
+        .bind(51_i64)
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+    fn check_withdrawals(node: &Value) {
+        if node["Relation Name"].as_str() == Some("withdrawals") {
+            assert_ne!(
+                node["Node Type"].as_str(),
+                Some("Seq Scan"),
+                "children.sql must not scan all withdrawals: {node}"
+            );
+            assert!(
+                node["Actual Rows"].as_u64().unwrap_or(0) <= 2,
+                "withdrawal lookup must scale with candidate page size: {node}"
+            );
+        }
+        if let Some(children) = node["Plans"].as_array() {
+            for child in children {
+                check_withdrawals(child);
+            }
+        }
+    }
+    check_withdrawals(&plan[0]["Plan"]);
+    // Visible page Atlas is still listed; withdrawing Atlas hides it immediately.
+    let listed = call(&app, &sam, "list_items", json!({"parent_id":id(8)})).await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["id"], json!(id(9)));
+    sqlx::query("INSERT INTO withdrawals(package_id,withdrawn_by,reason) VALUES($1,$2,'test')")
+        .bind(id(11))
+        .bind(id(1))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let hidden = call(&app, &sam, "list_items", json!({"parent_id":id(8)})).await;
+    assert_eq!(hidden["items"], json!([]));
+}

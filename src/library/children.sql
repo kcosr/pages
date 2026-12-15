@@ -83,12 +83,6 @@ container AS MATERIALIZED (
     WHERE ($4::uuid IS NULL AND p.base >= 1)
        OR ($4::uuid IS NOT NULL AND f.rank >= 1)
 ),
-withdrawn_live AS MATERIALIZED (
-    SELECT DISTINCT n.page_id, n.revision_no
-    FROM withdrawals blocked
-    JOIN submissions s ON s.package_id = blocked.package_id
-    JOIN publications n ON n.submission_id = s.id
-),
 selected AS MATERIALIZED (
     SELECT i.id, i.kind, i.title, i.title_key, i.version, i.changed_at, h.live_no
     FROM container ct
@@ -96,10 +90,13 @@ selected AS MATERIALIZED (
     LEFT JOIN page_heads h ON h.page_id = i.id
     WHERE i.trash_id IS NULL AND i.listed
       AND (i.kind = 'folder' OR h.live_no IS NOT NULL)
-      AND NOT EXISTS (
-          SELECT 1 FROM withdrawn_live w
-          WHERE w.page_id = i.id AND w.revision_no = h.live_no
-      )
+      AND (i.kind = 'folder' OR NOT EXISTS (
+          SELECT 1
+          FROM publications n
+          JOIN submissions s ON s.id = n.submission_id
+          JOIN withdrawals w ON w.package_id = s.package_id
+          WHERE n.page_id = i.id AND n.revision_no = h.live_no
+      ))
       /* cursor predicate */
     ORDER BY i.kind, i.title_key, i.id
     LIMIT $5
