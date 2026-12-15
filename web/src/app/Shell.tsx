@@ -1,8 +1,4 @@
-import Account from '../access/Account'
-import Admin from '../access/Admin'
-import Editor from '../review/Editor'
-import { Drafts, ReviewScreen } from '../review/Review'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   CircleUserRound,
   Ellipsis,
@@ -32,11 +28,17 @@ import {
   type Project,
   type Segment,
 } from './model'
-import { Dialog, ErrorNotice, HelpLink, IconButton, ShellLayout, useAction, useList, useRead } from './ui'
+import { Busy, Dialog, ErrorNotice, HelpLink, IconButton, ShellLayout, useAction, useList, useRead } from './ui'
 import { Collection, Explorer, SearchResults, Sidebar, Trash, useDrop, type SearchState } from '../library/Library'
 import { Manage } from '../library/Manage'
 import { Frame } from '../viewer/Frame'
 import './shell.css'
+
+const Account = lazy(() => import('../access/Account'))
+const Admin = lazy(() => import('../access/Admin'))
+const Editor = lazy(() => import('../review/Editor'))
+const Drafts = lazy(() => import('../review/Review').then((m) => ({ default: m.Drafts })))
+const ReviewScreen = lazy(() => import('../review/Review').then((m) => ({ default: m.ReviewScreen })))
 
 const titles: Record<string, string> = {
   drafts: 'Drafts',
@@ -171,7 +173,10 @@ export default function Shell({ session, accept }: { session: Session; accept: (
       )
     dirty.current = false
     reset()
-    refresh()
+    // Changing routes already fetches the new destination fresh from the
+    // server; only bump generation when reloading the same URL or returning
+    // home so navigating between folders does not refetch /projects every click.
+    if (route.url === url || url === '/') refresh()
   }
   async function logout() {
     if (!mayLeave()) return
@@ -493,7 +498,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
             {projects.more}
           </aside>
           <main key={viewer?.url ?? route.url} ref={pane} className={pageVisible ? 'viewer' : 'scroll'}>
-            {view}
+            <Suspense fallback={<Busy />}>{view}</Suspense>
           </main>
         </div>
         {background && (

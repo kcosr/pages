@@ -358,16 +358,16 @@ export function useList<T, Extra extends object = object>(path: string | null, c
   }
 }
 
+const shortDateFormat = new Intl.DateTimeFormat(undefined, {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+})
+
 export function shortDate(value?: string | null) {
-  return value
-    ? new Intl.DateTimeFormat(undefined, {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      }).format(new Date(value))
-    : '—'
+  return value ? shortDateFormat.format(new Date(value)) : '—'
 }
 export function bytes(size: number) {
   if (size < 1024) return size + ' B'

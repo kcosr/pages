@@ -85,21 +85,33 @@ export function useDrop(target?: Destination) {
   }
 }
 
-export function Highlight({ title, q }: { title: string; q?: string }) {
+let cachedHighlightQuery: string | undefined
+let cachedHighlightPattern: RegExp | null = null
+
+function highlightPattern(q?: string): RegExp | null {
+  if (q === cachedHighlightQuery) return cachedHighlightPattern
+  cachedHighlightQuery = q
   const words = q?.trim().split(/\s+/).filter(Boolean)
-  if (!words?.length) return title
-  const match = new RegExp(
-    '(' +
-      words
-        .map((word) =>
-          Array.from(word)
-            .map((c) => '\\u{' + c.codePointAt(0)!.toString(16) + '}')
-            .join(''),
-        )
-        .join('|') +
-      ')',
-    'iu',
-  )
+  cachedHighlightPattern = words?.length
+    ? new RegExp(
+        '(' +
+          words
+            .map((word) =>
+              Array.from(word)
+                .map((c) => '\\u{' + c.codePointAt(0)!.toString(16) + '}')
+                .join(''),
+            )
+            .join('|') +
+          ')',
+        'iu',
+      )
+    : null
+  return cachedHighlightPattern
+}
+
+export function Highlight({ title, q }: { title: string; q?: string }) {
+  const match = highlightPattern(q)
+  if (!match) return title
   return <>{title.split(match).map((part, index) => (index % 2 ? <mark key={index}>{part}</mark> : part))}</>
 }
 
