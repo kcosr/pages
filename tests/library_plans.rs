@@ -180,4 +180,58 @@ async fn large_authorized_library_uses_title_and_body_indexes() {
     let sparse_folder = measure(&app, &actor, "search_pages", json!({"q":"re","limit":50})).await;
     assert_eq!(sparse_folder["items"].as_array().unwrap().len(), 50);
     assert!(sparse_folder["next_cursor"].is_string());
+
+    // Broad item-only recipient (>64 granted folders in a small rank-0 project)
+    // must not scan the unrelated 50k rank-0 project on a common prefix ("re").
+    sqlx::query("DELETE FROM item_grants WHERE principal_id=$1")
+        .bind(actor.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let other_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,name,owner_id,shared) VALUES($1,'Other',$2,true)")
+        .bind(other_project)
+        .bind(id(1))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    for i in 0..65 {
+        let fid = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO items(id,project_id,parent_id,kind,title,title_key,created_by,listed)
+             VALUES($1,$2,NULL,'folder',$3,$4,$5,true)",
+        )
+        .bind(fid)
+        .bind(other_project)
+        .bind(format!("Note {i:02}"))
+        .bind(format!("note {i:02}"))
+        .bind(id(1))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO item_grants(item_id,principal_id,role)
+             VALUES($1,$2,'viewer')",
+        )
+        .bind(fid)
+        .bind(actor.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql("ANALYZE items, item_grants")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    let plan = search_plan::search_plan(&pg.runtime, actor.user_id, "re").await;
+    assert!(
+        plan.to_string().contains("project_title_prefix"),
+        "broad item-only search must scope by project_title_prefix: {plan}"
+    );
+    eprintln!(
+        "broad item-only recipient (65 folders in other project), re SQL {} ms, temp blocks {}",
+        plan[0]["Execution Time"], plan[0]["Plan"]["Temp Written Blocks"]
+    );
+    let broad_isolated = measure(&app, &actor, "search_pages", json!({"q":"re","limit":50})).await;
+    assert!(broad_isolated["items"].as_array().unwrap().is_empty());
 }

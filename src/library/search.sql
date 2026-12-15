@@ -139,51 +139,59 @@ FROM (
         ORDER BY i.title_key USING ~<~, i.id
         LIMIT $5
     ),
+    broad_projects AS (
+        SELECT DISTINCT project_id FROM direct_roots
+    ),
+    direct_ids AS MATERIALIZED (
+        SELECT coalesce(array_agg(item_id), '{}'::uuid[]) AS ids
+        FROM direct
+        WHERE (SELECT broad FROM folder_summary)
+    ),
     broad_item_hits AS (
-        WITH direct_ids AS MATERIALIZED (
-            SELECT coalesce(array_agg(item_id), '{}'::uuid[]) AS ids FROM direct
-        )
         SELECT i.id, i.title_key, CASE WHEN i.title_key = $3 THEN 1 ELSE 2 END AS tier
-        FROM items i
-        JOIN roots r ON r.id = i.project_id
+        FROM broad_projects bp
         CROSS JOIN direct_ids ds
-        LEFT JOIN page_heads h ON h.page_id = i.id
-        LEFT JOIN LATERAL (
-            WITH RECURSIVE a(id, parent_id, seen) AS (
-                SELECT p.id, p.parent_id, ARRAY[p.id]
-                FROM items p
-                WHERE p.id = i.parent_id AND p.listed AND p.trash_id IS NULL
-                UNION ALL
-                SELECT p.id, p.parent_id, a.seen || p.id
-                FROM a JOIN items p ON p.id = a.parent_id
-                WHERE a.parent_id IS NOT NULL AND p.listed AND p.trash_id IS NULL
-                  AND NOT (p.id = ANY(a.seen))
-            )
-            SELECT true AS valid, bool_or(a.id = ANY(ds.ids)) AS granted
-            FROM a
-            HAVING bool_or(a.parent_id IS NULL)
-               AND ($4::uuid IS NULL OR bool_or(a.id = $4))
-        ) g ON i.parent_id IS NOT NULL
+        JOIN LATERAL (
+            SELECT i.id, i.title_key
+            FROM items i
+            LEFT JOIN page_heads h ON h.page_id = i.id
+            LEFT JOIN LATERAL (
+                WITH RECURSIVE a(id, parent_id, seen) AS (
+                    SELECT p.id, p.parent_id, ARRAY[p.id]
+                    FROM items p
+                    WHERE p.id = i.parent_id AND p.listed AND p.trash_id IS NULL
+                    UNION ALL
+                    SELECT p.id, p.parent_id, a.seen || p.id
+                    FROM a JOIN items p ON p.id = a.parent_id
+                    WHERE a.parent_id IS NOT NULL AND p.listed AND p.trash_id IS NULL
+                      AND NOT (p.id = ANY(a.seen))
+                )
+                SELECT true AS valid, bool_or(a.id = ANY(ds.ids)) AS granted
+                FROM a
+                HAVING bool_or(a.parent_id IS NULL)
+                   AND ($4::uuid IS NULL OR bool_or(a.id = $4))
+            ) g ON i.parent_id IS NOT NULL
+            WHERE i.project_id = bp.project_id
+              AND i.listed AND i.trash_id IS NULL
+              AND i.title_key LIKE $12 ESCAPE '!'
+              AND ($17::text IS NULL OR i.kind::text = $17)
+              AND (i.kind = 'folder' OR h.live_no IS NOT NULL)
+              AND (i.kind = 'folder' OR NOT EXISTS (
+                  SELECT 1 FROM publications n
+                  JOIN submissions s ON s.id = n.submission_id
+                  JOIN withdrawals blocked ON blocked.package_id = s.package_id
+                  WHERE n.page_id = i.id AND n.revision_no = h.live_no
+              ))
+              AND ((i.parent_id IS NULL AND $4::uuid IS NULL) OR g.valid IS TRUE)
+              AND (coalesce(g.granted, false) OR i.id = ANY(ds.ids))
+              AND ($9::uuid IS NULL
+                   OR (i.title_key ~>=~ $8::text
+                       AND (i.title_key ~>~ $8::text OR i.id > $9::uuid)))
+            ORDER BY i.title_key USING ~<~, i.id
+            LIMIT $5
+        ) i ON true
         WHERE NOT ($13::boolean OR $14::text IS NOT NULL OR $15::boolean OR $16::boolean)
-          AND (SELECT broad FROM folder_summary) AND r.rank = 0
-          AND i.listed AND i.trash_id IS NULL
-          AND i.title_key LIKE $12 ESCAPE '!'
-          AND ($11::uuid IS NULL OR i.project_id = $11)
-          AND ($17::text IS NULL OR i.kind::text = $17)
-          AND (i.kind = 'folder' OR h.live_no IS NOT NULL)
-          AND (i.kind = 'folder' OR NOT EXISTS (
-              SELECT 1 FROM publications n
-              JOIN submissions s ON s.id = n.submission_id
-              JOIN withdrawals blocked ON blocked.package_id = s.package_id
-              WHERE n.page_id = i.id AND n.revision_no = h.live_no
-          ))
-          AND ((i.parent_id IS NULL AND $4::uuid IS NULL) OR g.valid IS TRUE)
-          AND (coalesce(g.granted, false) OR i.id = ANY(ds.ids))
-          AND ($9::uuid IS NULL
-               OR (i.title_key ~>=~ $8::text
-                   AND (i.title_key ~>~ $8::text OR i.id > $9::uuid)))
-        ORDER BY i.title_key USING ~<~, i.id
-        LIMIT $5
+          AND (SELECT broad FROM folder_summary)
     ),
     combined AS (
         SELECT id, title_key, tier FROM project_hits

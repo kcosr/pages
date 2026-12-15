@@ -1254,10 +1254,22 @@ async fn prefix_search_paginates_duplicate_exact_matches_and_excludes_withdrawn(
         json!({"parent_id":id(8),"title":"Read"}),
     )
     .await;
-    // Also create hidden siblings outside Guides that sort BEFORE ("Re"), BETWEEN
-    // ("Re 0") and AFTER ("Remote Secret") visible results to verify authorization
-    // runs before LIMIT and cannot prematurely exhaust pagination.
-    for title in ["Re", "Re 0", "Remote Secret"] {
+    // Also create hidden siblings outside Guides that sort BEFORE ("Re" with a
+    // deterministic low UUID), BETWEEN ("Re 0") and AFTER ("Remote Secret")
+    // visible results to verify authorization runs before LIMIT and cannot
+    // prematurely exhaust pagination.
+    let hidden_re = Uuid::from_u128(99);
+    sqlx::query(
+        "INSERT INTO items(id,project_id,parent_id,kind,title,title_key,created_by,listed)
+         VALUES($1,$2,NULL,'folder','Re','re',$3,true)",
+    )
+    .bind(hidden_re)
+    .bind(id(6))
+    .bind(id(1))
+    .execute(&pg.runtime)
+    .await
+    .unwrap();
+    for title in ["Re 0", "Remote Secret"] {
         call(
             &app,
             &ada,
@@ -1291,6 +1303,7 @@ async fn prefix_search_paginates_duplicate_exact_matches_and_excludes_withdrawn(
         e2["id"].as_str().unwrap().to_owned(),
     ];
     exact_ids.sort();
+    assert!(hidden_re.to_string() < exact_ids[0]);
     assert_eq!(
         seen,
         vec![
@@ -1320,4 +1333,153 @@ async fn prefix_search_paginates_duplicate_exact_matches_and_excludes_withdrawn(
         .unwrap();
     let after = call(&app, &sam, "search_pages", json!({"q":"at"})).await;
     assert_eq!(after["items"], json!([]));
+}
+
+#[tokio::test]
+async fn prefix_search_matches_across_sparse_and_broad_folder_threshold() {
+    let (pg, app) = setup().await;
+    let ada = person(1);
+    let sam = person(2);
+    // Remove Sam's seeded item grant (via Astronomy group) on Guides so the folder
+    // count in down_folders is controlled exactly at 64 (sparse) and then 65 (broad).
+    sqlx::query("DELETE FROM item_grants WHERE principal_id IN ($1, $2)")
+        .bind(id(2))
+        .bind(id(3))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+
+    // Unrelated rank-0 project with many matching prefix titles that Sam cannot see.
+    let noise_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,name,owner_id,shared) VALUES($1,'Noise',$2,true)")
+        .bind(noise_project)
+        .bind(id(1))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    for i in 0..25 {
+        sqlx::query(
+            "INSERT INTO items(id,project_id,parent_id,kind,title,title_key,created_by,listed)
+             VALUES($1,$2,NULL,'folder',$3,$4,$5,true)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(noise_project)
+        .bind(format!("Re noise {i:02}"))
+        .bind(format!("re noise {i:02}"))
+        .bind(id(1))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    }
+
+    // Create 64 root folders in Ada's project (id(6)) plus a nested child folder
+    // under f0 (overlapping direct grant). Granting f0..f62 (63 roots) + child = 64
+    // folders in down_folders; adding f63 crosses to 65 folders (broad strategy).
+    let mut roots = Vec::with_capacity(64);
+    for i in 0..64 {
+        let title = match i {
+            0 => "Re alpha".to_owned(),
+            1 => "Re".to_owned(),
+            2 => "Re gamma".to_owned(),
+            63 => "Zeta boundary".to_owned(),
+            _ => format!("Folder {i:02}"),
+        };
+        let folder = call(
+            &app,
+            &ada,
+            "create_folder",
+            json!({"project_id":id(6),"title":title}),
+        )
+        .await;
+        roots.push(Uuid::parse_str(folder["id"].as_str().unwrap()).unwrap());
+    }
+    let nested = call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"parent_id":roots[0],"title":"Re beta"}),
+    )
+    .await;
+    let nested_id = Uuid::parse_str(nested["id"].as_str().unwrap()).unwrap();
+    // Ungranted sibling in the same project must stay invisible in both strategies.
+    call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"project_id":id(6),"title":"Re secret"}),
+    )
+    .await;
+
+    let grant = |item_id: Uuid| {
+        let pool = pg.runtime.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO item_grants(item_id,principal_id,role)
+                 VALUES($1,$2,'viewer')",
+            )
+            .bind(item_id)
+            .bind(id(2))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    for &folder_id in &roots[..63] {
+        grant(folder_id).await;
+    }
+    // Overlapping direct grant on a child inside already-granted f0.
+    grant(nested_id).await;
+
+    let paginate = |base: Value| {
+        let app = app.clone();
+        let sam = sam.clone();
+        async move {
+            let mut cursor = Value::Null;
+            let mut out = Vec::new();
+            loop {
+                let mut req = base.clone();
+                if !cursor.is_null() {
+                    req["cursor"] = cursor;
+                }
+                let res = call(&app, &sam, "search_pages", req).await;
+                for row in res["items"].as_array().unwrap() {
+                    out.push((
+                        row["id"].as_str().unwrap().to_owned(),
+                        row["title"].as_str().unwrap().to_owned(),
+                        row["match_reason"].as_str().unwrap().to_owned(),
+                    ));
+                }
+                cursor = res["next_cursor"].clone();
+                if cursor.is_null() {
+                    break;
+                }
+            }
+            out
+        }
+    };
+
+    let sparse_all = paginate(json!({"q":"re","limit":2})).await;
+    let sparse_scoped =
+        paginate(json!({"q":"re","scope":"folder","folder_id":roots[0],"limit":1})).await;
+    assert_eq!(
+        sparse_all,
+        vec![
+            (roots[1].to_string(), "Re".into(), "exact".into()),
+            (roots[0].to_string(), "Re alpha".into(), "prefix".into()),
+            (nested_id.to_string(), "Re beta".into(), "prefix".into()),
+            (roots[2].to_string(), "Re gamma".into(), "prefix".into()),
+        ]
+    );
+    assert_eq!(
+        sparse_scoped,
+        vec![(nested_id.to_string(), "Re beta".into(), "prefix".into())]
+    );
+
+    // Grant the 65th folder ("Zeta boundary") to cross the 64 -> 65 threshold into broad_item_hits.
+    grant(roots[63]).await;
+    let broad_all = paginate(json!({"q":"re","limit":2})).await;
+    let broad_scoped =
+        paginate(json!({"q":"re","scope":"folder","folder_id":roots[0],"limit":1})).await;
+    assert_eq!(broad_all, sparse_all);
+    assert_eq!(broad_scoped, sparse_scoped);
 }
