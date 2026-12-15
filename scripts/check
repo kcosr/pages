@@ -70,5 +70,10 @@ case "${1:-}" in
     node tests/microsoft/tenant.mjs --check
     npm run guide:capture --prefix web -- --check microsoft
     ;;
+  12)
+    run_tests --test broker
+    : "${PAGES_TEST_BROKER_BIN:?Provide a directory containing agent-access and agent-access-broker}"
+    PAGES_TEST_BROKER_BENCH=1 run_tests --test broker_live -- --ignored --nocapture
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
