@@ -51,5 +51,10 @@ case "${1:-}" in
     run_tests --test publishing revisions::
     npm run guide:capture --prefix web -- --check review
     ;;
+  08)
+    npm ci --prefix web
+    run_tests --test mcp_contract --test mcp_live
+    browser_scenario journey
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
