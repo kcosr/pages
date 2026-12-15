@@ -22,7 +22,7 @@ async fn signed(app: &App, credential: &str) -> Actor {
         header::COOKIE,
         format!("__Host-pages={credential}").parse().unwrap(),
     );
-    auth::authenticate(app, &headers, false, false)
+    auth::authenticate(app, &headers, false, "/api/v1")
         .await
         .unwrap()
 }

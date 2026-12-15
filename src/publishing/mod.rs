@@ -30,9 +30,6 @@ pub async fn run(
     input: &Value,
     prepared: Option<Prepared>,
 ) -> Result<Value> {
-    if actor.discovery {
-        return Err(Error::forbidden());
-    }
     match op {
         "start_upload" | "get_upload" | "put_upload_chunk" | "seal_upload" => {
             uploads::handle(db, actor, op, input, prepared).await

@@ -114,8 +114,8 @@ async fn policy_matrix_and_role_intersection() {
         .execute(&pg.runtime)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,ingress,scopes,expires_at)
-            VALUES($1,$2,'agent','Team',sha256('other'::bytea),1,'direct',$3,now()+interval '1 hour')")
+    sqlx::query("INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,scopes,expires_at)
+            VALUES($1,$2,'agent','Team',sha256('other'::bytea),1,$3,now()+interval '1 hour')")
         .bind(id(55)).bind(id(2)).bind(&shared_agent.scopes).execute(&pg.runtime).await.unwrap();
     sqlx::query("INSERT INTO credential_projects(credential_id,project_id) VALUES($1,$2)")
         .bind(id(55))
@@ -164,7 +164,7 @@ async fn token(app: &App, owner: &Actor, scopes: &[&str]) -> Actor {
         owner,
         "create_token",
         json!({"operation_id":Uuid::new_v4(),
-        "label":"Review tests","ingress":"direct","project_ids":[id(6)],"scopes":scopes}),
+        "label":"Review tests","project_ids":[id(6)],"scopes":scopes}),
     )
     .await
     .unwrap();

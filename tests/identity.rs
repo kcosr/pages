@@ -1,4 +1,6 @@
 //! Local identity from the operator and the public HTTP boundary.
+#[path = "support/api_tokens.rs"]
+mod api_tokens;
 mod cli_support;
 use cli_support::{PROJECT, Site, postgres::Postgres};
 use pages::{App, Config, secret};
@@ -59,7 +61,7 @@ async fn diagnostics_are_session_admin_only_and_redacted() {
         json!({
             "version":env!("CARGO_PKG_VERSION"), "executable_sha256":sha,
             "migration":pages::postgres::VERSION, "required_migration":pages::postgres::VERSION,
-            "database_ready":true,"broker_listener":true,"microsoft":"off","graph_failures":0
+            "database_ready":true,"microsoft":"off","graph_failures":0
         })
     );
     sqlx::query("UPDATE users SET administrator=false WHERE id=$1")
@@ -79,10 +81,10 @@ async fn listener_and_credential_boundaries() {
     status(projects(), 401).await;
     status(session().header("host", "wrong.invalid"), 400).await;
     status(session().header("x-pages-proxy-key", secret()), 403).await;
-    status(session().header("x-pages-ingress", "broker"), 403).await;
+    status(session().header("x-pages-user", "ada"), 403).await;
     status(session().header("x-pages-client-ip", "127.0.0.1"), 403).await;
     status(session().bearer_auth(&s.direct), 401).await;
-    status(projects().bearer_auth(&s.first), 401).await;
+    status(projects().bearer_auth(secret()), 401).await;
     status(projects().bearer_auth(&s.direct), 200).await;
     let forbidden_project = Uuid::from_u128(7);
     let items = || {
@@ -138,7 +140,7 @@ async fn listener_and_credential_boundaries() {
         .await
         .unwrap();
     status(s.client.put(format!("{root}/admin/settings")).header("cookie","__Host-pages=browser").header("origin",&s.public).header("x-csrf-token","csrf")
-        .json(&json!({"operation_id":Uuid::new_v4(),"access_version":settings["access_version"],"direct_agents":false,"public_links":false,"index_text":false,"allow_empty_trash":true})),403).await;
+        .json(&json!({"operation_id":Uuid::new_v4(),"access_version":settings["access_version"],"allow_api_tokens":false,"public_links":false,"index_text":false,"allow_empty_trash":true})),403).await;
     status(session(), 200).await;
     sqlx::query(
         "UPDATE credentials SET last_used_at=now()-interval '31 minutes' WHERE kind='session'",
@@ -301,13 +303,81 @@ async fn recover_credentials_enable_teams_and_keep_personal_content_private() {
     let current = |s: &Session| get("/session").header("cookie", &s.cookie);
     let owner = sign_in(login("owner", &initial)).await;
     assert_eq!(owner.data["multi_user"], false);
+    assert_eq!(owner.data["allow_api_tokens"], false);
     let project = &owner.data["project_id"];
     let issue = |s: &Session| {
-        s.write(post("/account/tokens"),&origin,json!({"label":"Scope test","ingress":"direct","scopes":["browse"],"project_ids":[project]}))
+        s.write(
+            post("/account/tokens"),
+            &origin,
+            json!({"label":"Scope test","scopes":["browse"],"project_ids":[project]}),
+        )
     };
+    let policy =
+        |enabled| api_tokens::set(&client, &api, &origin, &owner.cookie, &owner.csrf, enabled);
+    status(issue(&owner), 403).await;
+    assert_eq!(policy(true).await["active_api_tokens"], 0);
+    for scopes in [
+        json!([]),
+        json!(["browse", "browse"]),
+        json!(["administrator"]),
+        json!(["publish"]),
+        json!(["submit", "publish_shared"]),
+    ] {
+        status(
+            owner.write(
+                post("/account/tokens"),
+                &origin,
+                json!({"label":"Invalid permissions","project_ids":[project],"scopes":scopes}),
+            ),
+            400,
+        )
+        .await;
+    }
     let token = json_ok(issue(&owner)).await;
     let agent = || get("/projects").bearer_auth(token["secret"].as_str().unwrap());
+    let ping = || {
+        client
+            .post(format!("{origin}/mcp"))
+            .bearer_auth(token["secret"].as_str().unwrap())
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-11-25")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
+    };
     status(agent(), 200).await;
+    status(ping(), 200).await;
+    assert_eq!(policy(false).await["active_api_tokens"], 1);
+    assert_eq!(json_ok(current(&owner)).await["allow_api_tokens"], false);
+    status(issue(&owner), 403).await;
+    status(agent(), 401).await;
+    status(ping(), 401).await;
+    let tokens = json_ok(get("/account/tokens").header("cookie", &owner.cookie)).await;
+    let rows = tokens["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], token["id"]);
+    assert!(rows[0]["revoked_at"].is_null());
+    let fields: std::collections::BTreeSet<_> = rows[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        std::collections::BTreeSet::from([
+            "id",
+            "label",
+            "scopes",
+            "issued_at",
+            "last_used_at",
+            "expires_at",
+            "revoked_at",
+            "project_ids"
+        ])
+    );
+    assert_eq!(policy(true).await["active_api_tokens"], 1);
+    assert_eq!(json_ok(current(&owner)).await["allow_api_tokens"], true);
+    status(agent(), 200).await;
+    status(ping(), 200).await;
     for p in [
         "/admin/users",
         "/admin/groups",

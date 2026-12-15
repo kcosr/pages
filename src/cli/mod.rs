@@ -1,12 +1,14 @@
 //! Unprivileged Pages CLI. It never opens a database or a server config.
-mod broker;
+mod callback;
 mod client;
+mod credentials;
 mod journal;
+mod oauth;
 mod package;
 
 use crate::{Error, Result, contracts, title_key};
 use clap::{Args, Subcommand, ValueEnum};
-use client::{Client, Connection};
+use client::{Client, Connection, Endpoint};
 use package::Package;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -74,13 +76,21 @@ pub enum Kind {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Verify the configured connection uses the expected personal agent token.
-    CheckConnection {
+    /// Sign in with your browser and choose projects for this CLI. Unset static token settings first.
+    Login {
         #[command(flatten)]
-        connection: Connection,
-        /// Public token ID from Account and tokens. Never supply the token secret here.
-        #[arg(long, value_name = "UUID", allow_hyphen_values = true)]
-        token_id: String,
+        endpoint: Endpoint,
+        /// Repeat or separate with commas. Publish requires submit and publish_shared requires publish.
+        #[arg(long, value_delimiter=',', default_value="browse,submit", value_parser=["browse","source","submit","publish","publish_shared","organize"])]
+        scope: Vec<String>,
+        /// Print the authorization URL without opening a browser. Open it on this computer.
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Revoke the CLI login at this origin and remove its saved credentials.
+    Logout {
+        #[command(flatten)]
+        endpoint: Endpoint,
     },
     /// List accessible project roots.
     Projects {
@@ -296,13 +306,8 @@ async fn write(
     let id = key.unwrap_or_else(Uuid::new_v4);
     input["operation_id"] = json!(id);
     let expected_manifest = package.as_ref().map(|p| p.hash.clone());
-    let journal = journal::Pending::save(
-        id,
-        name,
-        &input,
-        expected_manifest.as_deref(),
-        client.brokered(),
-    )?;
+    let journal =
+        journal::Pending::save(id, name, &input, expected_manifest.as_deref(), &client.url)?;
     eprintln!("Operation {id}");
     let receipt = if journal.resume || key.is_some() {
         match client
@@ -371,8 +376,8 @@ impl Command {
     fn json(&self) -> bool {
         use Command::*;
         match self {
-            CheckConnection { connection, .. }
-            | Projects { connection, .. }
+            Login { endpoint, .. } | Logout { endpoint } => endpoint.json,
+            Projects { connection, .. }
             | List { connection, .. }
             | Search { connection, .. }
             | Get { connection, .. }
@@ -382,47 +387,28 @@ impl Command {
             | Restore { connection, .. }
             | Status { connection, .. }
             | Receipt { connection, .. }
-            | Folder(self::Folder::Create { connection, .. }) => connection.json,
+            | Folder(self::Folder::Create { connection, .. }) => connection.endpoint.json,
         }
     }
     async fn perform(self) -> Result<Value> {
         use Command::*;
         match self {
-            CheckConnection {
-                connection,
-                token_id,
-            } => {
-                // Clap normally echoes malformed values. A user could paste
-                // the one-time secret in place of the public ID.
-                let token_id = Uuid::parse_str(&token_id)
-                    .map_err(|_| Error::bad("Use the public token UUID from Test connection."))?;
-                let client = connection.connect()?;
-                let result = client
-                    .call(
-                        "check_connection",
-                        json!(contracts::input::CheckConnection { token_id }),
-                    )
-                    .await?;
-                let expected = if client.brokered() {
-                    "broker"
-                } else {
-                    "direct"
-                };
-                if result["ingress"] != expected {
-                    return Err(Error::new(
-                        503,
-                        "unavailable",
-                        "The connection check returned a different route. Check the configured connection.",
-                    ));
-                }
-                Ok(result)
-            }
+            Login {
+                endpoint,
+                scope,
+                no_browser,
+            } => oauth::login(endpoint, scope, no_browser).await,
+            Logout { endpoint } => oauth::logout(endpoint).await,
             Projects {
                 connection,
                 pagination,
             } => {
                 let input = pagination.add(json!({}));
-                connection.connect()?.call("list_projects", input).await
+                connection
+                    .connect()
+                    .await?
+                    .call("list_projects", input)
+                    .await
             }
             List {
                 connection,
@@ -430,7 +416,7 @@ impl Command {
                 pagination,
                 shared,
             } => {
-                let client = connection.connect()?;
+                let client = connection.connect().await?;
                 let input = if shared {
                     json!({"shared":true})
                 } else {
@@ -460,13 +446,15 @@ impl Command {
                     "include_text":include_text
                 }));
                 connection
-                    .connect()?
+                    .connect()
+                    .await?
                     .call("search_pages", pagination.add(input))
                     .await
             }
             Get { connection, page } => {
                 connection
-                    .connect()?
+                    .connect()
+                    .await?
                     .call("get_page", json!({"page_id": page}))
                     .await
             }
@@ -481,7 +469,11 @@ impl Command {
                 let input = compact(json!({
                     "page_id":page, "revision":revision, "path":path, "offset":offset, "limit":limit
                 }));
-                connection.connect()?.call("read_page_files", input).await
+                connection
+                    .connect()
+                    .await?
+                    .call("read_page_files", input)
+                    .await
             }
             History {
                 connection,
@@ -489,7 +481,11 @@ impl Command {
                 pagination,
             } => {
                 let input = pagination.add(json!({"page_id":page}));
-                connection.connect()?.call("list_revisions", input).await
+                connection
+                    .connect()
+                    .await?
+                    .call("list_revisions", input)
+                    .await
             }
             Publish {
                 connection,
@@ -500,7 +496,7 @@ impl Command {
                 page,
                 expected_revision,
             } => {
-                let client = connection.connect()?;
+                let client = connection.connect().await?;
                 let package = Package::read(&path)?;
                 let (operation, input) = if let Some(id) = page {
                     let expected = match expected_revision.as_deref() {
@@ -543,7 +539,12 @@ impl Command {
                     "page_id":page, "revision":revision, "expected_revision":expected_revision
                 });
                 submission
-                    .submit(&connection.connect()?, "restore_revision", input, None)
+                    .submit(
+                        &connection.connect().await?,
+                        "restore_revision",
+                        input,
+                        None,
+                    )
                     .await
             }
             Status {
@@ -551,14 +552,22 @@ impl Command {
                 submission,
             } => {
                 let input = json!({"submission_id":submission});
-                connection.connect()?.call("get_submission", input).await
+                connection
+                    .connect()
+                    .await?
+                    .call("get_submission", input)
+                    .await
             }
             Receipt {
                 connection,
                 operation,
             } => {
                 let input = json!({"operation_id":operation});
-                connection.connect()?.call("get_operation", input).await
+                connection
+                    .connect()
+                    .await?
+                    .call("get_operation", input)
+                    .await
             }
             Folder(self::Folder::Create {
                 connection,
@@ -566,7 +575,7 @@ impl Command {
                 name,
                 operation_id,
             }) => {
-                let client = connection.connect()?;
+                let client = connection.connect().await?;
                 let mut input = destination.resolve(&client).await?;
                 input["title"] = json!(name);
                 write(&client, "create_folder", operation_id, input, None).await
@@ -581,6 +590,16 @@ pub async fn run(command: Command) -> i32 {
         Ok(result) => {
             if json {
                 println!("{result}")
+            } else if let Some(logged_in) = result["logged_in"].as_bool() {
+                let origin = result["origin"].as_str().unwrap_or_default();
+                if logged_in {
+                    println!(
+                        "Signed in to {origin} with scopes {}.",
+                        result["scope"].as_str().unwrap_or_default()
+                    )
+                } else {
+                    println!("Signed out of {origin}.")
+                }
             } else {
                 if result["status"].is_string() {
                     println!("{}", contracts::summary(&result))

@@ -1,5 +1,7 @@
 //! Start the built host against an isolated database and drive the browser
 //! without consulting a developer's service configuration.
+#[path = "support/api_tokens.rs"]
+mod api_tokens;
 #[path = "support/postgres.rs"]
 mod fixture;
 use fixture::Postgres;
@@ -128,9 +130,9 @@ async fn isolated_installation() {
                 .success()
         );
     }
-    let listeners: [TcpListener; 6] =
+    let listeners: [TcpListener; 5] =
         std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
-    let [web, content, health, broker, tls_web, tls_content] =
+    let [web, content, health, tls_web, tls_content] =
         listeners.each_ref().map(|l| l.local_addr().unwrap());
     let tls = profile == "browser";
     let proxy_key = secret();
@@ -146,16 +148,6 @@ async fn isolated_installation() {
         )
     };
     fs::write(dir.join("pages.toml"),format!("management_origin='{origin}'\ncontent_origin='{content_origin}'\nmanagement_bind='{web}'\ncontent_bind='{content}'\nhealth_bind='{health}'\n")).unwrap();
-    let broker_origin = format!("http://127.0.0.2:{}", broker.port());
-    if profile == "guide" || profile == "guide-team" {
-        let path = dir.join("pages.toml");
-        let mut text = fs::read_to_string(&path).unwrap();
-        text.push_str(&format!(
-            "broker_origin='{broker_origin}'\nbroker_bind='127.0.0.2:{}'\n",
-            broker.port()
-        ));
-        fs::write(path, text).unwrap();
-    }
     drop(listeners);
     let mut serve = pages(dir, &pg);
     let capture = matches!(profile.as_str(), "web" | "team").then(|| {
@@ -248,7 +240,6 @@ async fn isolated_installation() {
             .json::<Value>()
             .await
             .unwrap();
-        assert_eq!(diagnostics["broker_listener"], false);
         assert_eq!(diagnostics["migration"], pages::postgres::VERSION);
         assert_eq!(diagnostics["database_ready"], true);
         let binary = fs::read(env!("CARGO_BIN_EXE_pages")).unwrap();
@@ -259,7 +250,7 @@ async fn isolated_installation() {
     }
     let project = session["project_id"].as_str().unwrap();
     let tok = format!("{base}/account/tokens");
-    let body = json!({"operation_id":Uuid::new_v4(),"label":"Guide","scopes":["browse","source","submit","publish","organize"],"project_ids":[project],"ingress":"direct","expires_days":2});
+    let body = json!({"operation_id":Uuid::new_v4(),"label":"Guide","scopes":["browse","source","submit","publish","organize"],"project_ids":[project],"expires_days":2});
     let create = || {
         client
             .post(&tok)
@@ -267,8 +258,11 @@ async fn isolated_installation() {
             .header("cookie", &cookie)
             .json(&body)
     };
-    assert_eq!(create().send().await.unwrap().status(), 403);
     let csrf = session["csrf_token"].as_str().unwrap();
+    assert_eq!(session["allow_api_tokens"], false);
+    let settings = api_tokens::set(&client, &base, &origin, &cookie, csrf, true).await;
+    assert_eq!(settings["active_api_tokens"], 0);
+    assert_eq!(create().send().await.unwrap().status(), 403);
     let token: Value = create()
         .header("x-csrf-token", csrf)
         .send()
@@ -314,7 +308,6 @@ async fn isolated_installation() {
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", std::env::var_os("HOME").unwrap())
             .env("PAGES_GUIDE_ORIGIN", &origin)
-            .env("PAGES_GUIDE_BROKER_ORIGIN", &broker_origin)
             .env("PAGES_FIXTURE_CONTENT", &content_origin)
             .env("PAGES_WEB_UPSTREAM", format!("http://{web}"))
             .env("PAGES_CONTENT_UPSTREAM", format!("http://{content}"))

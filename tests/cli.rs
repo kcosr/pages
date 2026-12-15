@@ -1,5 +1,7 @@
 //! Run the actual CLI as an unprivileged process. Only scoped tokens, no DB config.
 mod cli_support;
+#[path = "cli_support/oauth.rs"]
+mod oauth;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cli_support::{PROJECT, Site};
 use serde_json::Value;
@@ -47,62 +49,92 @@ impl Site {
 }
 
 #[tokio::test]
-async fn direct_connection_proves_the_selected_credential_without_a_project_lookup() {
-    let site = Site::new().await;
-    let home = tempdir().unwrap();
-    let token = cli_support::credential(&site.pg.runtime, 1, "direct", &["source"]).await;
-    let id = site.token_id(&token).await.to_string();
-    let args = ["check-connection", "--via", "direct", "--token-id", &id];
-    let mut cmd = command(home.path());
-    cmd.env("PAGES_URL", &site.public)
-        .env("PAGES_TOKEN", &token);
-    let result = run(home.path(), &token, cmd, &args, 0).await;
-    assert_eq!(
-        result,
-        serde_json::json!({"verified":true,"ingress":"direct"})
-    );
-    let wrong = site.cli(home.path(), &args, 3).await;
-    assert_eq!(wrong["error"]["code"], "forbidden");
-    assert!(!wrong.to_string().contains(&id));
-    let leading_dash = format!("-{token}");
-    for invalid in [
-        &["check-connection"][..],
-        &["check-connection", "--token-id", &token, "--json"][..],
-        &["check-connection", "--token-id", &leading_dash, "--json"][..],
-    ] {
-        let result = command(home.path()).args(invalid).output().await.unwrap();
-        assert_eq!(result.status.code(), Some(2));
-        assert!(result.stdout.is_empty());
-        assert!(!String::from_utf8(result.stderr).unwrap().contains(&token));
-    }
-}
+async fn a_lost_http_write_queries_the_receipt_without_repeating_the_mutation() {
+    use axum::{
+        Json, Router,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
 
-#[tokio::test]
-async fn direct_client_rejects_a_managed_route_reply() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let wrong = axum::Router::new().route(
-        "/api/v1/connection",
-        axum::routing::get(|| async {
-            axum::Json(serde_json::json!({"verified":true,"ingress":"broker"}))
-        }),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, wrong).await.unwrap() });
-    let home = tempdir().unwrap();
-    let mut cmd = command(home.path());
-    let bearer = pages::secret();
-    cmd.env("PAGES_URL", url).env("PAGES_TOKEN", &bearer);
-    let id = Uuid::new_v4().to_string();
-    let result = run(
-        home.path(),
-        &bearer,
-        cmd,
-        &["check-connection", "--via", "direct", "--token-id", &id],
-        5,
-    )
-    .await;
-    server.abort();
-    assert_eq!(result["error"]["code"], "unavailable");
+    let root = tempdir().unwrap();
+    let project = PROJECT.to_string();
+    let token = pages::secret();
+    for committed in [true, false] {
+        let id = Uuid::new_v4().to_string();
+        let path = root.path().join(format!("state/pages/pending/{id}.json"));
+        let receipt = json!({"id":Uuid::new_v4(),"parent_id":null,"project_id":PROJECT,"kind":"folder","title":"Notes","version":1});
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writes = log.clone();
+        let reads = log.clone();
+        let accepted = receipt.clone();
+        let expected = id.clone();
+        let app = Router::new()
+            .route(
+                "/api/v1/folders",
+                post(move |Json(payload): Json<Value>| async move {
+                    assert_eq!(payload["operation_id"], expected);
+                    writes.lock().unwrap().push("POST");
+                    StatusCode::SERVICE_UNAVAILABLE
+                }),
+            )
+            .route(
+                &format!("/api/v1/operations/{id}"),
+                get(move || async move {
+                    let mut events = reads.lock().unwrap();
+                    events.push("GET");
+                    if committed && events.contains(&"POST") {
+                        (StatusCode::OK, Json(accepted))
+                    } else {
+                        (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"error":{"code":"not_found"}})),
+                        )
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let args = [
+            "folder",
+            "create",
+            "--name",
+            "Notes",
+            "--project",
+            &project,
+            "--operation-id",
+            &id,
+        ];
+        let cli = |origin: &str| {
+            let mut cmd = command(root.path());
+            cmd.env("PAGES_URL", origin).env("PAGES_TOKEN", &token);
+            cmd
+        };
+        let result = run(
+            root.path(),
+            &token,
+            cli(&url),
+            &args,
+            if committed { 0 } else { 6 },
+        )
+        .await;
+        handle.abort();
+        assert_eq!(*log.lock().unwrap(), ["GET", "POST", "GET"]);
+        if committed {
+            assert_eq!(result, receipt);
+            assert!(!path.exists());
+        } else {
+            assert_eq!(result["error"]["code"], "uncertain_outcome");
+            let journal = fs::read_to_string(path).unwrap();
+            assert!(
+                !journal.contains(&token) && !journal.contains(&url) && !journal.contains("Notes")
+            );
+            let mismatch = run(root.path(), &token, cli("http://127.0.0.1:1"), &args, 4).await;
+            assert_eq!(mismatch["error"]["code"], "operation_mismatch");
+        }
+    }
 }
 
 #[tokio::test]
@@ -318,13 +350,8 @@ async fn streaming_upload_can_be_replayed_but_cannot_be_repurposed() {
     .execute(&site.pg.runtime)
     .await
     .unwrap();
-    site.direct = cli_support::credential(
-        &site.pg.runtime,
-        1,
-        "direct",
-        &["browse", "submit", "source"],
-    )
-    .await;
+    site.direct =
+        cli_support::credential(&site.pg.runtime, 1, &["browse", "submit", "source"]).await;
     assert_eq!(site.cli(root, &args, 0).await, result);
     let manifest = site
         .cli(
@@ -366,10 +393,7 @@ async fn direct_profile_protects_tokens_and_rejects_insecure_origins() {
     fs::write(&key, &site.reader).unwrap();
     fs::write(
         root.join("client.toml"),
-        format!(
-            "via = \"direct\"\nurl = {:?}\ntoken_file = \"token\"\n",
-            site.public
-        ),
+        format!("url = {:?}\ntoken_file = \"token\"\n", site.public),
     )
     .unwrap();
     let call = |code| {
@@ -473,7 +497,7 @@ async fn text_and_title_search_visibility_tracks_current_group_membership_on_all
             target = pages::parse(&result["page_id"]).unwrap();
         }
     }
-    site.direct = cli_support::credential(&site.pg.runtime, 2, "direct", &["browse"]).await;
+    site.direct = cli_support::credential(&site.pg.runtime, 2, &["browse"]).await;
     site.share_with_group(&site.direct, target).await;
     for authorized in [true, false] {
         if !authorized {

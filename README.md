@@ -33,11 +33,12 @@ Open [localhost on port 3000](http://localhost:3000) and sign in as **owner** wi
 
 ## Publish the example
 
-In **Account and tokens**, [create a direct token](docs/guide/accounts.md) with Browse, Submit and Publish permissions. Store it in a private file outside the package. From another shell in the checkout, run the following command.
+From another shell in the checkout, [authorize the Pages CLI](docs/guide/oauth.md) in your browser. Check **My pages**, review the requested permissions, then choose **Allow access**. Return to the terminal and publish the example.
 
 ```sh
-PAGES_URL=http://localhost:3000 PAGES_TOKEN_FILE="$HOME/.config/pages/token" \
-  target/release/pages publish examples/webb --name "Through Webb’s eyes" --json
+export PAGES_URL=http://localhost:3000
+target/release/pages login --scope browse,submit,publish
+target/release/pages publish examples/webb --name "Through Webb’s eyes" --json
 ```
 
 Open the returned `viewer_url`. If your policy requires review, open **Drafts** and preview the package before publishing. The [sample](examples/webb/) includes its own JavaScript, styles and images. See [package support and image credits](docs/reference/example.md).
@@ -45,5 +46,5 @@ Open the returned `viewer_url`. If your policy requires review, open **Drafts** 
 ## Go further
 
 - **Users** can [organize pages](docs/guide/library.md), [share with people or by link](docs/guide/sharing.md) and [recover deleted work](docs/guide/recovery.md).
-- **Operators** can [enable teams](docs/operators/installation.md), configure [Microsoft Entra and optional Graph](docs/operators/entra.md), connect [Agent Access Broker](docs/operators/broker.md) or [restore a backup](docs/operators/postgres.md).
+- **Operators** can [enable teams](docs/operators/installation.md), configure [Microsoft Entra and optional Graph](docs/operators/entra.md), [register OAuth clients](docs/operators/oauth.md) or [restore a backup](docs/operators/postgres.md).
 - **Developers** can explore the [package format](docs/reference/packages.md), [design](DESIGN.md) and [plan](PLAN.md), [repeat the checks](docs/reference/verification.md) or inspect the [results](IMPLEMENTATION.md) and [performance measurements](docs/reference/performance.md).

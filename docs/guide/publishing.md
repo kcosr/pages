@@ -24,14 +24,16 @@ Open **Drafts** to check progress. A new page appears in the library after publi
 
 ## Publish with the Pages CLI
 
-If your organization uses managed access, follow [Connect through Broker](broker.md). For direct access, open the management menu and choose **Account and tokens → New token**. Select **Direct**, the destination project if shown, **Browse folders and titles** and **Submit drafts**. These permissions let your agent submit drafts for review. Add **Publish immediately when policy permits** only if you want to allow immediate publication and have the required role.
-
-Save the token in a private file readable only by your account. Replace the example origin with the address where you sign in. The following commands assume a Unix shell and an existing **Field guides** folder.
+Replace the example origin with the address where you sign in. This example assumes a Unix shell, an existing **Field guides** folder and permission to publish a private page immediately. If you want a reviewer for every submission, use [the default login permissions](oauth.md#sign-in-from-the-command-line) instead.
 
 ```sh
 export PAGES_URL=https://pages.example.org
-export PAGES_TOKEN_FILE="$HOME/.config/pages/token"
-chmod 600 "$PAGES_TOKEN_FILE"
+pages login --scope browse,submit,publish
+```
+
+In your browser, check that **Pages CLI** is requesting the permissions you chose. Select the destination project and choose **Allow access**. Return to your terminal and verify the folder before you publish.
+
+```sh
 pages projects
 pages list --folder "/Field guides"
 pages publish ./field-guide --folder "/Field guides" --name "Night sky atlas" --json
@@ -53,21 +55,26 @@ pages publish ./field-guide --page "$PAGE_ID" --expected-revision 1 \
 Include every file you intend to keep. After a revision conflict, compare your changes with the latest version before preparing a new submission. If the page is still awaiting its first publication, use `--expected-revision none`.
 
 ![Review page opened from a CLI receipt showing a pending proposal based on version one and a private audience](images/publishing/receipt.png)
-*1. Pending means v1 remains live. 2. Check the author, token name and base revision. 3. Check the people and links affected before publishing.*
+*1. Pending means v1 remains live. 2. Check the author, client and base revision. 3. Check the people and links affected before publishing.*
 
-## Connect a direct MCP client
+## Connect an MCP client
 
-Choose a client that supports Streamable HTTP and a bearer token stored as a secret. Enter your management origin followed by `/mcp`. Choose protocol `2025-11-25` where the client asks. The browser sign-in and the agent token are separate.
+Choose a client that supports Streamable HTTP. Enter your Pages address followed by `/mcp`. Choose protocol `2025-11-25` where the client asks. [Connect the app with OAuth](oauth.md) and allow it to browse and submit drafts in the project you need.
 
 1. Connect and list tools. Run `list_projects`, then `list_items` using the returned `project_id` to find the destination.
 2. Ask the agent to call `create_page` with a fresh UUID in `operation_id`, the project ID, title, complete files and `draft_only: true`. For a folder add its ID as `parent_id`. For a large local directory, use the CLI.
-3. Open the `review_url` in the returned `structuredContent`. If the tool reports an error, check the token’s project and permissions before retrying.
+3. Open the `review_url` in the returned `structuredContent`. If the tool reports an error, check the app’s projects and permissions before retrying.
 
-## Send a direct HTTP request
+## Send an HTTP request
 
-This shell example reads your existing private token file, generates a new operation ID and submits a short HTML draft. It needs `curl`, Python 3 and the two environment variables from the CLI example. Set `PROJECT_ID` to the UUID from `pages projects`. Keep the operation ID until you have checked the result.
+An OAuth client for the HTTP API requests your Pages address followed by `/api/v1` as its resource. An MCP connection is limited to `/mcp`.
+
+For a shell script, you can use an [optional manual API token](accounts.md#create-a-manual-api-token) with **Browse folders and titles** and **Submit drafts**. Save it in a private file readable only by your account. This example needs `curl` and Python 3. Set `PROJECT_ID` to the UUID from `pages projects`. Keep the operation ID until you have checked the result.
 
 ```sh
+export PAGES_URL=https://pages.example.org
+export PAGES_TOKEN_FILE="$HOME/.config/pages/token"
+chmod 600 "$PAGES_TOKEN_FILE"
 OPERATION_ID=$(python3 -c 'import uuid; print(uuid.uuid4())')
 printf 'Operation %s\n' "$OPERATION_ID"
 curl --silent --show-error --fail-with-body --config - <<EOF
@@ -78,7 +85,7 @@ data = "{\"operation_id\":\"$OPERATION_ID\",\"project_id\":\"$PROJECT_ID\",\"tit
 EOF
 ```
 
-The response should say `pending`. Open its review link while signed in.
+The response should say `pending`. Open its review link while signed in. When you finish using the token, run `unset PAGES_TOKEN_FILE` to use your CLI login again.
 
 ## Recover after a timeout
 
@@ -89,4 +96,4 @@ pages receipt --operation "$OPERATION_ID" --json
 pages status --submission "$SUBMISSION_ID" --json
 ```
 
-The receipt records the original outcome. Status shows what happened later. MCP offers `get_operation` and `get_submission` for the same checks. If the receipt is missing, confirm the same account, permissions and route. Once those are correct, repeat the identical request with `--operation-id "$OPERATION_ID"`. A changed request needs a new ID after the earlier outcome is known.
+The receipt records the original outcome. Status shows what happened later. MCP offers `get_operation` and `get_submission` for the same checks. If the receipt is missing, confirm the same account, project and permissions. Once those are correct, repeat the identical request with `--operation-id "$OPERATION_ID"`. A changed request needs a new ID after the earlier outcome is known.

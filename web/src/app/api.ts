@@ -9,7 +9,7 @@ export type Session = {
   public_links: boolean
   index_text: boolean
   allow_empty_trash: boolean
-  direct_agents: boolean
+  allow_api_tokens: boolean
   local_login: string | null
 }
 

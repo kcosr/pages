@@ -10,7 +10,7 @@ The guide is part of the finished application. Someone opening Pages for the fir
 | --- | --- |
 | `README.md` | A short introduction, one representative product image, key capabilities, prerequisites, one verified quick start, and clear links for users, administrators and developers |
 | `docs/guide/` | Illustrated walkthroughs grouped by task, from opening the first page to reviewing, sharing, managing access and recovering work |
-| `docs/operators/` | Single-user setup, owner password recovery, enabling multiple users, PostgreSQL, origin and TLS setup, Entra registration, Broker onboarding, operation, backup, restore, incident response and upgrades |
+| `docs/operators/` | Single-user setup, owner password recovery, enabling multiple users, PostgreSQL, origin and TLS setup, Entra registration, OAuth client registration and revocation, operation, backup, restore, incident response and upgrades |
 | `docs/reference/` | Supported package features and limits, CLI examples, HTTP and MCP contracts, configuration, roles, error codes and troubleshooting |
 | `DESIGN.md` and `design/` | Requirements, implementation choices, database model, security boundaries and tradeoffs |
 | `PLAN.md` | Implementation sequence, review checkpoints and acceptance criteria |
@@ -29,15 +29,15 @@ Use one consistent sample library across chapters. Follow **My pages → Field g
 
 | Branch | Task chapters | What the pictures should make clear |
 | --- | --- | --- |
-| 01–03 | Sign in locally, open My pages, change the owner password, sign out, create and revoke an agent token | A single library, no team setup, available scopes and the effect of resetting credentials |
+| 01–03 | Sign in locally, open My pages, change the owner password, sign out, enable optional personal API tokens, create and revoke one | A single library, no team setup, available scopes and the effect of resetting credentials |
 | 04–05 | Publish a single HTML file or an asset folder, open the receipt, navigate an interactive page and return from focus | Stable URL, page toolbar, focus and exit controls, blocked-feature warning |
 | 06 | Browse from breadcrumbs or sidebar, pin and reveal the tree, search by title, create and rename nested folders, move by drag or menu, trash and restore | Left-edge control, **Field guides** breadcrumb, results, destination, audience change, confirmation and recovered item |
 | 07 | Find drafts, compare files, preview, publish or reject, resolve a stale review, view history, restore and withdraw | Current versus proposed content, affected audience, exact action buttons and the resulting revision |
-| 08 | Connect a direct MCP client, publish through CLI or HTTP, check status and recover a timed-out request | Where to find connection settings, safe examples of published and pending results, and how to open review |
+| 08 | Connect an MCP client, publish through CLI or HTTP, check status and recover a timed-out request | Where to find connection settings, safe examples of published and pending results, and how to open review |
 | 09 | Find the project switcher after enabling multiple users, create shared projects, manage local groups, invite members, inspect inherited roles, share a single page and transfer ownership | Direct versus inherited entries, effective access and what the other person sees in **Shared with me** |
 | 10 | Create restricted and anonymous links, choose live or snapshot, set expiry, copy and revoke | Audience and revision selectors, public-sharing warning, recipient view and revocation result |
 | 11 | Sign in with Microsoft, map a group, set membership lifetime or Graph refresh interval and resolve expired access | Show both Graph settings. With Graph off, follow an agent's sign-in link and retry. With Graph on, inspect last sync, failed checks and **Refresh now**. Link tenant setup to the operator guide. |
-| 12 | Connect through Broker, verify the active route, submit a real package and address missing credentials or a denied action | Connection status, managed submission, matching draft receipt and how to retry safely |
+| 12 | Register public and confidential OAuth clients, connect the CLI and an MCP client, review requested permissions, choose projects and revoke access | Show the client identity, requested actions and consent choice. Verify an authorized submission and a denied request after revocation. |
 | 13 | Filter by folder, switch on page text search, interpret excerpts and handle missing results | Difference between filtering the tree and searching the library, text toggle and authorized paths |
 | 14 | Create a page, edit a file, replace an image, save privately, resume, preview and request review | Working draft versus submitted proposal, unsaved changes, file errors and the review transition |
 | 15 | Transfer between projects, recover ownership, restore a conflicting name and empty Trash when enabled | Lost access, revoked links, preserved history, approval boundaries and the irreversible confirmation |

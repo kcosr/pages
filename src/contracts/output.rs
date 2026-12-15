@@ -21,15 +21,15 @@ fn array(item: Value) -> Value {
     json!({"type":"array","items":item})
 }
 
-pub(super) fn connection() -> Value {
-    json!({
-        "type":"object", "additionalProperties":false,
-        "required":["verified","ingress"],
-        "properties":{
-            "verified":{"type":"boolean","const":true},
-            "ingress":{"type":"string","enum":["broker","direct"]}
-        }
-    })
+// MCP clients validate structuredContent on both success and failure.
+// Keep the root an object as required by the tools specification.
+pub(super) fn wire(success: Value) -> Value {
+    let error = object(
+        &["code", "message", "status", "retryable", "request_id"],
+        json!({"code":text(),"message":text(),"status":number(),
+            "retryable":{"type":"boolean"},"request_id":id()}),
+    );
+    json!({"type":"object","anyOf":[success,object(&["error"],json!({"error":error}))]})
 }
 
 pub(super) fn folder() -> Value {

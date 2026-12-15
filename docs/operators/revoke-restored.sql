@@ -14,6 +14,9 @@ DELETE FROM pages.purge_confirmations;
 DELETE FROM pages.view_tickets;
 DELETE FROM pages.uploads;
 DELETE FROM pages.oidc_flows;
+DELETE FROM pages.oauth_requests;
+DELETE FROM pages.oauth_tokens;
+UPDATE pages.oauth_clients SET enabled=false WHERE client_id <> 'pages-cli';
 DELETE FROM pages.entra_members;
 UPDATE pages.entra_users SET groups_complete = false, observed_at = NULL, valid_until = NULL,
     observation_source = NULL, refresh_lease_until = NULL, next_refresh_at = CASE

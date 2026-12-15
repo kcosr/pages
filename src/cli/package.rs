@@ -4,7 +4,6 @@ use crate::{
     publishing::{self, CHUNK_SIZE, FILE_COUNT, FILE_LIMIT, INLINE_LIMIT, PACKAGE_LIMIT},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::{StreamExt, TryStreamExt, stream};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 use uuid::Uuid;
@@ -193,30 +192,8 @@ impl Package {
             for bytes in self.files.into_values() {
                 data.extend_from_slice(&bytes)
             }
-            if client.brokered() {
-                let received: Vec<usize> = crate::parse(&current["received_chunks"])?;
-                let mut progress = 0;
-                let requests=stream::iter(data.chunks(CHUNK_SIZE).enumerate()).map(|(index,part)|{
-                    let received=&received;
-                    async move{
-                        if !received.contains(&index){
-                            let input=json!({"upload_id":id,"index":index,"data_base64":STANDARD.encode(part)});
-                            client.call("put_upload_chunk",input).await?;
-                        }
-                        Ok::<_,Error>(part.len())
-                    }
-                }).buffer_unordered(3);
-                futures_util::pin_mut!(requests);
-                while let Some(sent) = requests.try_next().await? {
-                    progress += sent;
-                    if progress == self.len || progress % (8 * CHUNK_SIZE) < CHUNK_SIZE {
-                        eprintln!("Upload {progress}/{} bytes", self.len);
-                    }
-                }
-            } else {
-                eprintln!("Uploading {} bytes", self.len);
-                client.upload(id, data).await?;
-            }
+            eprintln!("Uploading {} bytes", self.len);
+            client.upload(id, data).await?;
         }
         let sealed = client
             .call(

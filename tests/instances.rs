@@ -120,6 +120,7 @@ impl Installation {
             proxy: self.proxy.clone(),
             client: Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(20))
                 .build()
                 .unwrap(),
@@ -286,9 +287,15 @@ impl Node {
     }
 
     async fn token(&self, owner: &Auth, project: &str) -> (Auth, String) {
-        let created=self.post(owner,"/account/tokens",json!({"operation_id":Uuid::new_v4(),
-            "label":"Cross-instance publishing","ingress":"direct","project_ids":[project],"expires_days":1,
-            "scopes":["browse","source","submit","publish","organize"]})).await;
+        let created = self
+            .post(
+                owner,
+                "/account/tokens",
+                json!({"operation_id":Uuid::new_v4(),
+            "label":"Cross-instance publishing","project_ids":[project],"expires_days":1,
+            "scopes":["browse","source","submit","publish","organize"]}),
+            )
+            .await;
         (
             Auth::Agent(field(&created, "secret").to_owned()),
             field(&created, "id").to_owned(),
@@ -319,7 +326,7 @@ impl Node {
             owner,
             "/admin/settings",
             json!({"operation_id":Uuid::new_v4(),"access_version":state["access_version"],
-            "index_text":index,"public_links":true,"direct_agents":true,"allow_empty_trash":false}),
+            "index_text":index,"public_links":true,"allow_api_tokens":true,"allow_empty_trash":false}),
         )
         .await;
     }
@@ -838,6 +845,103 @@ async fn restore(original: &Postgres, setup: &Installation) -> Postgres {
     fresh
 }
 
+// The browser returns to a different worker for consent. The client and
+// user need no affinity for refresh, publication checks or revocation.
+async fn oauth_on_two_workers(a: &Node, b: &Node, owner: &Auth, project: &str) {
+    let Auth::Browser { cookie, csrf } = owner else {
+        panic!()
+    };
+    let verifier = secret();
+    let challenge =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest(verifier.as_bytes()));
+    let redirect = "http://127.0.0.1:54321/oauth/callback";
+    let resource = format!("{ORIGIN}/api/v1");
+    let begin = response(
+        a.client
+            .get(format!("http://{}/oauth/authorize", a.web))
+            .header("host", HOST)
+            .header("x-pages-proxy-key", &a.proxy)
+            .query(&[
+                ("response_type", "code"),
+                ("client_id", "pages-cli"),
+                ("redirect_uri", redirect),
+                ("resource", &resource),
+                ("scope", "browse"),
+                ("code_challenge_method", "S256"),
+                ("code_challenge", &challenge),
+            ]),
+    )
+    .await;
+    assert_eq!(begin.status(), 303);
+    let id = begin.headers()["location"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("/authorize/")
+        .unwrap();
+    let binding = begin.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let logged_in = Auth::Browser {
+        cookie: format!("{cookie}; {binding}"),
+        csrf: csrf.clone(),
+    };
+    let approval = b
+        .post(
+            &logged_in,
+            &format!("/oauth/requests/{id}"),
+            json!({"approve":true,"project_ids":[project]}),
+        )
+        .await;
+    let url = url::Url::parse(field(&approval, "redirect_uri")).unwrap();
+    let code = url.query_pairs().find(|(k, _)| k == "code").unwrap().1;
+    let exchange = |n: &Node| {
+        n.client
+            .post(format!("http://{}/oauth/token", n.web))
+            .header("host", HOST)
+            .header("x-pages-proxy-key", &n.proxy)
+    };
+    let initial = value(exchange(a).form(&[
+        ("grant_type", "authorization_code"),
+        ("client_id", "pages-cli"),
+        ("redirect_uri", redirect),
+        ("code_verifier", &verifier),
+        ("code", code.as_ref()),
+    ]))
+    .await;
+    let original = Auth::Agent(field(&initial, "access_token").to_owned());
+    b.get(&original, "/projects").await;
+    let rotated = value(exchange(b).form(&[
+        ("grant_type", "refresh_token"),
+        ("client_id", "pages-cli"),
+        ("refresh_token", field(&initial, "refresh_token")),
+    ]))
+    .await;
+    let current = Auth::Agent(field(&rotated, "access_token").to_owned());
+    expect(a.request(&original, Method::GET, "/projects"), 401).await;
+    a.get(&current, "/projects").await;
+    let apps = b.get(owner, "/account/connections").await;
+    let grant = field(&apps["items"][0], "id");
+    a.post(
+        owner,
+        &format!("/account/connections/{grant}/revoke"),
+        json!({"operation_id":Uuid::new_v4()}),
+    )
+    .await;
+    expect(b.request(&current, Method::GET, "/projects"), 401).await;
+    expect(
+        exchange(b).form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", "pages-cli"),
+            ("refresh_token", field(&rotated, "refresh_token")),
+        ]),
+        400,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn two_processes_share_authority_survive_loss_and_recover() {
     let mut pg = Postgres::empty().await;
@@ -856,6 +960,7 @@ async fn two_processes_share_authority_survive_loss_and_recover() {
     let project = field(&session, "project_id");
     assert_eq!(session["multi_user"], false);
     assert_eq!(b.get(&owner, "/session").await["project_id"], project);
+    oauth_on_two_workers(&a, &b, &owner, project).await;
     a.settings(&owner, false).await;
     let (agent, token_id) = b.token(&owner, project).await;
     let created = staged_publication(&a, &b, &agent, project).await;
@@ -1047,6 +1152,7 @@ async fn named_test_and_production_databases_use_independent_libraries() {
         (&prod, &test, &prod_user, &p, "Production field guide"),
     ] {
         let project = field(session, "project_id");
+        here.settings(user, false).await;
         let (token, _) = here.token(user, project).await;
         let entry = here
             .post(

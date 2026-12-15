@@ -9,6 +9,7 @@ pub enum Domain {
     Publishing,
     Account,
     Diagnostics,
+    OAuth,
     Sharing,
     Recovery,
     Directory,
@@ -45,9 +46,6 @@ pub struct Operation {
 }
 impl Operation {
     pub fn check(&self, actor: &Actor, input: &Value) -> Result<()> {
-        if actor.discovery {
-            return Err(Error::forbidden());
-        }
         match self.access {
             Access::Agent => {
                 let t = self.tool.ok_or_else(Error::internal)?;
@@ -96,6 +94,13 @@ pub fn operations() -> &'static [Operation] {
             Account Session Read tokens GET "/account/tokens" "self";
             Account Session Mutation create_token POST "/account/tokens" "self";
             Account Session Mutation revoke_token POST "/account/tokens/{token_id}/revoke" "self";
+            OAuth Admin Read oauth_clients GET "/admin/oauth/clients" "administrator";
+            OAuth Admin Global register_client POST "/admin/oauth/clients" "administrator";
+            OAuth Admin Global set_client PUT "/admin/oauth/clients/{client_id}" "administrator";
+            OAuth Session Read connections GET "/account/connections" "self";
+            OAuth Session Mutation disconnect POST "/account/connections/{id}/revoke" "self";
+            OAuth Session Read consent GET "/oauth/requests/{id}" "self";
+            OAuth Session Transient consent_decision POST "/oauth/requests/{id}" "self";
             Account Admin Read settings GET "/admin/settings" "administrator";
             Diagnostics Admin Read diagnostics GET "/admin/diagnostics" "administrator";
             Account Admin Global set_settings PUT "/admin/settings" "administrator";
@@ -161,7 +166,6 @@ pub fn operations() -> &'static [Operation] {
                 method: t.method,
                 path: t.path,
                 domain: match t.name {
-                    "check_connection" => Domain::Account,
                     "list_items" | "list_projects" | "get_page" | "search_pages"
                     | "create_folder" => Domain::Library,
                     _ => Domain::Publishing,
@@ -191,8 +195,7 @@ pub fn describe() -> Value {
         "minimum_role":o.minimum_role,"access":format!("{:?}",o.access),"mode":format!("{:?}",o.mode),
         "credentials":match o.access{
             Access::Anonymous=>vec!["anonymous","session"],
-            Access::Agent if o.tool.is_some_and(|t| !t.credential_classes.contains(&"session"))=>vec!["direct","broker"],
-            Access::Agent|Access::Authenticated=>vec!["session","direct","broker"],
+            Access::Agent|Access::Authenticated=>vec!["session","agent","oauth"],
             _=>vec!["session"]
         },
         "tool":o.tool.map(|t|t.name),"scope":o.tool.map(|t|t.scope)})).collect();

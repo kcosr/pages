@@ -112,9 +112,9 @@ impl Server {
         (self.as_user(headers), session)
     }
 
-    async fn token(&self, owner: &Api, project: &Value, ingress: &str) -> Api {
+    async fn token(&self, owner: &Api, project: &Value) -> Api {
         let result=ok(owner.post("/account/tokens",&json!({
-               "operation_id":Uuid::new_v4(),"label":"Publishing suite","ingress":ingress,
+               "operation_id":Uuid::new_v4(),"label":"Publishing suite",
                "project_ids":[project],"scopes":["browse","source","submit","publish","publish_shared"]
         }))).await;
         let mut headers = HeaderMap::new();
@@ -225,7 +225,7 @@ async fn deny_editor_and_decisions(
     for request in paths {
         refused(request, expected).await;
     }
-    refused(agent.post("/views", &json!({"submission_id":id})), 403).await;
+    refused(agent.post("/views", &json!({"submission_id":id})), expected).await;
 }
 
 #[tokio::test]
@@ -240,10 +240,9 @@ async fn restart_and_compete_two_sessions_with_bearer_isolation() {
     let policy = ok(one.get("/admin/settings")).await;
     ok(one.http.put(format!("{}/admin/settings",one.root)).json(&json!({
         "operation_id":Uuid::new_v4(),"access_version":policy["access_version"],"index_text":true,
-        "allow_empty_trash":false,"direct_agents":true,"public_links":true
+        "allow_empty_trash":false,"allow_api_tokens":true,"public_links":true
     }))).await;
-    let direct = server.token(&one, project, "direct").await;
-    let broker = server.token(&one, project, "broker").await;
+    let direct = server.token(&one, project).await;
     let initial = ok(direct.post(
         "/pages",
         &json!({"operation_id":Uuid::new_v4(),"project_id":project,
@@ -306,9 +305,8 @@ async fn restart_and_compete_two_sessions_with_bearer_isolation() {
         .unwrap();
     assert_eq!(closed.status(), 404);
     let review_a = ok(one.get(&format!("/submissions/{a_id}/review"))).await;
-    for (agent, status) in [(&direct, 403), (&broker, 401)] {
-        deny_editor_and_decisions(agent, &b, &b_request, &review_a, status).await;
-    }
+    deny_editor_and_decisions(&direct, &b, &b_request, &review_a, 403).await;
+    deny_editor_and_decisions(&anonymous, &b, &b_request, &review_a, 401).await;
     for key in [
         "replaces_submission_id",
         "supersedes_pending_id",

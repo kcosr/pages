@@ -6,19 +6,19 @@ These contracts describe the implementation stream. Consult the [operation catal
 
 ## Deployment boundary
 
-Use one `pages` executable and one authoritative configuration. The service account has the runtime database role. Run migration commands separately with the owner role. The CLI client needs the management origin and an agent credential or Broker profile. No GUI user or agent needs filesystem access on the server.
+Use one `pages` executable and one authoritative configuration. The service account has the runtime database role. Run migration commands separately with the owner role. The CLI needs the management origin and a Pages OAuth grant or an enabled personal API token. No GUI user or agent needs filesystem access on the server.
 
 | Source | Fields and responsibility |
 | --- | --- |
-| Pages TOML | Management and content origins, listener addresses, optional Broker origin and bind address, pool size, file and package size limits |
+| Pages TOML | Management and content origins, listener addresses, pool size, file and package size limits |
 | HTTPS proxy | Terminate TLS separately for each origin. Configure certificate and TLS key references at the proxy. Overwrite the private proxy header and trusted client address. Exclude sensitive URLs, headers and bodies from proxy logs. |
 | Fixed service policy | Allow only the Microsoft public cloud discovery, authorization, token, signing key and Graph hosts for the configured tenant. Pages logs identifiers, operation names, timings, counts and result codes. There is no endpoint override or switch to log credentials or content. |
 | Protected environment or files | `DATABASE_URL` for runtime, separate owner connection for migrations, flow encryption keys and key IDs, client certificate and private key, cursor signing key. Support rotation and restrictive file permissions. |
-| Site settings in PostgreSQL | Operator-controlled `multi_user`, review on creation or update, allow public links, allow direct agents, enable text indexing and Empty Trash, tenant ID, client ID, membership source and setting versions |
+| Site settings in PostgreSQL | Operator-controlled `multi_user`, review on creation or update, allow public links, allow personal API tokens (`allow_api_tokens`, default false), enable text indexing and Empty Trash, tenant ID, client ID, membership source and setting versions |
 | Account state | Administrator flag, account status, enabled local login or verified Microsoft identity, groups, credential selection and project grants |
-| CLI profile | Management base URL, optional default project ID, credential reference, transport selection and approved Broker service/action mapping. Never put raw tokens in command arguments or source control. |
+| CLI profile | Management origin (`url`), optional default `project` UUID and optional `token_file` for personal API tokens. Never put raw tokens in command arguments or source control. |
 
-Serve API and UI on the management origin. Resolve the content listener only to `GET` or `HEAD /v/{ticket}/{path}`. Optionally restrict agent ingress with a separate authenticated Broker listener. Refuse management cookies on agent endpoints. Never trust a client-supplied Host or forwarded header to choose a tenant, callback, origin or privileged identity. For HTTPS, provision separate `PAGES_PROXY_KEY` and `PAGES_BROKER_PROXY_KEY` values for the enabled public and managed listeners. The [proxy configuration](../docs/operators/installation.md#https-and-the-reverse-proxy) and [Microsoft registration](../docs/operators/entra.md) explain where each key belongs.
+Serve OAuth, API and UI on the management origin. Resolve the content listener only to `GET` or `HEAD /v/{ticket}/{path}`. Reject cookies on MCP and mixed cookie and bearer authentication on REST. Use the configured origin for the OAuth issuer and resource URLs. Never trust a supplied Host or forwarded header to choose a tenant, callback, origin or identity. For HTTPS configure `PAGES_PROXY_KEY` on the management and content listeners. See [proxy configuration](../docs/operators/installation.md#https-and-the-reverse-proxy), [OAuth registration](../docs/operators/oauth.md) and [Microsoft registration](../docs/operators/entra.md).
 
 **Operational commands.** Provide `pages config check`, `pages db migrate`, `pages db verify`, `pages admin bootstrap`, `pages admin recovery`, `pages serve` and `pages admin rebuild-search`. Restrict the database and bootstrap commands to operators. Expose process-only liveness and dependency-aware readiness on a private listener. Return build identity, migration version and dependency state to administrators without connection details or secrets.
 
@@ -39,7 +39,7 @@ Serve API and UI on the management origin. Resolve the content listener only to 
 | `/drafts`, `/review/{submission_id}` | Pending or closed work, source comparison, audience, preview and conditional publish or reject |
 | `/new`, `/p/{page_id}/edit` | Package editor, saved-draft resume and explicit preview. No publication by autosave. |
 | `/s#<secret>` | Redeem link fragment. Remove it promptly. Keep the reader separate from ordinary library navigation. |
-| `/account`, `/admin` | Token controls, project administration, directory setup, policy settings, activity and diagnostics with action-specific permissions |
+| `/account`, `/admin` | OAuth connections and clients, optional API token controls, project administration, directory setup, policy settings, activity and diagnostics with action-specific permissions |
 | `/help`, `/help/{article_id}` | Bundled illustrated guide, task index, keyword search and accessible figure enlargement. Contextual links open the relevant article while preserving the current view or editor. |
 
 Use the URL for resource selection. Keep pinning and display preferences in the shell. Put pending file edits in an isolated editor state associated with one actor and page. Key the viewer by the selected ticket target, independent of tree visibility or focus. Do not remount it on a toolbar or search change. Clear private caches on account change. Provide accessible names, keyboard equivalents, visible focus, dialog focus return, reduced motion and mobile touch navigation.
@@ -61,14 +61,17 @@ Return `multi_user` and the permitted actions in an authenticated session. In si
 | `POST /session`, `GET /session`, `DELETE /session` | Local login, current identity and allowed actions, logout. Rotate the secure session cookie and CSRF value at sign-in. |
 | `POST /account/password` | Local account holder's session and current password. Replace the verifier, revoke sessions and tokens, audit and require a new sign-in. |
 | `GET /auth/microsoft/start` and `GET /auth/microsoft/callback` on the management origin | Browser-only redirects, one-time state, PKCE and safe local return per the [Entra flow](access.md#sign-in) |
-| `GET /account/tokens`, `POST /account/tokens`, `POST /account/tokens/{id}/revoke` | Session owner. Create with name, ingress, project IDs, scope list and expiry. Return secret once. Recheck user rights at issuance and use. |
+| `GET /account/tokens`, `POST /account/tokens`, `POST /account/tokens/{id}/revoke` | Session owner. Personal API tokens require the site switch for issuance and use. Create with label, project IDs, scope list and lifetime. Return the secret once. |
+| `GET /admin/oauth/clients`, `POST /admin/oauth/clients`, `PUT /admin/oauth/clients/{client_id}` | Administrator, fresh sign-in for writes. Register a public or confidential client and enable or disable it. Show a confidential secret once. |
+| `GET /account/connections`, `POST /account/connections/{id}/revoke` | Session owner. List grants and disconnect an application. |
+| `GET /oauth/requests/{id}`, `POST /oauth/requests/{id}` | Browser-bound consent. Inspect the client, resource and requested scopes. Approve with selected project IDs or deny. One-use decision with no replay. |
 | `GET /principals` | Permission-filtered search of eligible people and groups. No wholesale directory enumeration. |
 | `GET /admin/users`, `POST /admin/users`, `PATCH /admin/users/{id}` | Administrator. Local or invited Microsoft account, immutable external ID, enablement, reset, administrator assignment and last-recovery-admin protection |
 | `GET /admin/groups`, `POST /admin/groups`, `PATCH /admin/groups/{id}`, `PUT /admin/groups/{id}/members` | Administrator. Versioned complete local member set, impact preview and audit. Reject manual members for external groups. |
 | `GET /admin/directory`, `PUT /admin/directory`, `POST /admin/directory/test`, `POST /admin/directory/refresh` | Administrator. Versioned [Microsoft settings](access.md#microsoft-settings), mapping management, diagnostics and Graph-only manual refresh |
 | `GET /admin/publishing-policy`, `PUT /admin/publishing-policy` | Administrator. Versioned `review_new` and `review_updates`. Display effective outcomes without releasing queued drafts. |
-| `GET /admin/settings`, `PUT /admin/settings`, `GET /admin/audit` | Administrator. Public link, direct agent, indexing and purge switches, plus sanitized operational events. Restrict content detail to authorized project owners. |
-| `GET /admin/diagnostics` | Administrator session only, no parameters. Serving executable version and SHA-256, installed and expected schema versions, database readiness, Broker listener configuration, Microsoft mode and Graph failure count. No connection details or external calls. |
+| `GET /admin/settings`, `PUT /admin/settings`, `GET /admin/audit` | Administrator. Public link, personal API token, indexing and purge switches, plus sanitized operational events. Restrict content detail to authorized project owners. |
+| `GET /admin/diagnostics` | Administrator session only, no parameters. Serving executable version and SHA-256, installed and expected schema versions, database readiness, Microsoft mode and Graph failure count. No connection details or external calls. |
 
 **Directory contract.** `GET /admin/directory` returns the [Microsoft settings](access.md#microsoft-settings), tenant and client IDs, configuration version and effective source. `PUT` requires the current version and one complete settings object. Validate both switches, credentials and all timer bounds before writing. Reject unknown fields, including `membership_renewal`. Keep secrets outside the response. A timing-only change updates scheduling and applicable deadlines without resetting existing observations. A source change invalidates the previous generation. Test discovery and callback setup without Graph permissions when Graph is off. Refuse manual directory refresh in that mode.
 
@@ -111,6 +114,7 @@ Record request, decision, old and new IDs, actor and time. Apply changes and rev
 
 | Command | Operation |
 | --- | --- |
+| `pages login`, `pages logout` | Authorize the pre-registered CLI through a browser with S256 PKCE or revoke its stored OAuth grant. See [profile and scope options](../docs/reference/agents.md). |
 | `pages projects`, `pages list`, `pages search` | List authorized destinations or results, with explicit project, folder, query, kind, text and cursor options |
 | `pages get`, `pages files`, `pages history` | Read a stable page, authorized files or publication history. Select one revision for all file reads. |
 | `pages publish PATH --name TITLE --project ID --folder PATH` | Create from a document or directory. Resolve an explicit destination within the selected project. Default to the authorized personal root when no other destination was requested. |
@@ -119,7 +123,7 @@ Record request, decision, old and new IDs, actor and time. Apply changes and rev
 | `pages status --submission ID`, `pages receipt --operation ID` | Current state or original operation receipt with current authorization |
 | `pages folder create` | Optional nested organization when authorized. Move, delete and sharing continue to require the browser confirmation workflows. |
 
-Support `--draft-only`, `--message`, `--operation-id`, `--json` and `--via direct` or `--via broker` on the applicable commands. Use exit 0 for a durable accepted result, including a pending draft, with an explicit status in the receipt. Use separate exit codes for usage, authentication or denial, conflict, unavailable service and uncertain outcomes. Keep diagnostics separate from JSON output. Do not report a pending draft as published.
+Support `--draft-only`, `--message`, `--operation-id` and `--json` on the applicable commands. Use exit 0 for a durable accepted result, including a pending draft, with an explicit status in the receipt. Use separate exit codes for usage, authentication or denial, conflict, unavailable service and uncertain outcomes. Keep diagnostics separate from JSON output. Do not report a pending draft as published.
 
 ### Example create request
 
@@ -144,6 +148,7 @@ The [validated SQL](schema.sql) models the main relationships. Implement the fol
 | Area | Concrete implementation |
 | --- | --- |
 | Deployment settings | Add `site.index_text boolean`, `site.index_generation bigint` and `site.allow_empty_trash boolean`, initially false, 1 and false. Record explicit policy and configuration changes in the same transaction as their audit event. |
+| OAuth | Use one stable grant per consent in `credentials` with project bindings, registered client and exact resource. Rotate digests in `oauth_tokens` and retain spent refresh digests through expiry. See [OAuth persistence](storage.md#oauth-persistence). |
 | Concurrency | Give principals and groups an expected version for administrator edits. Keep role, tree and link mutation counters transactionally consistent. Bind editor replacements with nullable `submissions.replaces_submission_id` and a same-page foreign key. A unique non-null replacement target and locked supersession prevent two saves from replacing the same proposal. |
 | Working draft states | Add `working` to `decision` and `editor` to review reasons. Keep decision fields null for working and pending. Replace the prototype transition trigger with explicit working → pending or superseded, and pending → published, rejected or superseded. Restrict initiation to the editor service for working rows. Publication foreign keys still require published state. Index working rows by author and page. Serialize transitions against the selected immutable ID and check the expected row count. |
 | Refresh and activity | Use the indexed `next_refresh_at`, observation source, last successful check, attempt time and error code on `entra_users`. Keep these fields free of Microsoft user tokens. Keep observed evidence expiration separate from retry scheduling. Maintain session authentication time for step-up requirements and `credentials.revocation_reason` to distinguish sign-out, routine rotation and security incidents. |

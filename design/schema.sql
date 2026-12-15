@@ -10,7 +10,7 @@ CREATE DOMAIN hash32 AS bytea CHECK (octet_length(VALUE) = 32);
 CREATE TYPE principal_kind AS ENUM ('user', 'group');
 CREATE TYPE grant_role AS ENUM ('viewer', 'contributor', 'manager');
 CREATE TYPE item_kind AS ENUM ('folder', 'page');
-CREATE TYPE credential_kind AS ENUM ('session', 'agent', 'discovery');
+CREATE TYPE credential_kind AS ENUM ('session', 'agent', 'oauth');
 CREATE TYPE decision AS ENUM ('pending', 'published', 'rejected', 'superseded');
 
 -- Lock this singleton before project locks. Configuration contains no secrets.
@@ -20,7 +20,7 @@ CREATE TABLE site (
     review_new boolean NOT NULL DEFAULT false,
     review_updates boolean NOT NULL DEFAULT true,
     public_links boolean NOT NULL DEFAULT false,
-    direct_agents boolean NOT NULL DEFAULT true,
+    allow_api_tokens boolean NOT NULL DEFAULT false,
     policy_version bigint NOT NULL DEFAULT 1 CHECK (policy_version > 0),
     access_version bigint NOT NULL DEFAULT 1 CHECK (access_version > 0),
     tenant_id uuid UNIQUE,
@@ -214,13 +214,31 @@ CREATE TABLE recent_items (
 CREATE INDEX recent_by_user ON recent_items (user_id, opened_at DESC);
 
 -- Preserve IDs for attribution after revocation. Credentials never contain raw secrets.
+-- Registration is explicit. Disabling a client invalidates pending requests
+-- and revokes its grants. Callback and scope changes require a new registration.
+CREATE TABLE oauth_clients (
+    client_id text PRIMARY KEY,
+    name text NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+    redirect_uri text NOT NULL CHECK (length(redirect_uri) BETWEEN 1 AND 2048),
+    client_secret_hash hash32,
+    scopes text[] NOT NULL CHECK (cardinality(scopes)>0 AND
+        scopes <@ ARRAY['browse','source','submit','publish','publish_shared','organize']),
+    enabled boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO oauth_clients(client_id,name,redirect_uri,scopes)
+    VALUES ('pages-cli','Pages CLI','http://127.0.0.1/oauth/callback',
+        ARRAY['browse','source','submit','publish','publish_shared','organize']);
+
+
 CREATE TABLE credentials (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES users,
     kind credential_kind NOT NULL,
-    ingress text CHECK (ingress IN ('direct','broker')),
+    oauth_client_id text REFERENCES oauth_clients,
+    oauth_resource text,
     label text NOT NULL,
-    secret_hash hash32 NOT NULL UNIQUE,
+    secret_hash hash32 UNIQUE,
     csrf_hash hash32,
     security_version bigint NOT NULL,
     scopes text[] NOT NULL DEFAULT '{}',
@@ -232,9 +250,10 @@ CREATE TABLE credentials (
     UNIQUE (id, user_id),
     CHECK (expires_at > issued_at),
     CHECK ((kind = 'session') = (csrf_hash IS NOT NULL)),
-    CHECK ((kind = 'session') = (ingress IS NULL)),
-    CHECK (kind <> 'discovery' OR ingress = 'broker'),
-    CHECK ((kind = 'agent') = (cardinality(scopes) > 0)),
+    CHECK ((kind = 'oauth') = (oauth_client_id IS NOT NULL)),
+    CHECK ((kind = 'oauth') = (oauth_resource IS NOT NULL)),
+    CHECK ((kind = 'oauth') = (secret_hash IS NULL)),
+    CHECK ((kind <> 'session') = (cardinality(scopes) > 0)),
     CHECK (scopes <@ ARRAY['browse','source','submit','publish','publish_shared','organize']::text[]),
     CHECK (NOT ('publish_shared' = ANY(scopes)) OR 'publish' = ANY(scopes)),
     CHECK (NOT ('publish' = ANY(scopes)) OR 'submit' = ANY(scopes))
@@ -243,11 +262,53 @@ CREATE INDEX user_credentials ON credentials (user_id, kind) WHERE revoked_at IS
 -- An empty project selection confers no authority. Only an agent may receive scopes.
 CREATE TABLE credential_projects (
     credential_id uuid NOT NULL,
-    kind credential_kind NOT NULL DEFAULT 'agent' CHECK (kind = 'agent'),
+    kind credential_kind NOT NULL DEFAULT 'agent' CHECK (kind IN ('agent','oauth')),
     project_id uuid NOT NULL REFERENCES projects,
     PRIMARY KEY (credential_id, project_id),
     FOREIGN KEY (credential_id, kind) REFERENCES credentials (id, kind)
 );
+CREATE INDEX connected_apps ON credentials(oauth_client_id,user_id) WHERE kind='oauth' AND revoked_at IS NULL;
+
+-- The browser binding and one-time code are stored as separate digests.
+-- A code inherits the approving person's security version at consent.
+CREATE TABLE oauth_requests (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    client_id text NOT NULL REFERENCES oauth_clients,
+    redirect_uri text NOT NULL,
+    resource text NOT NULL,
+    scopes text[] NOT NULL CHECK (cardinality(scopes)>0),
+    state text,
+    challenge hash32 NOT NULL,
+    browser_hash hash32 NOT NULL,
+    expires_at timestamptz NOT NULL,
+    code_hash hash32 UNIQUE,
+    user_id uuid REFERENCES users,
+    security_version bigint,
+    project_ids uuid[],
+    redeemed_by uuid REFERENCES credentials,
+    CHECK ((code_hash IS NULL AND user_id IS NULL AND security_version IS NULL AND project_ids IS NULL AND redeemed_by IS NULL)
+        OR (code_hash IS NOT NULL AND user_id IS NOT NULL AND security_version IS NOT NULL
+            AND project_ids IS NOT NULL AND cardinality(project_ids) BETWEEN 1 AND 100))
+);
+CREATE INDEX oauth_request_expiry ON oauth_requests(expires_at);
+CREATE INDEX oauth_request_client ON oauth_requests(client_id);
+
+-- A credential is one consent grant. Refresh rotates both secrets without
+-- changing the attribution of submissions or ownership of an upload.
+CREATE TABLE oauth_tokens (
+    credential_id uuid NOT NULL,
+    kind credential_kind NOT NULL DEFAULT 'oauth' CHECK (kind='oauth'),
+    refresh_hash hash32 PRIMARY KEY,
+    access_hash hash32 NOT NULL UNIQUE,
+    minted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    access_expires_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    rotated_at timestamptz,
+    FOREIGN KEY (credential_id,kind) REFERENCES credentials(id,kind),
+    CHECK (access_expires_at<=expires_at)
+);
+CREATE UNIQUE INDEX oauth_current ON oauth_tokens(credential_id) WHERE rotated_at IS NULL;
+CREATE INDEX oauth_token_expiry ON oauth_tokens(expires_at);
 
 -- A page can exist before its first publication. Files belong to an immutable package.
 CREATE TABLE page_heads (

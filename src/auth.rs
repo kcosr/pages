@@ -1,4 +1,4 @@
-//! Browser sessions, direct credentials and private Broker ingress.
+//! Browser sessions, optional manual API tokens and delegated OAuth access.
 use crate::{Actor, App, Error, Result, audit, digest, secret};
 use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
@@ -313,7 +313,7 @@ pub async fn session_info(db: &mut PgConnection, user: Uuid, raw: &str) -> Resul
     let mut data:Value=sqlx::query_scalar("SELECT jsonb_build_object('user_id',u.id,'local_login',u.local_login,
          'administrator',u.administrator,'display_name',p.display_name,'project_id',pr.id,
          'multi_user',s.multi_user,'index_text',s.index_text,'allow_empty_trash',s.allow_empty_trash,
-         'public_links',s.public_links,'direct_agents',s.direct_agents,'microsoft',(SELECT jsonb_build_object('source',observation_source,'observed_at',observed_at,'valid_until',valid_until) FROM entra_users e WHERE e.user_id=u.id))
+         'public_links',s.public_links,'allow_api_tokens',s.allow_api_tokens,'microsoft',(SELECT jsonb_build_object('source',observation_source,'observed_at',observed_at,'valid_until',valid_until) FROM entra_users e WHERE e.user_id=u.id))
         FROM users u JOIN principals p USING(id) CROSS JOIN site s
         LEFT JOIN projects pr ON pr.owner_id=u.id AND NOT pr.shared AND pr.suspended_at IS NULL
         WHERE u.id=$1 AND EXISTS (SELECT FROM effective_principals($1) WHERE id=$1)").bind(user).fetch_one(db).await?;
@@ -326,7 +326,7 @@ struct Verified {
     id: Uuid,
     user_id: Uuid,
     kind: String,
-    ingress: Option<String>,
+    oauth: Option<String>,
     csrf_hash: Option<Vec<u8>>,
     scopes: Vec<String>,
     authenticated_at: DateTime<Utc>,
@@ -337,16 +337,20 @@ struct Verified {
     login_needed: bool,
     touch: bool,
 }
-const VERIFY:&str="SELECT c.id,c.user_id,c.kind::text,c.ingress,c.csrf_hash,c.scopes,c.authenticated_at,
+const VERIFY:&str="SELECT c.id,c.user_id,c.kind::text,c.oauth_client_id AS oauth,c.csrf_hash,c.scopes,
+    coalesce(t.minted_at,c.authenticated_at) AS authenticated_at,
     u.administrator,s.multi_user,ARRAY(SELECT project_id FROM credential_projects WHERE credential_id=c.id ORDER BY project_id) AS projects,
     EXISTS(SELECT FROM effective_principals(c.user_id) WHERE id=c.user_id) AS admitted,
     EXISTS(SELECT FROM entra_users e WHERE e.user_id=c.user_id AND e.blocked_at IS NULL
         AND s.microsoft_enabled AND NOT s.directory_enabled AND e.valid_until<=statement_timestamp()) AS login_needed,
     (c.last_used_at IS NULL OR c.last_used_at<statement_timestamp()-interval '60 seconds') AS touch
     FROM credentials c JOIN users u ON u.id=c.user_id CROSS JOIN site s
+    LEFT JOIN oauth_clients oc ON oc.client_id=c.oauth_client_id
+    LEFT JOIN oauth_tokens t ON t.credential_id=c.id AND t.rotated_at IS NULL
     WHERE c.revoked_at IS NULL AND c.security_version=u.security_version AND c.expires_at>statement_timestamp()
       AND (c.kind<>'session' OR coalesce(c.last_used_at,c.issued_at)>statement_timestamp()-interval '30 minutes')
-      AND (c.ingress IS DISTINCT FROM 'direct' OR s.direct_agents)";
+      AND (c.kind<>'agent' OR s.allow_api_tokens)
+      AND (c.kind<>'oauth' OR (oc.enabled AND t.access_expires_at>statement_timestamp()))";
 impl Verified {
     fn actor(self) -> Result<Actor> {
         if !self.admitted {
@@ -363,12 +367,11 @@ impl Verified {
             user_id: self.user_id,
             credential_id: self.id,
             session: self.kind == "session",
-            ingress: self.ingress,
+            oauth: self.oauth,
             admin: self.administrator,
             multi_user: self.multi_user,
             scopes: self.scopes,
             projects: self.projects,
-            discovery: self.kind == "discovery",
             login_at: self.authenticated_at,
         })
     }
@@ -387,7 +390,7 @@ pub async fn authenticate(
     app: &App,
     headers: &HeaderMap,
     write: bool,
-    broker: bool,
+    resource: &str,
 ) -> Result<Actor> {
     let bearer = headers.get(header::AUTHORIZATION);
     let browser = cookie(headers)?;
@@ -406,13 +409,19 @@ pub async fn authenticate(
         origin(app, headers, write)?;
         browser.ok_or_else(Error::unauthorized)?
     };
-    let verified = sqlx::query_as::<_, Verified>(&format!("{VERIFY} AND c.secret_hash=$1"))
+    // Each branch uses the unique digest index. Binding the absolute resource
+    // keeps a token for another service or endpoint out of this request.
+    let verified = sqlx::query_as::<_, Verified>(&format!("{VERIFY} AND c.id IN (
+        SELECT id FROM credentials WHERE secret_hash=$1
+        UNION ALL SELECT credential_id FROM oauth_tokens WHERE access_hash=$1 AND rotated_at IS NULL)
+        AND (c.kind<>'oauth' OR (t.access_hash=$1 AND c.oauth_resource=$2))"))
         .bind(digest(raw.as_bytes()))
+        .bind(format!("{}{resource}",app.config.management_origin))
         .fetch_optional(&app.pool)
         .await?
         .ok_or_else(Error::unauthorized)?;
     if browser.is_some() {
-        if verified.kind != "session" || broker {
+        if verified.kind != "session" {
             return Err(Error::unauthorized());
         }
         if write {
@@ -423,9 +432,7 @@ pub async fn authenticate(
                 return Err(Error::forbidden());
             }
         }
-    } else if verified.ingress.as_deref() != Some(if broker { "broker" } else { "direct" })
-        || verified.kind == "session"
-    {
+    } else if verified.kind == "session" {
         return Err(Error::unauthorized());
     }
     let touch = verified.touch;
@@ -455,7 +462,7 @@ pub async fn recheck(db: &mut PgConnection, actor: &Actor) -> Result<()> {
     Ok(())
 }
 pub async fn admin(app: &App, headers: &HeaderMap, write: bool) -> Result<Actor> {
-    let actor = authenticate(app, headers, write, false).await?;
+    let actor = authenticate(app, headers, write, "/api/v1").await?;
     actor.require_admin()?;
     actor.require_multi()?;
     Ok(actor)

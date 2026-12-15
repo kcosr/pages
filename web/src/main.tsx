@@ -1,6 +1,7 @@
 import '@fontsource-variable/inter'
 import './app/styles.css'
 import Shell from './app/Shell'
+import Consent from './access/Consent'
 import { createRoot } from 'react-dom/client'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { Failure, get, setCurrent, type Session } from './app/api'
@@ -10,6 +11,7 @@ import { LinkReader } from './viewer/Frame'
 
 const Help = lazy(() => import('./help/Help'))
 const link = location.pathname === '/s'
+const authorize = /^\/authorize(?:\/|$)/.test(location.pathname)
 const help = /^\/help(?:\/|$)/.test(location.pathname)
 function readLink() {
   if (!link) {
@@ -68,6 +70,7 @@ function App() {
   if (session === undefined) return <Busy />
   if (link) return <LinkReader session={session} accept={accept} secret={secret} />
   if (!session) return <SignIn accept={accept} />
+  if (authorize) return <Consent key={session.user_id} session={session} />
   return <Shell key={session.user_id} session={session} accept={accept} />
 }
 

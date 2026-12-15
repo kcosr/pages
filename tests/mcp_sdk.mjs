@@ -32,8 +32,7 @@ async function verify() {
   const { client, tools, call, close } = await openPagesMcp(settings.origin, settings.token)
   try {
     assert.equal(client.getServerVersion()?.name, 'pages')
-    assert.equal(tools.length, 17)
-    assert.deepEqual(await call('check_connection', { token_id: settings.token_id }), { verified: true, ingress: 'direct' })
+    assert.equal(tools.length, 16)
     const project = (await call('list_projects')).items[0]
     assert.equal(project.id, settings.project)
     const first = '<h1>Stellarphotometry</h1>'

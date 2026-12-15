@@ -75,7 +75,7 @@ export async function capture({page,figure,api,guide}) {
   await page.keyboard.press('Escape')
   assert.equal(await photos.inputValue(),'8')
   if (!initial) {
-    const {access_version,direct_agents,public_links,allow_empty_trash}=await api('/admin/settings')
-    await api('/admin/settings',{access_version,direct_agents,public_links,allow_empty_trash,index_text:false},'PUT')
+    const {access_version,allow_api_tokens,public_links,allow_empty_trash}=await api('/admin/settings')
+    await api('/admin/settings',{access_version,allow_api_tokens,public_links,allow_empty_trash,index_text:false},'PUT')
   }
 }

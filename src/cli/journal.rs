@@ -2,7 +2,7 @@
 //! No title, file, credential, origin, package or receipt goes into this file.
 use crate::{Error, Result, digest};
 use serde_json::{Value, json};
-use std::{env, fs, io::Write, path::PathBuf};
+use std::{fs, io::Write, path::PathBuf};
 use uuid::Uuid;
 
 pub(super) struct Pending {
@@ -15,36 +15,11 @@ impl Pending {
         name: &str,
         input: &Value,
         manifest: Option<&str>,
-        broker: bool,
+        origin: &str,
     ) -> Result<Self> {
-        let root = env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| env::var_os("HOME").map(|v| PathBuf::from(v).join(".local/state")))
-            .filter(|p| p.is_absolute())
-            .ok_or_else(|| Error::bad("Set an absolute XDG_STATE_HOME for operation recovery."))?;
-        let directory = root.join("pages/pending");
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.recursive(true).create(&directory)?;
-        let metadata = fs::symlink_metadata(&directory)?;
-        if !metadata.is_dir() {
-            return Err(Error::bad("Choose a private state directory."));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o077 != 0 {
-                return Err(Error::bad(
-                    "Set the pending operation directory to mode 0700.",
-                ));
-            }
-        }
+        let directory = super::credentials::state_directory("pending")?;
         let path = directory.join(format!("{id}.json"));
-        let request = serde_json::to_vec(&(name, input, manifest, broker))?;
+        let request = serde_json::to_vec(&(name, input, manifest, origin))?;
         let payload =
             serde_json::to_vec(&json!({"operation_id":id,"digest":hex::encode(digest(&request))}))?;
         let mut file = tempfile::NamedTempFile::new_in(&directory)?;

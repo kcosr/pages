@@ -37,14 +37,14 @@ Protect and remove the intermediate `client.pem` after verifying the conversion.
 ## Register the application
 
 1. In Microsoft Entra, register a single-tenant **Web** application. Use the exact HTTPS management callback, for example `https://pages.example.com/auth/microsoft/callback`. Record the directory tenant ID and application client ID. Restrict assignment to your pilot population.
-2. Upload **only** `client.cer` to the registration's certificates. Pages signs [client assertions](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials) with PS256. It uses the [authorization code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow) with S256 PKCE and requests only `openid profile`. It never requests or retains a delegated refresh token.
+2. Upload **only** `client.cer` to the registration's certificates. Pages signs [client assertions](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials) with PS256. It uses the [authorization code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow) with S256 PKCE and requests only `openid profile`. It never requests or retains a Microsoft user refresh token. The [Pages OAuth server](oauth.md) issues its own credentials to agents independently.
 3. Choose the source of group membership below. Leave unnecessary application permissions ungranted.
 
 ### Membership from sign-in
 
 Leave Graph off. To use Microsoft groups, configure the app's ID token to emit security group **object IDs** (`groupMembershipClaims` set to `SecurityGroup`). Missing or [oversized group lists](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference) remove Microsoft group access. A malformed group claim also rejects sign-in. Pages never follows links in a token to obtain additional groups.
 
-The default lifetime is `8h`. Choose a duration from `15m` to `24h`. **Never expire sign-in groups** can let removed members keep access indefinitely. A shorter lifetime clips existing deadlines from their original observation. A longer lifetime applies only to subsequent sign-ins. A still-valid agent token can resume after its owner signs in again. Retrying a write uses the original operation ID.
+The default lifetime is `8h`. Choose a duration from `15m` to `24h`. **Never expire sign-in groups** can let removed members keep access indefinitely. A shorter lifetime clips existing deadlines from their original observation. A longer lifetime applies only to subsequent sign-ins. An agent with valid credentials can resume after its owner signs in again. Retrying a write uses the original operation ID.
 
 ### Membership from Microsoft Graph
 
@@ -91,13 +91,13 @@ To exercise the [Microsoft walkthrough](../guide/microsoft.md) in Chromium, buil
 
 ## Run the isolated tenant acceptance
 
-The deterministic test above starts ephemeral management, content and managed MCP listeners backed by PostgreSQL. It uses a local signed Microsoft simulator, two synthetic people, a nested group and a restricted link. **A passing simulator test does not establish live tenant acceptance.** Record tenant observations separately.
+The deterministic test above starts ephemeral management and content listeners backed by PostgreSQL. It uses a local signed Microsoft simulator, two synthetic people, a nested group and a restricted link. **A passing simulator test does not establish live tenant acceptance.** Record tenant observations separately.
 
 Use the [interactive tenant check](../../tests/microsoft/tenant.mjs) only on a disposable HTTPS installation and dedicated Microsoft test tenant. It opens visible Chromium windows. Enter credentials and complete Conditional Access in the browser. Leave debugging, tracing and page recording off. Reserve about 30 minutes, including a real 15-minute expiry. A managed browser or device requirement in the test tenant may prevent Chromium sign-in. Resolve that through your identity administrator.
 
 Prepare these fixtures before starting.
 
-1. Enable direct agents on the disposable installation and verify a local recovery administrator. Register the test application. Start in sign-in group mode with lifetime `15m`. Prepare Graph consent for the second half.
+1. Turn on **Allow API tokens** in [site settings](oauth.md#optional-personal-api-tokens) on the disposable installation and verify a local recovery administrator. Register the test application. Start in sign-in group mode with lifetime `15m`. Prepare Graph consent for the second half.
 2. Put both pilot users in a child security group nested in a parent security group. Use visible groups with no alternate membership path. Assign both users to the application directly if assignment is required. Map **only the parent** in Pages. Enable it, allow sign-in and enable first-login account creation.
 3. Pre-invite the first person only. The second must be admitted through the mapped group. Keep other Microsoft accounts out of this installation.
 4. As the local recovery administrator, own a private test project with one harmless published page. Give project Viewer access to exactly the parent group and the invited user directly. Leave the page without other grants. Keep these fixtures separate from operational data.
@@ -117,7 +117,7 @@ export PAGES_ENTRA_TEST_PAGE='<Pages published page UUID>'
 node tests/microsoft/tenant.mjs --isolated-tenant
 ```
 
-The runner requires an interactive terminal and confirmation of the isolated tenant ID. It checks the saved tenant, application, mappings and project grants before creating a two-hour restricted link and a one-day, browse-only direct agent token in Pages. It reads the Pages session and authorization results. It never administers Entra. Verify the nesting relationship in the portal and perform the requested membership, test-account and connectivity changes **only** on this disposable environment.
+The runner requires an interactive terminal and confirmation of the isolated tenant ID. It checks the saved tenant, application, mappings and project grants before creating a two-hour restricted link and a one-day, browse-only personal API token in Pages. It reads the Pages session and authorization results. It never administers Entra. Verify the nesting relationship in the portal and perform the requested membership, test-account and connectivity changes **only** on this disposable environment.
 
 Follow the prompts for claims expiry, sign-in renewal, Graph activation, removal and restoration of the nested membership, account disable and reactivation, and a fresh local recovery sign-in during a temporary service-side Microsoft outage. Wait for directory changes to propagate before continuing each step. Leave the administrator browser open for cleanup.
 

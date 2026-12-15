@@ -66,12 +66,11 @@ async fn setup() -> (Postgres, Actor) {
         user_id: REQUESTER,
         credential_id,
         session: true,
-        ingress: None,
+        oauth: None,
         admin: true,
         multi_user: true,
         scopes: vec![],
         projects: vec![],
-        discovery: false,
         login_at,
     };
     (pg, actor)

@@ -16,10 +16,10 @@ Start with the [end-to-end implementation plan](PLAN.md) for the branch sequence
 | Interactive documents, reports and small browser tools | A single HTML file or a directory of HTML, CSS, JavaScript and assets. No required framework, build step, server code or dependency installation. |
 | Human control of agent changes | Default to immediate publication for eligible new personal pages and human review of updates. Administrators control both cases. Direct publication to a wider audience needs extra authority. |
 | Personal first, ready for teams | Default to [single-user mode](design/access.md#single-user-mode). Sign in as the local owner and open **My pages**. Enable multiple users later without moving content or changing links. |
-| Microsoft Entra | Graph is optional. Use groups reported at Microsoft sign-in when Graph is off, or refresh with application credentials when it is on. [Timing and provisioning settings](design/access.md#microsoft-settings) follow Broker. Pages never requests offline access. |
+| Microsoft Entra | Graph is optional. Use groups reported at Microsoft sign-in when Graph is off, or refresh with application credentials when it is on. [Timing and provisioning settings](design/access.md#microsoft-settings) control when access is reevaluated. Pages never requests Microsoft offline access. |
 | Lightweight reading experience | Keep the mockup's look. Allow full navigation with the sidebar hidden. Include a sidebar title filter and indexed library search from the first prototype. |
 | Durable state | PostgreSQL 16+ from the first build. Keep packages, drafts, publications, access and audit together. |
-| Managed agents | Support direct use. Offer Broker as an optional route to the same MCP tools. |
+| Agent authorization | Pages issues OAuth access tokens for REST and MCP. Each person chooses projects and permissions. Administrators register clients. Personal API tokens are off by default. |
 | Documentation | Keep the README short and useful for getting started. Ship a complete task-based user guide with annotated screenshots. Keep detailed operator, reference and design material in dedicated documents. |
 
 ### Implementation guides
@@ -29,9 +29,9 @@ Start with the [end-to-end implementation plan](PLAN.md) for the branch sequence
 | [Implementation plan](PLAN.md) · [Interface contracts](design/interfaces.md) | One branch stack, code boundaries, routes, operations, production schema, verification and delivery |
 | [README and illustrated user guide](design/documentation.md) | Task coverage, step-by-step instructions, numbered screenshots, capture workflow and acceptance checks |
 | [Identity, permissions and Microsoft Entra](design/access.md) | Roles, inherited access, group membership, local sign-in, Microsoft registration, directory refresh, sharing and offboarding |
-| [Publishing, MCP and Broker](design/publishing.md) | Package format, API and tool contracts, draft state transitions, retries, Broker onboarding and viewer isolation |
+| [Publishing, MCP and OAuth](design/publishing.md) | Package format, API and tool contracts, draft state transitions, retries, [client registration](docs/operators/oauth.md) and viewer isolation |
 | [PostgreSQL and search](design/storage.md) · [Navigation performance](design/storage.md#navigation-and-caching) · [Reference schema](design/schema.sql) | Tables, invariants, transactions, indexed queries, operations and verification |
-| [Reuse assessment](design/reuse.md) | Exact Dispatch, Broker and Inference references, candidate code and integration tests |
+| [Reuse assessment](design/reuse.md) | Exact Dispatch and Inference references, candidate code and integration tests |
 
 ## Reading and browsing
 
@@ -67,7 +67,7 @@ Start with the [end-to-end implementation plan](PLAN.md) for the branch sequence
 
 ## Projects, people and links
 
-**Single-user mode** opens directly into **My pages**. Keep folders, search, drafts, history, Trash, agent tokens and publishing settings. Omit the project switcher, **Shared with me**, people, groups, permissions and Microsoft setup. The owner can review their own agent's submissions. View-only **Anyone with the link** sharing stays optional and off by default.
+**Single-user mode** opens directly into **My pages**. Keep folders, search, drafts, history, Trash, OAuth grants and publishing settings. Omit the project switcher, **Shared with me**, people, groups, permissions and Microsoft setup. The owner can review their own agent's submissions. View-only **Anyone with the link** sharing stays optional and off by default.
 
 **Multi-user mode** adds the collaboration features below. It works with local accounts and groups alone. Microsoft sign-in and Graph remain optional. Enabling multiple users leaves the original library private and preserves any links the owner already shared.
 
@@ -104,7 +104,7 @@ Use two checkboxes under **Settings → Agent publishing**. Require human public
 
 **Audience safeguard, proposed.** A normal publish token can go live only in its holder's private space when no one else has access. A shared project, an inherited or direct grant to anyone else, or a live link requires human review unless the token was deliberately granted **Publish to shared audiences**. That extra scope never bypasses either administrator switch. This prevents an agent from evading review by putting a new page beside an existing shared page.
 
-Classify the operation on the server. An existing ID is an update, including a restore. A page awaiting its first publication stays under review even if an agent resubmits it. A name collision never replaces another page. Changing the settings cannot release queued drafts. Apply these rules to every automation credential, including direct HTTP, CLI, MCP and Broker.
+Classify the operation on the server. An existing ID is an update, including a restore. A page awaiting its first publication stays under review even if an agent resubmits it. A name collision never replaces another page. Changing the settings cannot release queued drafts. Apply these rules to every automation credential, across REST, CLI and MCP.
 
 ### Example
 
@@ -126,9 +126,9 @@ Authorized readers of history can preview older revisions. Restoring v3 while v7
 ## Architecture
 
 ```text
-Browser and Pages CLI ── HTTP ─────────────────┐
-Direct MCP client ────────────────────── /mcp ─┤
-Managed agent ── Agent Access Broker ─── /mcp ─┤
+Browser ── session ── UI and consent ──────────┐
+CLI and REST clients ─────────────── /api/v1 ──┤
+MCP clients ─────────────────────────── /mcp ──┤
                                               ▼
                  Pages application operations and authorization
                            │                    │
@@ -137,8 +137,8 @@ Managed agent ── Agent Access Broker ─── /mcp ─┤
 
 - **Service.** Rust, Tokio, Axum and SQLx. Embed the management assets in one executable. Keep one typed operation layer. Clients supply credentials and requests. Pages checks authority, validates packages and commits changes with their audit records. Only service operations and explicit database administration touch PostgreSQL.
 - **Management UI.** React, TypeScript and Vite. The mockups use custom HTML, CSS and JavaScript. Keep their viewer, typography, compact toolbar and navigation. Evaluate [workbench-ui](https://github.com/kcosr/workbench-ui) selectively for menus, dialogs, focus handling and notifications. Change reusable controls in the kit, then vendor with `scripts/vendor.mjs`. Published pages stay framework-independent.
-- **Navigation performance.** Keep the frame and navigation state in the browser. Read one folder at a time with its permitted path and children. Check permissions in PostgreSQL on every protected request. The [50,000-page experiment](design/storage.md#navigation-experiment) supports starting without Broker's in-memory authorization snapshot.
-- **Agent access.** Prefer direct MCP for personal use. A managed installation can import Pages through Broker for credential custody, per-tool policy, rate limits and audit. Broker can decide whether an agent can call a tool. Pages decides which content that user can access and whether it becomes live.
+- **Navigation performance.** Keep the frame and navigation state in the browser. Read one folder at a time with its permitted path and children. Check permissions in PostgreSQL on every protected request. The [50,000-page experiment](design/storage.md#navigation-experiment) supports checking access alongside each content query.
+- **Agent access.** Pages serves OAuth metadata, authorization, token exchange and revocation on its management origin. Register public and confidential clients and require PKCE S256. Limit each grant to the consenting person’s selected projects and scopes. Pages checks current rights and publishing policy on each operation.
 - **Content.** Serve authenticated packages on a separate origin inside a sandboxed iframe. A short-lived grant pins one immutable package and checks access on every file request. Keep management cookies, tokens and APIs out of the page. External network access, persistent browser state and host integration require separate decisions.
 
 ## User guide and help
@@ -149,13 +149,13 @@ Make the guide available from the management app and the repository. Keep instru
 
 ## Implementation order and acceptance
 
-Follow the [full implementation plan](PLAN.md) in one stream. Each stack entry has a working acceptance check. Single-user and multi-user deployments are both supported in the finished application. The same final build must pass the integrated personal, team, managed-agent and recovery scenarios.
+Follow the [full implementation plan](PLAN.md) in one stream. Each stack entry has a working acceptance check. Single-user and multi-user deployments are both supported in the finished application. The same final build must pass the integrated personal, team, OAuth and recovery scenarios.
 
 | Branches | Cumulative scope |
 | --- | --- |
 | 01–04 | Repository and operations contract, PostgreSQL, local accounts, credential scopes, packages, HTTP API and CLI |
-| 05–08 | Isolated browser, full-height navigation, indexed titles, Trash, review workflow, history, withdrawal and direct MCP |
-| 09–12 | Shared projects, local groups, permissions, named and public links, Entra claims and Graph integration, managed Broker routing |
+| 05–08 | Isolated browser, full-height navigation, indexed titles, Trash, review workflow, history, withdrawal and authenticated MCP |
+| 09–12 | Shared projects, local groups, permissions, named and public links, Entra claims and Graph integration, OAuth client registration, user consent and revocation |
 | 13–15 | Content search, full browser editor, cross-project transfer, owner recovery and controlled Empty Trash |
 | 16 | One integrated release build, all configuration profiles, tested installation, upgrade and restore, verified README, illustrated user guide and operator reference |
 
@@ -169,8 +169,8 @@ Follow the [full implementation plan](PLAN.md) in one stream. Each stack entry h
 
 The following choices are reflected in the first build. See [review and publication](docs/guide/review.md), [sharing](docs/guide/sharing.md) and [site settings](docs/guide/accounts.md).
 
-1. A person confirms a publication against the current audience and revision in a signed-in session. Direct agent publication to a shared audience requires its own permission. A separate fresh sign-in protects sensitive administrative and ownership changes.
+1. A person confirms a publication against the current audience and revision in a signed-in session. Publishing to a shared audience through an agent requires an additional scope. A separate fresh sign-in protects sensitive administrative and ownership changes.
 2. Public links start disabled. The UI suggests a snapshot with a 30-day expiry. Owners can explicitly choose **Live** or no expiry. The server requires both fields in the preview and checks the same choice at confirmation. There is no hard expiry cap.
 3. Trash has no automatic retention limit. Permanent removal requires site enablement and an owner decision. An independent operator approves recovery of a departed owner’s project.
 4. Title search is always on. Text indexing is opt-in. The [package limits](docs/reference/packages.md) can be lowered in installation settings.
-5. Microsoft sign-in, Graph synchronization and managed agents are separate choices. Graph consent and any requirement to route all agents through Broker belong to the deployment operator.
+5. OAuth works for a local owner without Microsoft setup. Entra sign-in and Graph synchronization are separate choices. Administrators can enable personal API tokens for clients that require them.

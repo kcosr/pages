@@ -8,11 +8,9 @@ use url::Url;
 pub struct Config {
     pub management_origin: String,
     pub content_origin: String,
-    pub broker_origin: Option<String>,
     pub management_bind: SocketAddr,
     pub content_bind: SocketAddr,
     pub health_bind: SocketAddr,
-    pub broker_bind: Option<SocketAddr>,
     #[serde(default = "pool_size")]
     pub pool_size: u32,
     #[serde(default = "file_limit")]
@@ -21,8 +19,6 @@ pub struct Config {
     pub max_package_bytes: u64,
     #[serde(skip)]
     pub(crate) proxy_hash: Option<Vec<u8>>,
-    #[serde(skip)]
-    pub(crate) broker_proxy_hash: Option<Vec<u8>>,
     #[serde(skip)]
     pub cursor_key: String,
 }
@@ -56,15 +52,6 @@ impl Config {
         if c.management_origin.starts_with("https://") || c.content_origin.starts_with("https://") {
             c.proxy_hash = Some(proxy_key("PAGES_PROXY_KEY")?);
         }
-        if c.broker_origin
-            .as_ref()
-            .is_some_and(|o| o.starts_with("https://"))
-        {
-            c.broker_proxy_hash = Some(proxy_key("PAGES_BROKER_PROXY_KEY")?);
-            if c.proxy_hash == c.broker_proxy_hash {
-                return Err(Error::bad("Broker and public proxy keys must differ."));
-            }
-        }
         Ok(c)
     }
 
@@ -72,8 +59,6 @@ impl Config {
         Self {
             management_origin: "http://localhost:3000".into(),
             content_origin: "http://127.0.0.1:3001".into(),
-            broker_origin: None,
-            broker_bind: None,
             management_bind: "127.0.0.1:3000".parse().unwrap(),
             content_bind: "127.0.0.1:3001".parse().unwrap(),
             health_bind: "127.0.0.1:3002".parse().unwrap(),
@@ -81,7 +66,6 @@ impl Config {
             max_file_bytes: file_limit(),
             max_package_bytes: package_limit(),
             proxy_hash: None,
-            broker_proxy_hash: None,
             cursor_key: crate::secret(),
         }
     }
@@ -119,14 +103,7 @@ impl Config {
 
     pub fn validate(&self) -> Result<()> {
         let mut hosts = Vec::new();
-        for raw in [
-            Some(&self.management_origin),
-            Some(&self.content_origin),
-            self.broker_origin.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for raw in [&self.management_origin, &self.content_origin] {
             let url = Url::parse(raw).map_err(|_| Error::bad("Invalid external origin."))?;
             let local = match url.host() {
                 Some(url::Host::Domain("localhost")) => true,
@@ -146,30 +123,19 @@ impl Config {
             let host = url.host_str().unwrap().to_owned();
             if hosts.contains(&host) {
                 return Err(Error::bad(
-                    "Use separate host names for management, content and Broker.",
+                    "Use separate host names for management and content.",
                 ));
             }
             hosts.push(host);
         }
         let mut binds = Vec::new();
-        for bind in [
-            Some(self.management_bind),
-            Some(self.content_bind),
-            Some(self.health_bind),
-            self.broker_bind,
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for bind in [self.management_bind, self.content_bind, self.health_bind] {
             if !bind.ip().is_loopback() || bind.port() == 0 || binds.contains(&bind) {
                 return Err(Error::bad(
                     "Listeners must use distinct, private loopback addresses with fixed ports.",
                 ));
             }
             binds.push(bind);
-        }
-        if self.broker_bind.is_some() != self.broker_origin.is_some() {
-            return Err(Error::bad("Configure both Broker origin and bind address."));
         }
         if !(1..=file_limit()).contains(&self.max_file_bytes)
             || !(self.max_file_bytes..=package_limit()).contains(&self.max_package_bytes)
@@ -244,8 +210,7 @@ mod tests {
         }
         c.content_origin = "https://content.invalid".into();
         c.validate().unwrap();
-        c.broker_bind = Some("0.0.0.0:3030".parse().unwrap());
-        c.broker_origin = Some("https://private.invalid".into());
+        c.health_bind = "0.0.0.0:3030".parse().unwrap();
         assert!(c.validate().is_err());
     }
 }

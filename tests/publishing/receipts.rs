@@ -43,8 +43,8 @@ async fn concurrent_receipts_and_replays_survive_publication_and_token_rotation(
             .status,
         401
     );
-    sqlx::query("INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,ingress,scopes,expires_at)
-         VALUES($1,$2,'agent','Rotated',sha256('new'::bytea),1,'direct',$3,now()+interval '1 hour')")
+    sqlx::query("INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,scopes,expires_at)
+         VALUES($1,$2,'agent','Rotated',sha256('new'::bytea),1,$3,now()+interval '1 hour')")
         .bind(id(55)).bind(agent.user_id).bind(&agent.scopes).execute(&pg.runtime).await.unwrap();
     sqlx::query("INSERT INTO credential_projects(credential_id,project_id) VALUES($1,$2)")
         .bind(id(55))
@@ -102,8 +102,8 @@ async fn receipt_hides_inaccessible_ancestors_after_grant_change() {
     .execute(&pg.runtime)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,ingress,scopes,expires_at)
-        VALUES($1,$2,'agent','Contributor',sha256('author'::bytea),1,'direct',ARRAY['submit'],now()+interval '1 hour')")
+    sqlx::query("INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,scopes,expires_at)
+        VALUES($1,$2,'agent','Contributor',sha256('author'::bytea),1,ARRAY['submit'],now()+interval '1 hour')")
         .bind(id(55)).bind(id(2)).execute(&pg.runtime).await.unwrap();
     sqlx::query("INSERT INTO credential_projects(credential_id,project_id) VALUES($1,$2)")
         .bind(id(55))

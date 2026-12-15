@@ -20,7 +20,7 @@ pub async fn role(
     project_id: Uuid,
     item_id: Option<Uuid>,
 ) -> Result<Role> {
-    if actor.discovery || !actor.allows(project_id) {
+    if !actor.allows(project_id) {
         return Ok(Role::None);
     }
     let rank: i32 = sqlx::query_scalar("SELECT item_role($1,$2,$3)")
@@ -119,9 +119,6 @@ pub async fn run(
     op: &str,
     input: &Value,
 ) -> Result<Value> {
-    if actor.discovery {
-        return Err(Error::forbidden());
-    }
     match op {
         "list_projects" | "list_items" | "search_pages" | "get_page" => {
             if !actor.has("browse") {

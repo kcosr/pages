@@ -1,5 +1,4 @@
-//! Each listener has a fixed audience. A proxy cannot promote an ordinary
-//! request to a Broker request by forwarding a header.
+//! Strict host, cookie and proxy boundaries for application and content origins.
 use crate::{
     App, Error, Result, auth, execute, mcp, microsoft, parse, postgres, publishing,
     registry::{self, Domain, Operation},
@@ -30,13 +29,13 @@ use uuid::Uuid;
 enum Listener {
     Management,
     Content,
-    Broker,
 }
 
 #[derive(Clone)]
 struct Guard {
     kind: Listener,
     host: String,
+    issuer: String,
     frame_origin: String,
     proxy_hash: Option<Vec<u8>>,
     pool: sqlx::PgPool,
@@ -47,21 +46,14 @@ impl Guard {
         let config = &app.config;
         let origin = match kind {
             Listener::Management => &config.management_origin,
-            Listener::Broker => config
-                .broker_origin
-                .as_ref()
-                .unwrap_or(&config.management_origin),
             Listener::Content => &config.content_origin,
         };
         Self {
             kind,
             host: origin.split_once("://").unwrap().1.into(),
+            issuer: config.management_origin.clone(),
             frame_origin: config.content_origin.clone(),
-            proxy_hash: if kind == Listener::Broker {
-                config.broker_proxy_hash.clone()
-            } else {
-                config.proxy_hash.clone()
-            },
+            proxy_hash: config.proxy_hash.clone(),
             pool: app.pool.clone(),
             requests: Arc::new(Semaphore::new(96)),
         }
@@ -82,6 +74,8 @@ impl Guard {
             .and_then(|s| s.parse::<std::net::IpAddr>().ok())
             .ok_or_else(Error::forbidden)?;
         let (purpose, max) = match (path, method.as_str()) {
+            ("/oauth/authorize", "GET" | "HEAD") => ("oauth-authorization", 120),
+            ("/oauth/token" | "/oauth/revoke", "POST") => ("oauth-tokens", 600),
             ("/auth/microsoft/start", "GET") => ("oidc-start", 120),
             ("/auth/microsoft/callback", "GET") => ("oidc-callback", 120),
             ("/api/v1/links/redeem", "POST") => ("redeem", 300),
@@ -115,9 +109,7 @@ fn validate_headers(g: &Guard, h: &HeaderMap) -> Result<()> {
         "x-forwarded-user",
         "x-real-user",
         "x-auth-request-user",
-        "x-broker-identity",
         "x-pages-user",
-        "x-pages-ingress",
         "x-authenticated-user",
     ] {
         if h.contains_key(header) {
@@ -140,6 +132,11 @@ async fn boundary(State(g): State<Guard>, request: Request, next: Next) -> Respo
 async fn bounded_request(g: Guard, request: Request, next: Next) -> Response {
     let request_id = REQUEST_ID.get();
     let now = Instant::now();
+    let resource = match request.uri().path() {
+        "/mcp" => Some("/mcp"),
+        p if p.starts_with("/api/v1/") => Some("/api/v1"),
+        _ => None,
+    };
     let mut response = match g.requests.try_acquire() {
         Ok(_permit) => match g
             .allow(request.headers(), request.uri().path(), request.method())
@@ -150,6 +147,18 @@ async fn bounded_request(g: Guard, request: Request, next: Next) -> Response {
         },
         Err(_) => Error::unavailable().into_response(),
     };
+    if g.kind == Listener::Management
+        && response.status() == StatusCode::UNAUTHORIZED
+        && let Some(resource) = resource
+    {
+        let value = format!(
+            "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource{}\"",
+            g.issuer, resource
+        );
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, value.parse().unwrap());
+    }
     let headers = response.headers_mut();
     headers.insert("x-request-id", request_id.to_string().parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
@@ -259,7 +268,7 @@ async fn api(State(app): State<App>, req: Request) -> Result<Response> {
         return Err(Error::bad("Pass mutation fields in the request body."));
     }
     if spec.domain == Domain::Upload {
-        let a = auth::authenticate(&app, headers, true, false).await?;
+        let a = auth::authenticate(&app, headers, true, "/api/v1").await?;
         if !a.has("submit") {
             return Err(Error::forbidden());
         }
@@ -325,7 +334,7 @@ async fn api(State(app): State<App>, req: Request) -> Result<Response> {
             let (cookie, data) = auth::sign_in(&app, headers, &input).await?;
             return Ok(([(header::SET_COOKIE, cookie)], Json(data)).into_response());
         }
-        let a = auth::authenticate(&app, headers, write, false).await?;
+        let a = auth::authenticate(&app, headers, write, "/api/v1").await?;
         a.require_session()?;
         if op == "sign_out" {
             auth::logout(&app.pool, &a).await?;
@@ -343,28 +352,35 @@ async fn api(State(app): State<App>, req: Request) -> Result<Response> {
             return Err(Error::forbidden());
         }
         let a = if auth::cookie(headers)?.is_some() || op == "views" {
-            Some(auth::authenticate(&app, headers, true, false).await?)
+            Some(auth::authenticate(&app, headers, true, "/api/v1").await?)
         } else {
             None
         };
         return Ok(Json(viewer::view(&app, a.as_ref(), op, &input).await?).into_response());
     }
-    let a = auth::authenticate(&app, headers, write, false).await?;
+    let a = auth::authenticate(&app, headers, write, "/api/v1").await?;
+    if matches!(op, "consent" | "consent_decision") {
+        crate::oauth::bind_browser(&app, headers, &mut input)?;
+    }
     let data = Box::pin(execute(&app, &a, op, input)).await?;
     Ok(Json(data).into_response())
 }
-async fn tool(app: App, request: Request, broker: bool) -> Result<Response> {
+async fn tool(State(app): State<App>, request: Request) -> Result<Response> {
     let (parts, body) = request.into_parts();
     auth::origin(&app, &parts.headers, false)?;
     if parts.uri.query().is_some() || parts.headers.contains_key(header::COOKIE) {
         return Err(Error::forbidden());
     }
-    let a = auth::authenticate(&app, &parts.headers, false, broker).await?;
+    let a = auth::authenticate(&app, &parts.headers, false, "/mcp").await?;
     let bytes = bounded(body, 1024 * 1024).await?;
     Box::pin(mcp::handle(&app, &a, &parts.headers, &bytes)).await
 }
 async fn page(req: Request) -> Response {
-    if req.uri().path().starts_with("/api/") || req.uri().path().starts_with("/auth/") {
+    if req.uri().path().starts_with("/api/")
+        || req.uri().path().starts_with("/auth/")
+        || req.uri().path().starts_with("/oauth/")
+        || req.uri().path().starts_with("/.well-known/")
+    {
         return Error::missing().into_response();
     }
     if req.method() != Method::GET && req.method() != Method::HEAD {
@@ -376,25 +392,11 @@ pub fn management(app: App) -> Router {
     Router::new()
         .merge(microsoft::routes())
         .route("/api/v1/{*route}", axum::routing::any(api))
-        .route(
-            "/mcp",
-            post(|State(app): State<App>, req: Request| tool(app, req, false)),
-        )
+        .route("/mcp", post(tool))
+        .merge(crate::oauth::routes())
         .fallback(page)
         .layer(middleware::from_fn_with_state(
             Guard::new(&app, Listener::Management),
-            boundary,
-        ))
-        .with_state(app)
-}
-pub fn broker(app: App) -> Router {
-    Router::new()
-        .route(
-            "/mcp",
-            post(|State(app): State<App>, req: Request| tool(app, req, true)),
-        )
-        .layer(middleware::from_fn_with_state(
-            Guard::new(&app, Listener::Broker),
             boundary,
         ))
         .with_state(app)
@@ -441,7 +443,13 @@ async fn cleanup(app: &App) -> Result<()> {
     if !acquired {
         return Ok(());
     }
-    for table in ["view_tickets", "oidc_flows", "uploads"] {
+    for table in [
+        "view_tickets",
+        "oidc_flows",
+        "oauth_requests",
+        "oauth_tokens",
+        "uploads",
+    ] {
         sqlx::query(&format!("DELETE FROM {table} WHERE ctid IN (SELECT ctid FROM {table} WHERE expires_at<now() ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED)")).execute(&mut *tx).await?;
     }
     sqlx::query("DELETE FROM rate_windows WHERE bucket IN (SELECT bucket FROM rate_windows WHERE opens_at<now() LIMIT 500 FOR UPDATE SKIP LOCKED)").execute(&mut *tx).await?;
@@ -466,14 +474,11 @@ pub async fn serve(app: App) -> Result<()> {
         ));
     }
     microsoft::check(&app).await?;
-    let mut endpoints = vec![
+    let endpoints = [
         (config.management_bind, management(app.clone())),
         (config.content_bind, content(app.clone())),
         (config.health_bind, health(app.clone())),
     ];
-    if let Some(bind) = config.broker_bind {
-        endpoints.push((bind, broker(app.clone())));
-    }
     let (stop, rx) = watch::channel(false);
     let mut tasks = JoinSet::new();
     for (addr, router) in endpoints {

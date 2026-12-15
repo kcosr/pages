@@ -6,8 +6,8 @@ export async function capture({page,figure,api,guide,origin,agent,project}) {
   await page.setViewportSize(viewport)
   const settings=await api('/admin/settings')
   const publicSetting = async enabled=>{
-    const {access_version,direct_agents,index_text,allow_empty_trash}=await api('/admin/settings')
-    await api('/admin/settings',{access_version,direct_agents,index_text,allow_empty_trash,public_links:enabled},'PUT')
+    const {access_version,allow_api_tokens,index_text,allow_empty_trash}=await api('/admin/settings')
+    await api('/admin/settings',{access_version,allow_api_tokens,index_text,allow_empty_trash,public_links:enabled},'PUT')
   }
   const user='mira.chen'
   const display='Mira Chen'

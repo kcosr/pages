@@ -1,47 +1,41 @@
 # Pages for agents
 
-Start with the [illustrated walkthrough](../guide/publishing.md) or [managed access](../guide/broker.md). All three clients use the same authorization, project selection, publication policy and durable operation receipts. Browser decisions, editing, sharing, destructive actions and administration remain outside the agent catalog.
-
-If a request fails or a write loses its response, see [Error codes and troubleshooting](errors.md) for examples, receipt checks and retry instructions.
+The CLI, REST and MCP use the same project permissions, publication policy and operation receipts. Start with [Authorize an app](../guide/oauth.md) or the [publishing walkthrough](../guide/publishing.md). Human decisions, sharing, destructive actions and administration stay in the browser. See [error codes and recovery](errors.md) if an operation fails or loses its response.
 
 ## Connect
 
-Use the management origin with no path or trailing slash. HTTPS is required outside local development. A direct agent supplies a personal bearer on every request. Scope the credential to the required projects and permissions under **Account and tokens**. Keep its value out of command arguments, chat, package files and logs. OAuth discovery and browser cookies are unavailable for agent authentication.
+### Sign in with the CLI
 
-The CLI reads a TOML profile from `--profile` or `PAGES_PROFILE`. The following example assumes a token issued for the user and stored in a separate regular file with mode 0600. Change the project ID or omit it to default to **My pages**.
+Set the management origin with no path or trailing slash. Use HTTPS outside local development. The pre-registered **Pages CLI** client opens your browser. Check the site and account, select the projects and approve the requested permissions.
+
+```sh
+export PAGES_URL=https://pages.example.org
+pages login
+pages projects --json
+```
+
+The default `browse,submit` permissions let an agent find a destination and submit a draft. Request other permissions explicitly. For example, `pages login --scope browse,submit,publish` also requests immediate publication where policy allows. Repeat `--scope` or separate names with commas. Include each scope once. Use only what the task needs. See the [scope table](../operators/oauth.md#choose-scopes).
+
+The CLI prints the authorization URL to stderr. Use `--no-browser` to open it yourself on the machine running the CLI. Leave that command running and finish within five minutes. The browser must reach the temporary callback on `127.0.0.1`. Keep authorization links and credentials out of chats, logs and packages.
+
+A new `pages login` requests revocation of the previous grant after you approve the new one. Finish active uploads before changing accounts or permissions. Run `pages logout` to revoke the current CLI grant and clear the saved login for this origin. Logout leaves pending submissions available for review. If the site is unreachable, retry logout when it recovers. The [Disconnect app action](../operators/oauth.md#revoke-and-recover) also blocks publication of pending submissions from that connection. Signing out of the web UI ends the browser session separately.
+
+### CLI settings
 
 ```toml
-via = "direct"
 url = "https://pages.example.org"
-token_file = "/run/secrets/pages-agent"
 project = "b1486c6f-4175-472c-9874-d504dc6d7356"
 ```
 
-Command options override environment settings and corresponding profile values. Relative file paths use the working directory. Use an absolute path for unattended jobs.
+Pass this TOML file with `--profile` or `PAGES_PROFILE`. The origin comes from `--url`, then `PAGES_URL`, then the profile. Change the example project UUID or omit it to default to **My pages**. An explicit project must still be in the authorized selection.
 
-| Option | Environment | Purpose |
-| --- | --- | --- |
-| `--url` | `PAGES_URL` | Direct management origin |
-| `--token-file` | `PAGES_TOKEN_FILE` | File containing the direct bearer. Without a configured file, the CLI reads `PAGES_TOKEN` |
-| `--via` | `PAGES_VIA` | `direct` by default or `broker` |
-| `--broker-config` | `PAGES_BROKER_CONFIG` | Personal `agent-access` configuration |
-| `--json` | | Write one JSON result to stdout. Send progress, operation ID and errors to stderr |
+Login credentials are stored per origin in `$XDG_STATE_HOME/pages/oauth` or `$HOME/.local/state/pages/oauth`. Keep this directory private. The CLI stores its credentials in a private file named by the origin’s SHA-256 digest. It refreshes the access token on the next command when 30 seconds or less remain. An interrupted refresh can require a new login. Use `--json` to print one result on stdout and send progress and diagnostics to stderr. For example, `pages login --json` can return `{"logged_in":true,"origin":"https://pages.example.org","scope":"browse submit"}`.
 
-For a managed profile, follow the [Broker runbook](../operators/broker.md). Clear direct connection flags and environment variables. A Broker-only site rejects direct credentials, including previously valid ones.
+**Personal API tokens** are off by default. If your administrator allows them, [issue a scoped API token](../guide/accounts.md). Select a private file with `--token-file`, `PAGES_TOKEN_FILE` or the profile's `token_file` setting. Use a regular file with mode 0600. The CLI can also receive `PAGES_TOKEN` from a secret store. Configure one source. An explicit API token takes precedence over saved OAuth credentials. Remove API token settings before using `login` or `logout`.
 
-### Verify a personal credential
+### Connect another client
 
-Open **Account and tokens** and select **Test connection** beside an active Direct or Broker personal token. Copy the command and run it with the agent's configuration. The dialog shows the token's UUID. Keep the secret in the configured credential store. This read-only check works with any valid personal agent credential, even without browse access.
-
-For a script, set `TOKEN_ID` to the displayed UUID. A signed-in browser can also read the token's `id` from `GET /api/v1/account/tokens`.
-
-```sh
-pages check-connection --via broker --token-id "$TOKEN_ID" --json
-```
-
-A managed check returns `{"verified":true,"ingress":"broker"}`. With a direct profile, use `--via direct` and expect `{"verified":true,"ingress":"direct"}`. An HTTP client can send `GET /api/v1/connection?token_id=<uuid>` with a direct bearer. The MCP equivalent is `check_connection` with `{"token_id":"<uuid>"}`.
-
-A mismatched UUID returns `forbidden` without disclosing the active credential. Browser sessions and discovery credentials cannot perform this check. Each later operation still requires its own permissions. When rotating credentials, verify the replacement on the expected route before revoking the previous token.
+Ask the administrator to [register the client](../operators/oauth.md). Use the management origin as the issuer. For REST request the full resource URL ending in `/api/v1`. For MCP request the resource ending in `/mcp`. Follow [discovery and authorization](../operators/oauth.md#authorize-a-client), then send the access token in the `Authorization` header on each request. Keep browser cookies out of agent requests.
 
 ## Operation map
 
@@ -49,7 +43,6 @@ Prefix every HTTP path below with `/api/v1`. Put IDs shown in braces in the URL.
 
 | CLI after `pages` | MCP tool | HTTP | Scope |
 | --- | --- | --- | --- |
-| `check-connection --token-id ID` | `check_connection` | `GET /connection?token_id=ID` | Any personal agent credential |
 | `projects` | `list_projects` | `GET /projects` | browse |
 | `list` | `list_items` | `GET /items` | browse |
 | `search QUERY` | `search_pages` | `GET /search` | browse |
@@ -64,12 +57,14 @@ Prefix every HTTP path below with `/api/v1`. Put IDs shown in braces in the URL.
 | `receipt --operation ID` | `get_operation` | `GET /operations/{operation_id}` | submit or organize, plus current rights to the original action |
 | Automatic upload reservation | `start_upload` | `POST /uploads` | submit |
 | Automatic resume check | `get_upload` | `GET /uploads/{upload_id}` | submit |
-| Automatic managed transfer | `put_upload_chunk` | `PUT /uploads/{upload_id}/chunks/{index}` | submit |
+| MCP or REST chunk transfer | `put_upload_chunk` | `PUT /uploads/{upload_id}/chunks/{index}` | submit |
 | Automatic verification | `seal_upload` | `POST /uploads/{upload_id}/seal` | submit |
 
 Browse requires Viewer access. Published source and submissions require Contributor. Creating folders and restoring revisions require Manager. Project selection and current access still apply even if a tool is visible. Authorization is checked again inside the transaction.
 
 ## Browse and publish
+
+For all examples below, authorize `browse`, `submit`, `organize` and `source`. Folder creation requires Manager access. For example, sign in with `pages login --scope browse,submit,organize,source`.
 
 ```sh
 pages projects --limit 20 --json
@@ -82,7 +77,7 @@ pages publish ./guide --name "Observation guide" --folder "/Field guides" --draf
 
 Create the folder once. To target a project, add `--project ID`. An existing path like `/Field guides/Spring` requires browse permission on each segment. A direct folder grant can use `--parent ID` alone. `search --folder ID` takes a UUID. Use `--limit 1` through `--limit 100` and follow `next_cursor` with `--cursor` and the same filters. See [library queries](library.md).
 
-When updating, supply the stable ID and live revision from `get`. Use `--expected-revision none`, or an explicit JSON null, only for a page that has never gone live. A restore submits the selected historical package under the current policy. Both forms support `--message` and `--draft-only`.
+After the draft is published, set `PAGE_ID` to the returned page UUID. When updating, supply the stable ID and live revision from `get`. Use `--expected-revision none`, or an explicit JSON null, only for a page that has never gone live. A restore submits the selected historical package under the current policy. Both forms support `--message` and `--draft-only`.
 
 ```sh
 pages get --page "$PAGE_ID"
@@ -95,14 +90,14 @@ pages restore --page "$PAGE_ID" --revision 1 --expected-revision 2 --draft-only
 
 Run the final example only after revision 2 is live. Read `data_base64` and follow `next_offset` while pinning the same revision. Publication replaces the full package. Use [package rules](packages.md) for formats, hashing and the exact chunk sequence.
 
-Single HTML files become `index.html`. Directories require that entry at the root. The CLI snapshots up to 256 regular files, 10 MiB each and 25 MiB total. It rejects symlinks, hidden entries, special files and common credential filenames. It prints the file inventory on stderr. Review the input directory before running the command. Inline submissions fit 49,152 decoded bytes. Larger direct submissions stream raw bytes to `PUT /uploads/{upload_id}/bytes`. Managed uploads send 49,152-byte chunks through Broker. File paths on the client are never invocation arguments to the server.
+Single HTML files become `index.html`. Directories require that entry at the root. The CLI snapshots up to 256 regular files, 10 MiB each and 25 MiB total. It rejects symlinks, hidden entries, special files and common credential filenames. It prints the file inventory on stderr. Review the input directory before running the command. Inline submissions fit 49,152 decoded bytes. For larger submissions the CLI streams raw bytes to `PUT /api/v1/uploads/{upload_id}/bytes`. MCP clients send numbered chunks of up to 49,152 decoded bytes. Local file paths stay on the client.
 
 ## Use MCP directly
 
 Pages accepts the [2025-11-25 Streamable HTTP profile](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) on `POST /mcp`. Send these headers on each authenticated request. An initializing request can omit the protocol header.
 
 ```http
-Authorization: Bearer <personal direct token>
+Authorization: Bearer <MCP access token>
 Content-Type: application/json
 Accept: application/json, text/event-stream
 MCP-Protocol-Version: 2025-11-25
@@ -162,11 +157,11 @@ An authorized agent can check the status of a submitted proposal under the same 
 | --- | --- | --- |
 | 0 | Completed, including pending review | Inspect the status |
 | 2 | Usage or input problem | Check flags, schema and package |
-| 3 | Authentication, permission or unavailable target | Check the account, token, project and route |
+| 3 | Authentication, permission or unavailable target | Check the account, resource, scopes and project |
 | 4 | Conflict | Compare revisions or recover the original request |
 | 5 | Service, rate limit or local I/O failure | Check diagnostics and connection |
 | 6 | Uncertain write | Check the original operation ID before retrying |
 
-Use `--operation-id UUID` on a publication, restore or folder creation to supply your own key. The CLI records the ID and a request digest under `$XDG_STATE_HOME/pages/pending`, defaulting to `$HOME/.local/state/pages/pending`. It removes the pending record once the outcome is confirmed. Keep the same key, files, destination, flags, identity and transport when retrying. Use a fresh key for a different request. Reusing a key with changed fields returns `operation_mismatch`.
+Use `--operation-id UUID` on a publication, restore or folder creation to supply your own key. The CLI records the ID and a request digest under `$XDG_STATE_HOME/pages/pending`, defaulting to `$HOME/.local/state/pages/pending`. It removes the pending record once the outcome is confirmed. Keep the same key, files, destination, flags, identity and origin when retrying. Use a fresh key for a different request. Reusing a key with changed fields returns `operation_mismatch`.
 
-On a lost response the CLI checks the receipt before reporting uncertainty. For an explicit retry it checks the final operation before staging files. An authorized replacement token for the same person can recover the final receipt and repeat the same completed submission. An in-progress upload remains bound to the original credential. If staging expires, check the final receipt and confirm that nothing committed before starting a new upload. Never bypass a managed denial with direct access.
+On a lost response the CLI checks the receipt before reporting uncertainty. For an explicit retry it checks the final operation before staging files. An authorized replacement token for the same person can recover the final receipt and repeat the same completed submission. An in-progress upload remains bound to the original credential. If staging expires, check the final receipt and confirm that nothing committed before starting a new upload. An OAuth refresh keeps the same grant and upload identity.

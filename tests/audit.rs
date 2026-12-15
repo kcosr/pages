@@ -28,7 +28,7 @@ async fn setup() -> (Postgres, App, Actor, Actor) {
     async fn person(app: &App, cookie: &str) -> Actor {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("cookie", format!("__Host-pages={cookie}").parse().unwrap());
-        pages::auth::authenticate(app, &headers, false, false)
+        pages::auth::authenticate(app, &headers, false, "/api/v1")
             .await
             .unwrap()
     }
@@ -226,7 +226,7 @@ async fn sharing(app: &App, a: &Actor, public: bool) -> Value {
         a,
         "set_settings",
         json!({"access_version":current["access_version"],"public_links":public,
-        "direct_agents":true,"index_text":false,"allow_empty_trash":false}),
+        "allow_api_tokens":true,"index_text":false,"allow_empty_trash":false}),
     )
     .await
 }

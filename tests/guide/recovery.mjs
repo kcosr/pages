@@ -110,9 +110,9 @@ export async function capture({page,figure,api,agent,project,folder,origin}) {
 
   // 4. Empty only our disposable project. Leave the site policy as we found it.
   const policy = async enabled => {
-    const {access_version,public_links,direct_agents,index_text,allow_empty_trash} = await api('/admin/settings')
+    const {access_version,public_links,allow_api_tokens,index_text,allow_empty_trash} = await api('/admin/settings')
     if(enabled !== allow_empty_trash)
-      await api('/admin/settings',{access_version,public_links,direct_agents,index_text,allow_empty_trash:enabled},'PUT')
+      await api('/admin/settings',{access_version,public_links,allow_api_tokens,index_text,allow_empty_trash:enabled},'PUT')
     return allow_empty_trash
   }
   const initial = await policy(true)
@@ -148,7 +148,7 @@ export async function capture({page,figure,api,agent,project,folder,origin}) {
     }
     const {csrf_token,project_id}=await post('/session',{login:'epark',password})
     const {secret}=await post('/account/tokens',{
-      operation_id:crypto.randomUUID(),label:'Field records',ingress:'direct',
+      operation_id:crypto.randomUUID(),label:'Field records',
       project_ids:[project_id],expires_days:1,scopes:['browse','organize','submit','publish']
     },{'X-CSRF-Token':csrf_token})
     await observer.clearCookies()

@@ -14,10 +14,9 @@ fn person(user: u128, multi_user: bool) -> Actor {
         user_id: id(user),
         credential_id: if user == 1 { id(4) } else { id(17) },
         session: true,
-        ingress: None,
+        oauth: None,
         admin: user == 1,
         multi_user,
-        discovery: false,
         login_at: Utc::now(),
         scopes: vec![],
         projects: vec![],
@@ -414,7 +413,6 @@ async fn direct_grants_never_downgrade_inherited_roles_or_create_project_members
     let sam = person(2, true);
     let agent = Actor {
         session: false,
-        ingress: Some("direct".into()),
         credential_id: id(5),
         scopes: vec!["publish".into()],
         projects: vec![id(6)],
@@ -683,7 +681,7 @@ async fn link_management_is_independent_of_browsing_and_discloses_a_secret_once(
 async fn public_setting(app: &App, owner: &Actor, version: i64, enabled: bool) {
     let mut tx = app.pool.begin().await.unwrap();
     let request = json!({"access_version":version,"allow_empty_trash":false,"public_links":enabled,
-                       "index_text":false,"direct_agents":true});
+                       "index_text":false,"allow_api_tokens":true});
     pages::account::run(&mut tx, owner, "set_settings", &request, None)
         .await
         .unwrap();
@@ -712,14 +710,25 @@ async fn single_user_public_links_are_opt_in_and_never_revived() {
         credential_id: session_id,
         ..person(1, false)
     };
-    let token=pages::account::run(&mut tx,&actor,"create_token",&json!({
-        "label":"Fixture","ingress":"direct","scopes":["submit","publish"],"project_ids":[project]
-    }),None).await.unwrap();
+    sqlx::query("UPDATE site SET allow_api_tokens=true")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let token = pages::account::run(
+        &mut tx,
+        &actor,
+        "create_token",
+        &json!({
+            "label":"Fixture","scopes":["submit","publish"],"project_ids":[project]
+        }),
+        None,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     let agent = Actor {
         credential_id: serde_json::from_value(token["id"].clone()).unwrap(),
         session: false,
-        ingress: Some("direct".into()),
         scopes: vec!["submit".into(), "publish".into()],
         projects: vec![project],
         ..actor.clone()

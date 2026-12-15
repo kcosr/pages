@@ -1,33 +1,13 @@
-import { useState, type ReactNode } from 'react'
-import { KeyRound, Plus, ShieldAlert } from 'lucide-react'
+import { useState } from 'react'
+import { AppWindow, KeyRound, Plus } from 'lucide-react'
 import { microsoftStart, mutate } from '../app/api'
-import { useApp } from '../app/model'
-import { CopyValue, Dialog, ErrorNotice, HelpLink, shortDate, useAction, useRead } from '../app/ui'
+import { useApp, type Project } from '../app/model'
+import { CopyValue, Dialog, ErrorNotice, HelpLink, shortDate, useAction, useList, useRead } from '../app/ui'
+import { Toggle, PermissionPicker, ProjectPicker, permissionLabel } from './Permissions'
 
-export function Toggle({
-  checked,
-  onChange,
-  children,
-  disabled,
-}: {
-  checked: boolean
-  onChange: (value: boolean) => void
-  children: ReactNode
-  disabled?: boolean
-}) {
-  return (
-    <label>
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
-      <span>{children}</span>
-    </label>
-  )
-}
-
-type AgentToken = {
+type ApiToken = {
   id: string
   label: string
-  kind: string
-  ingress: string
   scopes: string[]
   project_ids: string[]
   issued_at: string
@@ -35,41 +15,137 @@ type AgentToken = {
   expires_at: string
   revoked_at: string | null
 }
-const scopes = [
-  ['browse', 'Browse folders and titles'],
-  ['source', 'Read published source and history'],
-  ['submit', 'Submit drafts'],
-  ['publish', 'Publish immediately when policy permits'],
-  ['publish_shared', 'Publish to shared audiences'],
-  ['organize', 'Create folders'],
-] as const
-function toggle<T>(old: T[], item: T, enabled: boolean) {
-  return enabled ? [...old, item] : old.filter((x) => x !== item)
+
+function ProjectNames({ ids }: { ids: string[] }) {
+  const { projects } = useApp()
+  return (
+    <small>{ids.map((id) => projects.find((p) => p.id === id)?.name ?? 'Unavailable project').join(', ')}</small>
+  )
 }
+
+type Connection = {
+  id: string
+  name: string
+  client_id: string
+  resource: string
+  scopes: string[]
+  project_ids: string[]
+  created_at: string
+  expires_at: string
+  last_used_at: string | null
+}
+
+function ConnectedApps() {
+  const { message } = useApp()
+  const path = '/account/connections'
+  const connections = useRead<{ items: Connection[] }>(path)
+  const [selected, select] = useState<Connection>()
+  const task = useAction()
+  const close = () => select(undefined)
+  return (
+    <section className="block stack">
+      <div className="row">
+        <h2 className="grow">Connected apps</h2>
+        <HelpLink article="oauth" />
+      </div>
+      {connections.status ??
+        (connections.data?.items.length ? (
+          connections.data.items.map((app) => (
+            <div className="row block credential-row connection-row" key={app.id}>
+              <AppWindow />
+              <div className="grow stack compact">
+                <div>
+                  <strong>{app.name}</strong>
+                  <small>
+                    Client ID · <code>{app.client_id}</code>
+                  </small>
+                  <small>
+                    Resource · <bdi dir="ltr">{app.resource}</bdi>
+                  </small>
+                </div>
+                <div>
+                  <ProjectNames ids={app.project_ids} />
+                  <small>{app.scopes.map(permissionLabel).join(' · ')}</small>
+                </div>
+                <div>
+                  <small>
+                    Connected {shortDate(app.created_at)} · Last used {shortDate(app.last_used_at)}
+                  </small>
+                  <small>Expires {shortDate(app.expires_at)}</small>
+                </div>
+              </div>
+              <button
+                className="border danger"
+                onClick={() => {
+                  task.clear()
+                  select(app)
+                }}
+              >
+                Disconnect
+              </button>
+            </div>
+          ))
+        ) : (
+          <small>
+            No connected apps. Start in an app that supports OAuth and select the projects it can access here in
+            Pages.
+          </small>
+        ))}
+      {selected && (
+        <Dialog title={'Disconnect ' + selected.name + '?'} close={close} locked={task.busy}>
+          <div className="stack">
+            <p>
+              This ends the selected connection immediately and blocks publication of its pending proposals. To
+              reconnect, authorize the app again.
+            </p>
+            <div>
+              <strong>{selected.name}</strong>
+              <small>{selected.resource}</small>
+              <ProjectNames ids={selected.project_ids} />
+              <small>Connected {shortDate(selected.created_at)}</small>
+            </div>
+            <ErrorNotice error={task.error} />
+            <div className="actions">
+              <button onClick={close} disabled={task.busy}>
+                Cancel
+              </button>
+              <button
+                className="primary danger"
+                disabled={task.busy}
+                onClick={() =>
+                  task.run(async () => {
+                    await mutate(path + '/' + selected.id + '/revoke')
+                    close()
+                    connections.retry()
+                    message('App disconnected')
+                  })
+                }
+              >
+                Disconnect app
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </section>
+  )
+}
+
 function Issue({ close, done }: { close: () => void; done: () => void }) {
-  const { session, projects } = useApp()
+  const { session } = useApp()
+  const projects = useList<Project>(session.multi_user ? '/projects?limit=100' : null)
   const [label, name] = useState('')
-  const [ingress, route] = useState(session.direct_agents ? 'direct' : 'broker')
-  const [discovery, discover] = useState(false)
   const [days, expire] = useState(7)
   const [secret, reveal] = useState('')
   const [ids, select] = useState<string[]>(session.project_id ? [session.project_id] : [])
   const [permissions, limit] = useState<string[]>(['browse', 'submit'])
   const action = useAction()
-  function selectScope(scope: string, enable: boolean) {
-    let next = toggle(permissions, scope, enable)
-    if (enable && scope === 'publish_shared') next.push('publish')
-    if (enable && next.includes('publish')) next.push('submit')
-    if (!enable && scope === 'submit') next = next.filter((x) => x !== 'publish')
-    if (!next.includes('publish')) next = next.filter((x) => x !== 'publish_shared')
-    limit([...new Set(next)])
-  }
   return (
-    <Dialog title="Create agent token" close={close} locked={action.busy}>
+    <Dialog title="Create API token" close={close} locked={action.busy}>
       {secret ? (
         <div className="stack">
           <p>Copy this token now. Pages cannot show it again. Store it in your credential manager.</p>
-          <CopyValue label="Agent token" value={secret} />
+          <CopyValue label="API token" value={secret} />
           <button className="primary" onClick={close}>
             Done
           </button>
@@ -80,19 +156,13 @@ function Issue({ close, done }: { close: () => void; done: () => void }) {
           onSubmit={(e) => {
             e.preventDefault()
             void action.run(async () => {
-              if (
-                !discovery &&
-                ids.length > 1 &&
-                !window.confirm('Grant access to all ' + ids.length + ' selected projects?')
-              )
+              if (ids.length > 1 && !window.confirm('Grant access to all ' + ids.length + ' selected projects?'))
                 return
               const result = await mutate<{ secret?: string }>('/account/tokens', {
                 label,
-                ingress,
                 expires_days: days,
-                kind: discovery ? 'discovery' : 'agent',
-                project_ids: discovery ? [] : ids,
-                scopes: discovery ? [] : permissions,
+                project_ids: ids,
+                scopes: permissions,
               })
               done()
               if (!result.secret)
@@ -108,80 +178,43 @@ function Issue({ close, done }: { close: () => void; done: () => void }) {
             <input
               required
               autoFocus
+              maxLength={100}
               value={label}
               onChange={(e) => name(e.target.value)}
               placeholder="Weekly reports"
             />
           </label>
-          <div className="columns">
-            <label>
-              Route
-              <select
-                value={ingress}
-                onChange={(e) => {
-                  route(e.target.value)
-                  discover(false)
-                }}
-              >
-                {session.direct_agents && <option value="direct">Direct</option>}
-                <option value="broker">Broker</option>
-              </select>
-            </label>
-            <label>
-              Expiry in days
-              <input
-                required
-                type="number"
-                min="1"
-                max="90"
-                value={days}
-                onChange={(e) => expire(Number(e.target.value))}
-              />
-            </label>
-          </div>
-          {ingress === 'broker' && session.administrator && (
-            <Toggle checked={discovery} onChange={discover}>
-              Discovery only · tool definitions
-            </Toggle>
-          )}
-          {!discovery && (
-            <>
-              {session.multi_user && (
-                <div className="stack compact">
-                  <h3>Projects</h3>
-                  {projects.map((p) => (
-                    <Toggle
-                      key={p.id}
-                      checked={ids.includes(p.id)}
-                      onChange={(value) => select(toggle(ids, p.id, value))}
-                    >
-                      {p.name}
-                    </Toggle>
-                  ))}
-                </div>
-              )}
-              <div className="stack compact">
-                <h3>Permissions</h3>
-                {scopes.map(([key, text]) => (
-                  <Toggle key={key} checked={permissions.includes(key)} onChange={(v) => selectScope(key, v)}>
-                    {text}
-                  </Toggle>
-                ))}
-              </div>
-              {permissions.includes('publish_shared') && (
-                <p className="notice error">
-                  <ShieldAlert />
-                  This can publish directly to other people and live links when site policy allows.
-                </p>
-              )}
-            </>
-          )}
+          <label>
+            Expiry in days
+            <input
+              required
+              type="number"
+              min="1"
+              max="90"
+              value={days}
+              onChange={(e) => expire(Number(e.target.value))}
+            />
+          </label>
+          {session.multi_user &&
+            (projects.status ?? (
+              <>
+                <ProjectPicker projects={projects.items} selected={ids} onChange={select} />
+                {projects.more}
+              </>
+            ))}
+          <PermissionPicker selected={permissions} onChange={limit} />
           <ErrorNotice error={action.error} />
           <div className="actions">
-            <HelpLink article={ingress === 'broker' ? 'broker' : 'accounts'} />
+            <HelpLink article="accounts" />
             <button
               className="primary"
-              disabled={action.busy || (!discovery && (!ids.length || !permissions.length))}
+              disabled={
+                action.busy ||
+                !label.trim() ||
+                !ids.length ||
+                !permissions.length ||
+                (session.multi_user && !ids.every((id) => projects.items.some((p) => p.id === id)))
+              }
             >
               Create token
             </button>
@@ -192,61 +225,28 @@ function Issue({ close, done }: { close: () => void; done: () => void }) {
   )
 }
 
-function ConnectionTest({ token, close }: { token: AgentToken; close: () => void }) {
-  const managed = token.ingress === 'broker'
-  return (
-    <Dialog title="Test connection" close={close}>
-      <div className="stack">
-        <div className="stack compact">
-          <strong className="grow">{token.label}</strong>
-          <small>Token ID · {token.id}</small>
-        </div>
-        <p>
-          {managed
-            ? 'Save the new token in your personal Broker connection. Run this command with your agent’s Broker configuration.'
-            : 'Save the new token in your agent’s private credential file. Run this command with its Pages URL and token file configured.'}
-        </p>
-        <CopyValue
-          label="Connection test command"
-          multiline
-          value={`pages check-connection --via ${token.ingress} --token-id ${token.id} --json`}
-        />
-        <p>
-          Look for <code>verified</code> set to <code>true</code> and <code>ingress</code> set to{' '}
-          <code>{token.ingress}</code>. If the check fails, confirm the account, token and route before revoking
-          the previous token.
-        </p>
-        <div className="actions">
-          <HelpLink article={managed ? 'broker' : 'accounts'} />
-          <button className="primary" onClick={close}>
-            Done
-          </button>
-        </div>
-      </div>
-    </Dialog>
-  )
-}
-
 function Tokens() {
-  const { projects, refresh } = useApp()
-  const tokens = useRead<{ items: AgentToken[] }>('/account/tokens')
+  const { refresh, session } = useApp()
+  const tokens = useRead<{ items: ApiToken[] }>('/account/tokens')
   const [create, show] = useState(false)
-  const [target, revoke] = useState<AgentToken>()
-  const [testToken, test] = useState<AgentToken>()
+  const [target, revoke] = useState<ApiToken>()
   const [security, incident] = useState(false)
   const task = useAction()
   return (
     <section className="block stack">
       <div className="row wrap">
-        <h2 className="grow">Agent tokens</h2>
-        <button className="primary" onClick={() => show(true)}>
-          <Plus />
-          New token
-        </button>
+        <h2 className="grow">API tokens</h2>
+        {session.allow_api_tokens && (
+          <button className="primary" onClick={() => show(true)}>
+            <Plus />
+            New token
+          </button>
+        )}
       </div>
       <small>
-        For CLI, HTTP and MCP access. Rotate a token by creating its replacement and checking the connection before
-        revoking the old one.
+        {session.allow_api_tokens
+          ? 'For tools that require a manual token. Give each tool its own token and only the permissions it needs.'
+          : 'Your administrator has disabled API tokens. You can still review or revoke existing tokens.'}
       </small>
       {tokens.status ??
         (tokens.data?.items.length ? (
@@ -256,13 +256,9 @@ function Tokens() {
               <div className="row block credential-row" key={token.id}>
                 <KeyRound />
                 <div className="grow">
-                  <strong>{token.label}</strong> · {token.ingress}
-                  <small>{token.kind === 'discovery' ? 'Discovery only' : token.scopes.join(', ')}</small>
-                  <small>
-                    {token.project_ids
-                      .map((id) => projects.find((p) => p.id === id)?.name ?? 'Unavailable project')
-                      .join(', ')}
-                  </small>
+                  <strong>{token.label}</strong>
+                  <small>{token.scopes.map(permissionLabel).join(' · ')}</small>
+                  <ProjectNames ids={token.project_ids} />
                   <small>
                     Issued {shortDate(token.issued_at)} · Last used {shortDate(token.last_used_at)}
                   </small>
@@ -271,26 +267,22 @@ function Tokens() {
                       ? 'Revoked ' + shortDate(token.revoked_at)
                       : remaining <= 0
                         ? 'Expired'
-                        : 'Expires ' + shortDate(token.expires_at)}
+                        : (session.allow_api_tokens ? '' : 'Suspended · ') +
+                          'Expires ' +
+                          shortDate(token.expires_at)}
                   </small>
                 </div>
                 {!token.revoked_at && remaining > 0 && (
-                  <div className="token-actions">
-                    {token.kind === 'agent' && (
-                      <button className="border" onClick={() => test(token)}>
-                        Test connection
-                      </button>
-                    )}
-                    <button
-                      className="danger border"
-                      onClick={() => {
-                        incident(false)
-                        revoke(token)
-                      }}
-                    >
-                      Revoke
-                    </button>
-                  </div>
+                  <button
+                    className="danger border"
+                    onClick={() => {
+                      task.clear()
+                      incident(false)
+                      revoke(token)
+                    }}
+                  >
+                    Revoke
+                  </button>
                 )}
               </div>
             )
@@ -298,8 +290,7 @@ function Tokens() {
         ) : (
           <small>No tokens issued.</small>
         ))}
-      {create && <Issue close={() => show(false)} done={tokens.retry} />}
-      {testToken && <ConnectionTest token={testToken} close={() => test(undefined)} />}
+      {create && session.allow_api_tokens && <Issue close={() => show(false)} done={tokens.retry} />}
       {target && (
         <Dialog title={'Revoke ' + target.label + '?'} close={() => revoke(undefined)} locked={task.busy}>
           <div className="stack">
@@ -405,6 +396,7 @@ export default function Account() {
           Sign in with Microsoft again
         </a>
       )}
+      <ConnectedApps />
       <Tokens />
       {session.local_login && (
         <details className="block">
@@ -416,7 +408,7 @@ export default function Account() {
               void task.run(async () => {
                 if (
                   !window.confirm(
-                    'Changing your password signs out all sessions and revokes agent tokens. Continue?',
+                    'Changing your password signs out all sessions, disconnects apps and revokes API tokens. Continue?',
                   )
                 )
                   return

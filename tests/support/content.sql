@@ -33,9 +33,9 @@ BEGIN
     INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,csrf_hash,expires_at)
         VALUES (session_id,owner_id,'session','Browser',sha256('browser'::bytea),1,
             sha256('csrf'::bytea),now()+interval '1 hour');
-    INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,ingress,scopes,expires_at)
+    INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,scopes,expires_at)
         VALUES (agent,owner_id,'agent','CLI',sha256('secret'::bytea),1,
-            'direct',ARRAY['submit','publish'],now()+interval '1 day');
+            ARRAY['submit','publish'],now()+interval '1 day');
     INSERT INTO credential_projects(credential_id,project_id) VALUES (agent,personal);
     INSERT INTO items(id,project_id,parent_id,kind,title,title_key,created_by,listed)
         VALUES (folder,personal,NULL,'folder','Guides','guides',owner_id,true),

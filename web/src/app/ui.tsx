@@ -216,23 +216,20 @@ export function Dialog({
   )
 }
 
-export function CopyValue({ value, label, multiline }: { value: string; label: string; multiline?: boolean }) {
+export function CopyValue({ value, label }: { value: string; label: string }) {
   const [message, setMessage] = useState('')
-  const ref = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
-  const field = {
-    className: 'grow mono',
-    'aria-label': label,
-    ref: (element: HTMLInputElement | HTMLTextAreaElement | null) => {
-      ref.current = element
-    },
-    value,
-    readOnly: true,
-    onFocus: () => ref.current?.select(),
-  }
+  const ref = useRef<HTMLInputElement>(null)
   return (
     <div className="stack compact">
       <div className="row">
-        {multiline ? <textarea {...field} rows={3} spellCheck={false} /> : <input {...field} />}
+        <input
+          className="grow mono"
+          aria-label={label}
+          ref={ref}
+          value={value}
+          readOnly
+          onFocus={(e) => e.target.select()}
+        />
         <button
           type="button"
           className="border"

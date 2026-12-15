@@ -15,7 +15,7 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
-use uuid::Uuid;
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 fn private(path: &Path, text: &str) {
     let mut file = fs::File::options()
@@ -52,7 +52,80 @@ impl Drop for Server {
 }
 
 async fn request(builder: RequestBuilder) -> reqwest::Response {
-    builder.send().await.unwrap().error_for_status().unwrap()
+    builder
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(reqwest::Error::without_url)
+        .unwrap()
+}
+
+// Drive the browser side of the CLI's authorization code exchange. Keep all
+// redirects local, forwarding cookies only to the original management host.
+async fn authorize(cli: Command, client: &Client, origin: &str, cookie: &str, session: &Value) {
+    let mut login = tokio::process::Command::from(cli)
+        .args(["login", "--scope", "browse,submit,publish", "--no-browser"])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(login.stderr.take().unwrap()).lines();
+    let authorize = loop {
+        let line = stderr
+            .next_line()
+            .await
+            .unwrap()
+            .expect("CLI authorization URL");
+        if line.starts_with(&format!("{origin}/oauth/authorize?")) {
+            break line;
+        }
+    };
+    let start = request(client.get(authorize).header("cookie", cookie)).await;
+    assert_eq!(start.status(), 303);
+    let location = start.headers()["location"].to_str().unwrap();
+    let id = location.strip_prefix("/authorize/").unwrap();
+    let id = uuid::Uuid::parse_str(id).unwrap();
+    let binding = start.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let cookies = format!("{cookie}; {binding}");
+    let consent = format!("{origin}/api/v1/oauth/requests/{id}");
+    let details: Value = request(client.get(&consent).header("cookie", &cookies))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(details["client_id"], "pages-cli");
+    assert_eq!(details["resource"], format!("{origin}/api/v1"));
+    let mut scopes: Vec<String> = serde_json::from_value(details["scopes"].clone()).unwrap();
+    scopes.sort();
+    assert_eq!(scopes, ["browse", "publish", "submit"]);
+    let result: Value = request(
+        client
+            .post(&consent)
+            .header("cookie", &cookies)
+            .header("origin", origin)
+            .header("x-csrf-token", session["csrf_token"].as_str().unwrap())
+            .json(&json!({"approve":true,"project_ids":[session["project_id"]]})),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let callback = Url::parse(result["redirect_uri"].as_str().unwrap()).unwrap();
+    assert_eq!(callback.scheme(), "http");
+    assert_eq!(callback.host_str(), Some("127.0.0.1"));
+    assert_eq!(callback.path(), "/oauth/callback");
+    assert!(callback.port().is_some());
+    request(client.get(callback)).await;
+    assert!(
+        login.wait().await.unwrap().success(),
+        "Pages CLI login failed"
+    );
 }
 
 #[tokio::test]
@@ -113,6 +186,7 @@ async fn fresh_owner_publishes_the_readme_example() {
     );
     let client = Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap();
@@ -150,30 +224,43 @@ async fn fresh_owner_publishes_the_readme_example() {
     let session: Value = login.json().await.unwrap();
     assert_eq!(session["display_name"], "Owner");
     assert_eq!(session["multi_user"], false);
+    assert_eq!(session["allow_api_tokens"], false);
     let authenticated = |path: &str| {
         post(path)
             .header("cookie", &cookie)
             .header("x-csrf-token", session["csrf_token"].as_str().unwrap())
     };
-    let token: Value = request(authenticated("account/tokens").json(&json!({
-        "operation_id":Uuid::new_v4(),"label":"Quick start","ingress":"direct",
-        "project_ids":[session["project_id"]],"scopes":["browse","submit","publish"]
-    })))
+    // Both commands run with only a URL and a private, disposable home.
+    let cli = || {
+        let mut cmd = pages(dir);
+        cmd.current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("PAGES_URL", &origin);
+        cmd
+    };
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        authorize(cli(), &client, &origin, &cookie, &session),
+    )
     .await
-    .json()
-    .await
-    .unwrap();
-    let path = dir.join(".config/pages/token");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    private(&path, token["secret"].as_str().unwrap());
-
-    // Publish in a separate shell with no bootstrap, server or database keys.
+    .expect("CLI authorization timeout");
+    let account = |section: &str| {
+        client
+            .get(format!("{origin}/api/v1/account/{section}"))
+            .header("cookie", &cookie)
+    };
+    let manual: Value = request(account("tokens")).await.json().await.unwrap();
+    assert_eq!(manual["items"], json!([]));
+    let apps: Value = request(account("connections")).await.json().await.unwrap();
+    let connections = apps["items"].as_array().unwrap();
+    assert_eq!(connections.len(), 1);
+    assert_eq!(connections[0]["client_id"], "pages-cli");
+    assert_eq!(connections[0]["resource"], format!("{origin}/api/v1"));
+    assert_eq!(
+        connections[0]["project_ids"],
+        json!([session["project_id"]])
+    );
     let name = "Through Webb’s eyes";
-    let result = run(pages(dir)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .env("PAGES_URL", &origin)
-        .env("PAGES_TOKEN_FILE", path)
-        .args(["publish", "examples/webb", "--name", name, "--json"]));
+    let result = run(cli().args(["publish", "examples/webb", "--name", name, "--json"]));
     let receipt: Value = serde_json::from_slice(&result).unwrap();
     assert_eq!(receipt["status"], "published");
     assert_eq!(receipt["published_revision"], 1);

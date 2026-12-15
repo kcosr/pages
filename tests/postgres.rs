@@ -10,6 +10,12 @@ async fn migration_and_constraints() {
     postgres::verify_owner(&pg.owner).await.unwrap();
     postgres::migrate(&pg.owner).await.unwrap();
     assert!(postgres::ready(&pg.runtime).await);
+    assert!(
+        !sqlx::query_scalar::<_, bool>("SELECT allow_api_tokens FROM site")
+            .fetch_one(&pg.runtime)
+            .await
+            .unwrap()
+    );
     assert!(postgres::verify(&pg.owner).await.is_err());
     assert!(postgres::migrate(&pg.runtime).await.is_err());
     // Bootstrap assertions include the deliberately owner-only mode change.
@@ -667,7 +673,7 @@ async fn committed_receipt_survives_missing_reply() {
     let app = App::test(pg.runtime.clone());
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("cookie", "__Host-pages=browser".parse().unwrap());
-    let actor = auth::authenticate(&app, &headers, false, false)
+    let actor = auth::authenticate(&app, &headers, false, "/api/v1")
         .await
         .unwrap();
     let operation = Uuid::new_v4();

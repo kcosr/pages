@@ -170,7 +170,7 @@ async fn unicode_body_and_retryable_failures_do_not_block_later_pages() {
         "set_settings",
         json!({"operation_id":Uuid::new_v4(),
         "access_version":settings["access_version"],"public_links":false,
-        "index_text":false,"allow_empty_trash":false,"direct_agents":true}),
+        "index_text":false,"allow_empty_trash":false,"allow_api_tokens":true}),
     )
     .await
     .unwrap();

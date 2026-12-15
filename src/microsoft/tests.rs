@@ -115,7 +115,10 @@ async fn request(app: &App, path: &str, cookie: &str) -> Response {
 }
 
 async fn begin(app: &App, mock: &peer::Mock) -> (String, String) {
-    let res = request(app, "/auth/microsoft/start?return_to=/admin", "").await;
+    begin_return(app, mock, "/admin").await
+}
+async fn begin_return(app: &App, mock: &peer::Mock, path: &str) -> (String, String) {
+    let res = request(app, &format!("/auth/microsoft/start?return_to={path}"), "").await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let cookie = res.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(cookie.contains("Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=600"));
@@ -551,4 +554,58 @@ async fn directory_settings_version_mappings_timers_and_revocation() {
         .unwrap()
     );
     assert_eq!(admin.request("", &Value::Null, 200).await["source"], "off");
+}
+
+#[tokio::test]
+async fn signed_microsoft_login_returns_to_pending_oauth_consent_without_auto_approval() {
+    let (pg, app, reg, mock) = database().await;
+    let group = Uuid::new_v4();
+    seed(&pg, &app, reg, group, false).await;
+    mock.lock().unwrap().claims = json!({"groups":[group]});
+    let page=request(&app,&format!("/oauth/authorize?client_id=pages-cli&redirect_uri=http://127.0.0.1:4465/oauth/callback&response_type=code&code_challenge_method=S256&code_challenge={}",crate::secret()),"").await;
+    assert_eq!(page.status(), StatusCode::SEE_OTHER);
+    let path = page.headers()[header::LOCATION].to_str().unwrap();
+    let binding = page.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let id = path.strip_prefix("/authorize/").unwrap();
+    let (callback, state) = begin_return(&app, &mock, path).await;
+    let reply = request(&app, &callback, &format!("{binding}; {state}")).await;
+    assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+    assert_eq!(reply.headers()[header::LOCATION], path);
+    let session = reply
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|s| s.starts_with("__Host-pages="))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let api = format!("/api/v1/oauth/requests/{id}");
+    assert_status(request(&app, &api, session).await, StatusCode::NOT_FOUND).await;
+    let preview = request(&app, &api, &format!("{session}; {binding}")).await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let data: Value =
+        serde_json::from_slice(&to_bytes(preview.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(data["client_id"], "pages-cli");
+    assert_eq!(data["resource"], "https://pages.example.test/mcp");
+    assert_eq!(data["scopes"], json!(["browse"]));
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT code_hash IS NULL AND user_id IS NULL FROM oauth_requests"
+        )
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        mock.lock().unwrap().token_grants,
+        vec!["authorization_code"]
+    );
+    assert_eq!(mock.lock().unwrap().graph_calls, 0);
 }

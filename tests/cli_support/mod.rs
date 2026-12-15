@@ -1,5 +1,4 @@
-//! Two listener roots and independent site credentials for the protocol,
-//! managed Broker and command-line suites. All accounts live only during a test.
+//! Isolated Pages origin and synthetic credentials for protocol and CLI tests.
 #![allow(dead_code)]
 #[path = "../support/postgres.rs"]
 pub mod postgres;
@@ -14,54 +13,34 @@ pub const PROJECT: Uuid = Uuid::from_u128(6);
 pub struct Site {
     pub pg: postgres::Postgres,
     pub public: String,
-    pub managed: String,
     pub direct: String,
-    pub discovery: String,
-    pub first: String,
-    pub second: String,
     pub reader: String,
-    pub second_project: Uuid,
     pub client: reqwest::Client,
-    handles: Vec<JoinHandle<()>>,
+    server: JoinHandle<()>,
 }
 
-pub async fn credential(pool: &PgPool, person: u128, ingress: &str, scopes: &[&str]) -> String {
+pub async fn credential(pool: &PgPool, person: u128, scopes: &[&str]) -> String {
     let bearer = secret();
-    let kind = if scopes.is_empty() {
-        "discovery"
-    } else {
-        "agent"
-    };
     let u = Uuid::from_u128(person);
-    let id:Uuid=sqlx::query_scalar("INSERT INTO credentials(user_id,kind,ingress,label,secret_hash,security_version,scopes,expires_at)
-         VALUES ($1,$2::text::credential_kind,$3,'Transport test',$4,1,$5,now()+interval '1 hour') RETURNING id")
-        .bind(u).bind(kind).bind(ingress).bind(digest(bearer.as_bytes())).bind(scopes).fetch_one(pool).await.unwrap();
-    if kind == "agent" {
-        sqlx::query("INSERT INTO credential_projects(credential_id,project_id) SELECT $1,id FROM projects WHERE owner_id=$2 AND NOT shared")
-            .bind(id).bind(u).execute(pool).await.unwrap();
-    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO credentials(user_id,kind,label,secret_hash,security_version,scopes,expires_at)
+         VALUES ($1,'agent','Transport test',$2,1,$3,now()+interval '1 hour') RETURNING id",
+    )
+    .bind(u)
+    .bind(digest(bearer.as_bytes()))
+    .bind(scopes)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO credential_projects(credential_id,project_id) SELECT $1,id FROM projects WHERE owner_id=$2 AND NOT shared")
+        .bind(id).bind(u).execute(pool).await.unwrap();
     bearer
-}
-fn router(listener: TcpListener, app: axum::Router) -> JoinHandle<()> {
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
 }
 
 impl Site {
-    pub async fn token_id(&self, bearer: &str) -> Uuid {
-        sqlx::query_scalar("SELECT id FROM credentials WHERE secret_hash=$1")
-            .bind(digest(bearer.as_bytes()))
-            .fetch_one(&self.pg.runtime)
-            .await
-            .unwrap()
-    }
-
     pub async fn new() -> Self {
-        Self::with_broker(|router| router).await
-    }
-
-    pub async fn with_broker(layer: impl FnOnce(axum::Router) -> axum::Router) -> Self {
         let pg = postgres::Postgres::new().await;
-        sqlx::query("UPDATE site SET multi_user=true")
+        sqlx::query("UPDATE site SET multi_user=true, allow_api_tokens=true")
             .execute(&pg.owner)
             .await
             .unwrap();
@@ -69,36 +48,23 @@ impl Site {
             .execute(&pg.runtime)
             .await
             .unwrap();
-        let second_project: Uuid =
-            sqlx::query_scalar("SELECT id FROM projects WHERE owner_id=$1 AND NOT shared")
-                .bind(Uuid::from_u128(2))
-                .fetch_one(&pg.runtime)
-                .await
-                .unwrap();
         let full = ["browse", "source", "submit", "publish", "organize"];
-        let direct = credential(&pg.runtime, 1, "direct", &full).await;
-        let reader = credential(&pg.runtime, 1, "direct", &["browse"]).await;
-        let discovery = credential(&pg.runtime, 1, "broker", &[]).await;
-        let first = credential(&pg.runtime, 1, "broker", &full).await;
-        let second = credential(&pg.runtime, 2, "broker", &full).await;
+        let direct = credential(&pg.runtime, 1, &full).await;
+        let reader = credential(&pg.runtime, 1, &["browse"]).await;
         let public_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let managed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut cfg = Config::test();
         let public_addr: SocketAddr = public_listener.local_addr().unwrap();
-        let managed_addr = managed_listener.local_addr().unwrap();
         let public = format!("http://localhost:{}", public_addr.port());
-        let managed = format!("http://{managed_addr}");
         cfg.management_bind = public_addr;
         cfg.content_origin = "http://[::1]:3001".into();
         cfg.management_origin = public.clone();
-        cfg.broker_bind = Some(managed_addr);
-        cfg.broker_origin = Some(managed.clone());
         cfg.validate().unwrap();
         let app = App::test_config(pg.runtime.clone(), cfg);
-        let handles = vec![
-            router(public_listener, pages::server::management(app.clone())),
-            router(managed_listener, layer(pages::server::broker(app))),
-        ];
+        let server = tokio::spawn(async move {
+            axum::serve(public_listener, pages::server::management(app))
+                .await
+                .unwrap()
+        });
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(std::time::Duration::from_secs(15))
@@ -107,21 +73,16 @@ impl Site {
         Self {
             pg,
             public,
-            managed,
             direct,
             reader,
-            discovery,
-            first,
-            second,
-            second_project,
             client,
-            handles,
+            server,
         }
     }
 
-    pub fn rpc(&self, origin: &str, bearer: &str, request: Value) -> reqwest::RequestBuilder {
+    pub fn rpc(&self, bearer: &str, request: Value) -> reqwest::RequestBuilder {
         self.client
-            .post(format!("{origin}/mcp"))
+            .post(format!("{}/mcp", self.public))
             .bearer_auth(bearer)
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-11-25")
@@ -153,10 +114,8 @@ impl Site {
                 .header("origin", &self.public)
                 .json(&decision)
         };
-        for token in [&self.first, &self.direct] {
-            let response = req().bearer_auth(token).send().await.unwrap();
-            assert!(matches!(response.status().as_u16(), 401 | 403));
-        }
+        let response = req().bearer_auth(&self.direct).send().await.unwrap();
+        assert!(matches!(response.status().as_u16(), 401 | 403));
         req()
             .header("cookie", "__Host-pages=browser")
             .header("x-csrf-token", "csrf")
@@ -188,11 +147,7 @@ impl Site {
     }
     pub async fn mcp(&self, name: &str, input: Value) -> Value {
         let rpc = json!({"jsonrpc":"2.0","id":"call","method":"tools/call","params":{"name":name,"arguments":input}});
-        let response = self
-            .rpc(&self.public, &self.direct, rpc)
-            .send()
-            .await
-            .unwrap();
+        let response = self.rpc(&self.direct, rpc).send().await.unwrap();
         assert!(
             response.status().is_success(),
             "MCP {name} transport failed"
@@ -209,8 +164,6 @@ impl Site {
 }
 impl Drop for Site {
     fn drop(&mut self) {
-        for handle in &self.handles {
-            handle.abort()
-        }
+        self.server.abort()
     }
 }

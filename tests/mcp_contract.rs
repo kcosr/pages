@@ -74,7 +74,9 @@ fn typescript() -> String {
             "  {}: {{\n    input: {}\n    result: {}\n  }}",
             tool.name,
             ts(&tool.input_schema),
-            ts(&tool.output_schema)
+            // The browser calls the HTTP API, which throws on non-2xx errors.
+            // Only MCP returns failures in structuredContent.
+            ts(&tool.output_schema["anyOf"][0])
         )
         .unwrap();
         writeln!(
@@ -142,44 +144,17 @@ fn reviewed_contracts_and_client_are_current() {
 }
 
 #[test]
-fn connection_is_read_only_and_cannot_disclose_an_identity() {
-    let t = contracts::tool("check_connection").unwrap();
-    assert_eq!(t.method, "GET");
-    assert_eq!(t.path, "/connection");
-    assert_eq!(t.idempotency, "read");
-    assert!(!t.write && !t.destructive);
-    assert_eq!(t.credential_classes, ["direct_agent", "broker_agent"]);
-    let entries = pages::registry::describe();
-    let record = entries
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["name"] == t.name)
-        .unwrap();
-    assert_eq!(record["credentials"], json!(["direct", "broker"]));
-    assert_eq!(record["mode"], "Read");
-    assert_eq!(record["minimum_role"], "self");
-    let id = Uuid::new_v4();
-    t.validate(&json!({"token_id":id})).unwrap();
-    for invalid in [
-        json!({}),
-        json!({"token_id":"not-a-uuid"}),
-        json!({"token_id":null}),
-        json!({"token_id":id,"ingress":"broker"}),
-        json!({"token_id":id,"token":"not-a-secret"}),
-    ] {
-        assert!(t.validate(&invalid).is_err());
+fn human_authorization_stays_out_of_the_catalog() {
+    let credentials = ["session", "agent", "oauth"];
+    for tool in contracts::tools() {
+        assert_eq!(tool.credential_classes, credentials);
+        assert!(!tool.path.contains("/oauth/"));
     }
-    for ingress in ["broker", "direct"] {
-        assert!(t.valid_output(&json!({"verified":true,"ingress":ingress})));
-    }
-    for invalid in [
-        json!({"verified":true}),
-        json!({"verified":false,"ingress":"direct"}),
-        json!({"verified":true,"ingress":"discovery"}),
-        json!({"verified":true,"ingress":"broker","token_id":id}),
-    ] {
-        assert!(!t.valid_output(&invalid));
+    for record in pages::registry::describe().as_array().unwrap() {
+        if record["path"].as_str().unwrap().contains("/oauth/") {
+            assert!(record["tool"].is_null());
+            assert_eq!(record["credentials"], json!(["session"]));
+        }
     }
 }
 

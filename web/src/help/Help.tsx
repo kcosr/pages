@@ -1,6 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import Slugger from 'github-slugger'
+import { toString } from 'mdast-util-to-string'
+import type { Root } from 'mdast'
 import { BookOpen, ArrowLeft, Search, ZoomIn } from 'lucide-react'
 import { Dialog } from '../app/ui'
 
@@ -27,10 +30,34 @@ const articles = Object.entries(files)
   }))
   .sort((a, b) => Number(b.id === 'start') - Number(a.id === 'start') || a.title.localeCompare(b.title))
 
+// Match the guide checker, including suffixes on repeated headings.
+function headingIds() {
+  return (tree: Root) => {
+    const slugger = new Slugger()
+    for (const node of tree.children) {
+      if (node.type !== 'heading') continue
+      node.data = { ...node.data, hProperties: { id: slugger.slug(toString(node)), tabIndex: -1 } }
+    }
+  }
+}
+
 export default function Help() {
   const [q, setQuery] = useState('')
   const [zoom, setZoom] = useState<{ src: string; alt: string }>()
   const article = articles.find((a) => a.id === location.pathname.split('/')[2])
+  useEffect(() => {
+    // The browser may attempt its first fragment jump before the guide has loaded.
+    if (!article || !location.hash) return
+    let target
+    try {
+      target = document.getElementById(decodeURIComponent(location.hash.slice(1)))
+    } catch {
+      return
+    }
+    if (!target?.matches('.guide :is(h1,h2,h3,h4,h5,h6)')) return
+    target.scrollIntoView()
+    target.focus({ preventScroll: true })
+  }, [article])
   return (
     <main className="standalone">
       <div className="toolbar">
@@ -58,11 +85,12 @@ export default function Help() {
                 All articles
               </a>
               <Markdown
-                remarkPlugins={[remarkGfm]}
+                remarkPlugins={[remarkGfm, headingIds]}
                 components={{
                   a: ({ href, children }) => {
                     const match = /^(?:\.\/)?([a-z0-9_-]+)\.md(#.*)?$/i.exec(href ?? '')
                     if (match) return <a href={'/help/' + match[1] + (match[2] ?? '')}>{children}</a>
+                    if (href?.startsWith('#')) return <a href={href}>{children}</a>
                     if (href?.startsWith('https://'))
                       return (
                         <a href={href} rel="noreferrer" target="_blank">

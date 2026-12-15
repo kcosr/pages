@@ -47,7 +47,7 @@ async fn snapshot(db: &mut PgConnection, op: &str, id: Option<Uuid>) -> Result<S
     };
     let settings = match op {
         "set_settings" => "SELECT jsonb_build_object('index_text',index_text,'allow_empty_trash',allow_empty_trash,
-            'direct_agents',direct_agents,'public_links',public_links) FROM site",
+            'allow_api_tokens',allow_api_tokens,'public_links',public_links) FROM site",
         "set_publishing_policy" => "SELECT jsonb_build_object('review_new',review_new,'review_updates',review_updates)
             FROM site",
         "create_user" | "update_user" | "password" =>
@@ -60,7 +60,7 @@ async fn snapshot(db: &mut PgConnection, op: &str, id: Option<Uuid>) -> Result<S
         "create_link" | "revoke_link" => "SELECT jsonb_build_object('restricted',restricted,
             'snapshot_no',snapshot_no,'expires_at',expires_at,'revoked',revoked_at IS NOT NULL)
             FROM share_links WHERE id=$1",
-        "create_token" | "revoke_token" => "SELECT jsonb_build_object('kind',kind,'ingress',ingress,
+        "create_token" | "revoke_token" => "SELECT jsonb_build_object('kind',kind,
             'revoked',revoked_at IS NOT NULL,'revocation_reason',revocation_reason,'expires_at',expires_at)
             FROM credentials WHERE id=$1",
         _ => "",

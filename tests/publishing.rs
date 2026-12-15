@@ -30,7 +30,7 @@ async fn signed(app: &App, bearer: Option<&str>) -> Actor {
     } else {
         headers.insert(header::COOKIE, "__Host-pages=browser".parse().unwrap());
     }
-    auth::authenticate(app, &headers, false, false)
+    auth::authenticate(app, &headers, false, "/api/v1")
         .await
         .unwrap()
 }
@@ -41,7 +41,7 @@ fn id(n: u128) -> Uuid {
 
 async fn setup() -> (fixture::Postgres, App, Actor, Actor) {
     let pg = fixture::Postgres::new().await;
-    sqlx::query("UPDATE site SET multi_user=true,index_text=true")
+    sqlx::query("UPDATE site SET multi_user=true,index_text=true,allow_api_tokens=true")
         .execute(&pg.owner)
         .await
         .unwrap();
@@ -119,7 +119,7 @@ async fn secondary(app: &App) -> Actor {
         header::COOKIE,
         cookie.split_once(';').unwrap().0.parse().unwrap(),
     );
-    auth::authenticate(app, &headers, false, false)
+    auth::authenticate(app, &headers, false, "/api/v1")
         .await
         .unwrap()
 }

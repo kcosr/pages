@@ -32,15 +32,12 @@ pub struct Tool {
 
 impl Tool {
     pub fn visible_to(&self, actor: &Actor) -> bool {
-        if actor.discovery {
-            // A catalog import can inspect every schema, never invoke it.
-            return true;
-        }
-        let class = match (actor.session, actor.ingress.as_deref()) {
-            (true, _) => "session",
-            (false, Some("direct")) => "direct_agent",
-            (false, Some("broker")) => "broker_agent",
-            _ => return false,
+        let class = if actor.session {
+            "session"
+        } else if actor.oauth.is_some() {
+            "oauth"
+        } else {
+            "agent"
         };
         self.credential_classes.contains(&class)
             && self
@@ -70,7 +67,7 @@ macro_rules! entry {
         let method = stringify!($method);
         let write = method != "GET";
         let input_schema = $input;
-        let output_schema = $output;
+        let output_schema = output::wire($output);
         Tool {
             name: stringify!($name),
             method,
@@ -81,7 +78,7 @@ macro_rules! entry {
             write,
             // These can replace a live package if policy permits immediately.
             destructive: matches!(stringify!($name), "update_page" | "restore_revision"),
-            credential_classes: &["session", "direct_agent", "broker_agent"],
+            credential_classes: &["session", "agent", "oauth"],
             idempotency: match method {
                 "GET" => "read",
                 "PUT" => "upload_id+index",
@@ -102,19 +99,6 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     use input::*;
     use output as out;
     vec![
-        Tool {
-            credential_classes: &["direct_agent", "broker_agent"],
-            ..entry!(
-                check_connection,
-                GET,
-                "/connection",
-                "browse|source|submit|publish|publish_shared|organize",
-                "self",
-                schema::<CheckConnection>(),
-                out::connection(),
-                "Verify that this request used the expected personal agent credential. Supply its public token UUID, never its secret."
-            )
-        },
         entry!(
             list_projects,
             GET,
@@ -284,11 +268,10 @@ pub fn tool(name: &str) -> Option<&'static Tool> {
     tools().iter().find(|t| t.name == name)
 }
 pub fn snapshot() -> Value {
-    json!({"version":1,"credentials":["session","direct_agent","broker_agent"],"operations":tools()})
+    json!({"version":1,"credentials":["session","agent","oauth"],"operations":tools()})
 }
 
-/// Keep machine-readable status in structuredContent, never infer it from a
-/// broker receipt or the mere success of a transport.
+/// A successful submission may still need review.
 pub fn summary(data: &Value) -> String {
     match data["status"].as_str() {
         Some("pending") => "Draft submitted. Open the review URL to publish.".to_owned(),
@@ -296,12 +279,6 @@ pub fn summary(data: &Value) -> String {
         Some("rejected") => "Draft rejected.".to_owned(),
         Some("superseded") => "Draft superseded.".to_owned(),
         Some("removed") => "Removed.".to_owned(),
-        _ if data["verified"] == true && data["ingress"] == "broker" => {
-            "Personal agent credential verified through Broker.".to_owned()
-        }
-        _ if data["verified"] == true && data["ingress"] == "direct" => {
-            "Personal agent credential verified through the direct route.".to_owned()
-        }
         _ if data["items"].is_array() => {
             format!("{} results.", data["items"].as_array().unwrap().len())
         }

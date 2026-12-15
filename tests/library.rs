@@ -17,19 +17,18 @@ fn person(who: u128) -> Actor {
         user_id: id(who),
         credential_id: if who == 1 { id(4) } else { id(17) },
         session: true,
-        ingress: None,
+        oauth: None,
         multi_user: true,
         admin: who == 1,
         scopes: Vec::new(),
         projects: Vec::new(),
-        discovery: false,
         login_at: Utc::now(),
     }
 }
 
 async fn setup() -> (Postgres, App) {
     let pg = Postgres::new().await;
-    sqlx::query("UPDATE site SET multi_user=true,index_text=true")
+    sqlx::query("UPDATE site SET multi_user=true,index_text=true,allow_api_tokens=true")
         .execute(&pg.owner)
         .await
         .unwrap();
@@ -643,7 +642,6 @@ async fn index_tracks_human_publication_and_excludes_private_proposals() {
     let sam = person(2);
     let agent = Actor {
         session: false,
-        ingress: Some("direct".into()),
         credential_id: id(5),
         scopes: ["browse", "submit", "publish"].map(str::to_owned).to_vec(),
         projects: vec![id(6)],
@@ -867,7 +865,6 @@ async fn owner_can_trash_and_restore_closed_unpublished_work_without_reserving_a
     let agent = Actor {
         session: false,
         credential_id: id(5),
-        ingress: Some("direct".into()),
         projects: vec![id(6)],
         scopes: vec!["submit".into()],
         ..ada.clone()
@@ -957,7 +954,6 @@ async fn withdrawn_heads_allow_browser_history_for_contributors_only() {
     assert!(!actions.contains(&json!("view")));
     let machine = Actor {
         session: false,
-        ingress: Some("direct".into()),
         projects: vec![id(6)],
         scopes: vec!["browse".into(), "source".into()],
         ..ada

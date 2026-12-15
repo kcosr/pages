@@ -96,6 +96,8 @@ async function pilot() {
       }}
     }
     owner=await login('the recovery administrator',false)
+    step('Verify API tokens are enabled on this isolated installation')
+    ensure(owner.session.allow_api_tokens===true)
     const directory=async mode=>{
       const state=await owner.api('/admin/directory')
       ensure(state.tenant_id===tenant && state.client_id===client && state.source===mode)
@@ -128,7 +130,7 @@ async function pilot() {
     ensure(link.url.startsWith(origin+'/s#'))
     const redeem=async actor=>(await actor.call('/links/redeem',{secret:link.url.split('#')[1]})).status
     ensure(await redeem(first)===200 && await redeem(member)===200)
-    token=await member.api('/account/tokens',{operation_id:randomUUID(),ingress:'direct',label:'Entra pilot acceptance',
+    token=await member.api('/account/tokens',{operation_id:randomUUID(),label:'Entra pilot acceptance',
       project_ids:[project],scopes:['browse'],expires_days:1})
     const unattended=()=>fetch(agent,'/projects',undefined,{Authorization:'Bearer '+token.secret})
     const seesProject=data=>data.items.some(p=>p.id===project)

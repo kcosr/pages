@@ -27,10 +27,6 @@ echo 'Locked manifests, binary, migrations and embedded files (SHA-256)'
 sha256sum Cargo.toml Cargo.lock web/package.json web/package-lock.json "$binary" migrations/*.sql
 find web/dist -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
 echo "Bundle manifest $(find web/dist -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
-if [[ -v PAGES_TEST_BROKER_BIN ]]; then
-  echo 'Test-only managed executables (SHA-256)'
-  sha256sum "$PAGES_TEST_BROKER_BIN"/{agent-access,agent-access-broker}
-fi
 if command -v readelf >/dev/null; then
   echo 'Runtime libraries'
   readelf -d "$binary" | grep NEEDED

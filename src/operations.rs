@@ -51,7 +51,10 @@ pub async fn guard(
     })
     .fetch_one(&mut *db)
     .await?;
-    let exclusive = matches!(spec.name, "start_upload" | "password" | "revoke_token");
+    let exclusive = matches!(
+        spec.name,
+        "start_upload" | "password" | "revoke_token" | "disconnect"
+    );
     let mut users = vec![a.user_id];
     let mut creds = vec![a.credential_id];
     if matches!(spec.name, "publish" | "reject") {
@@ -182,6 +185,7 @@ async fn record(
     let map = safe.as_object_mut().ok_or_else(Error::internal)?;
     for sensitive in [
         "secret",
+        "client_secret",
         "token",
         "ticket",
         "url",
@@ -211,8 +215,13 @@ async fn record(
     sqlx::query("INSERT INTO receipts(user_id,credential_id,operation_id,project_id,item_id,submission_id,request_hash,action,result)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
         .bind(a.user_id).bind(a.credential_id).bind(key).bind(project).bind(item).bind(submission).bind(fingerprint).bind(op).bind(&safe).execute(&mut *db).await?;
-    let mut details = json!({"ingress":a.ingress.as_deref().unwrap_or("browser")});
+    let mut details = json!({"authentication":if a.session {"session"} else if a.oauth.is_some() {"oauth"} else {"agent"}});
+    if let Some(client) = &a.oauth {
+        details["client_id"] = json!(client);
+    }
     for field in [
+        "client_id",
+        "enabled",
         "status",
         "id",
         "published_revision",
@@ -239,7 +248,7 @@ async fn record(
         "public_links",
         "allow_empty_trash",
         "index_text",
-        "direct_agents",
+        "allow_api_tokens",
         "revoked",
     ] {
         if let Some(val) = safe.get(field) {
@@ -432,16 +441,6 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
     {
         return Err(Error::forbidden());
     }
-    if op == "check_connection" {
-        // guard rechecked this credential and its ingress. Never look up the
-        // supplied ID, which could refer to another person's token.
-        let expected: Uuid = parse(&input["token_id"])?;
-        if expected != a.credential_id {
-            return Err(Error::forbidden());
-        }
-        tx.rollback().await?;
-        return Ok(json!({"verified":true,"ingress":a.ingress}));
-    }
     if op == "get_operation" {
         let result = lookup(&mut tx, a, parse(&input["operation_id"])?, None).await;
         tx.rollback().await?;
@@ -469,6 +468,7 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
             ))
             .await?
         }
+        Domain::OAuth => Box::pin(crate::oauth::manage(db, a, op, &input)).await?,
         Domain::Recovery => crate::recovery::run(db, a, op, &input).await?,
         Domain::Diagnostics => crate::monitor::diagnostics(app, db, a, &input).await?,
         Domain::Account if spec.access == Access::TeamAdmin => {

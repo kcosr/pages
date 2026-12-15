@@ -19,7 +19,7 @@ CREATE DOMAIN hash32 AS bytea CHECK (octet_length(VALUE) = 32);
 CREATE TYPE principal_kind AS ENUM ('user', 'group');
 CREATE TYPE grant_role AS ENUM ('viewer', 'contributor', 'manager');
 CREATE TYPE item_kind AS ENUM ('folder', 'page');
-CREATE TYPE credential_kind AS ENUM ('session', 'agent', 'discovery');
+CREATE TYPE credential_kind AS ENUM ('session', 'agent', 'oauth');
 CREATE TYPE decision AS ENUM ('working', 'pending', 'published', 'rejected', 'superseded');
 
 -- Lock this singleton before project locks. Configuration contains no secrets.
@@ -29,7 +29,7 @@ CREATE TABLE site (
     review_new boolean NOT NULL DEFAULT false,
     review_updates boolean NOT NULL DEFAULT true,
     public_links boolean NOT NULL DEFAULT false,
-    direct_agents boolean NOT NULL DEFAULT true,
+    allow_api_tokens boolean NOT NULL DEFAULT false,
     index_text boolean NOT NULL DEFAULT false,
     index_generation bigint NOT NULL DEFAULT 1 CHECK (index_generation > 0),
     allow_empty_trash boolean NOT NULL DEFAULT false,

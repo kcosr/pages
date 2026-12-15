@@ -5,7 +5,7 @@ SET LOCAL search_path = pages;
 DO $deployment$
 BEGIN
     IF NOT EXISTS (
-        SELECT FROM site WHERE NOT multi_user AND NOT public_links
+        SELECT FROM site WHERE NOT multi_user AND NOT public_links AND NOT allow_api_tokens
         AND NOT microsoft_enabled AND NOT directory_enabled
         AND tenant_id IS NULL AND client_id IS NULL
     ) THEN
@@ -177,20 +177,20 @@ BEGIN
         RAISE EXCEPTION 'A package without an entry file was accepted';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
-    INSERT INTO credentials (id, user_id, kind, label, secret_hash, security_version, scopes, expires_at, ingress)
+    INSERT INTO credentials (id, user_id, kind, label, secret_hash, security_version, scopes, expires_at)
         VALUES (agent, person, 'agent', 'Test CLI', sha256('mock token'::bytea), 1,
-                ARRAY['submit','publish'], now() + interval '1 day', 'direct');
+                ARRAY['submit','publish'], now() + interval '1 day');
     INSERT INTO credential_projects (credential_id, project_id) VALUES (agent, library), (agent, other_library);
     BEGIN
-        INSERT INTO credentials (user_id, kind, label, secret_hash, security_version, scopes, expires_at, ingress)
+        INSERT INTO credentials (user_id, kind, label, secret_hash, security_version, scopes, expires_at)
             VALUES (person, 'agent', 'Incomplete authority', sha256('bad scope'::bytea), 1,
-                    ARRAY['submit','publish_shared'], now() + interval '1 day', 'broker');
+                    ARRAY['submit','publish_shared'], now() + interval '1 day');
         RAISE EXCEPTION 'Shared publishing was granted without publish';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
-    INSERT INTO credentials (id, user_id, kind, label, secret_hash, security_version, scopes, expires_at, ingress)
+    INSERT INTO credentials (id, user_id, kind, label, secret_hash, security_version, scopes, expires_at)
         VALUES (agent2, person, 'agent', 'Replacement', sha256('second'::bytea), 1,
-                ARRAY['submit','publish'], now() + interval '1 day', 'direct');
+                ARRAY['submit','publish'], now() + interval '1 day');
     INSERT INTO credential_projects (credential_id, project_id) VALUES (agent2, library);
     INSERT INTO credentials (id, user_id, kind, label, secret_hash, security_version, csrf_hash, expires_at)
         VALUES (browser, person, 'session', 'Test session', sha256('mock cookie'::bytea), 1,

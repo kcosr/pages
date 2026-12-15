@@ -156,7 +156,7 @@ async function addRecipient(form) {
 }
 
 async function share(page, recipient) {
-  // sharing.md. Verify both discovery and link-only access independently.
+  // sharing.md. Verify library visibility and link-only access independently.
   const form = dialog(page)
   step('grant Viewer and inspect Shared with me on a phone')
   await click(page, 'Share')
@@ -177,7 +177,7 @@ async function share(page, recipient) {
   await expect(dialog(recipient)).toContainText(/viewer/i)
   await recipient.keyboard.press('Escape')
 
-  step('remove the direct grant and verify loss of discovery')
+  step('remove the direct grant and check library visibility')
   await click(page, 'Share')
   await click(form, /Remove.*Ravi/)
   await click(form, 'Save access')

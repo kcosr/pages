@@ -4,8 +4,9 @@ import { mutate } from '../app/api'
 import { useApp } from '../app/model'
 import { Dialog, ErrorNotice, HelpLink, IconButton, useAction, useRead } from '../app/ui'
 import { Activity } from './Activity'
-import { Toggle } from './Account'
+import { Toggle } from './Permissions'
 import Microsoft from './Microsoft'
+import OAuthClients from './OAuthClients'
 import { Picker, type Principal } from './Sharing'
 import './access.css'
 
@@ -13,14 +14,14 @@ type Policy = { policy_version: number; review_new: boolean; review_updates: boo
 type Site = {
   access_version: number
   public_links: boolean
-  direct_agents: boolean
+  allow_api_tokens: boolean
   index_text: boolean
   allow_empty_trash: boolean
   index_count: number
   index_total: number
   index_errors: number
   active_public_links: number
-  active_direct_tokens: number
+  active_api_tokens: number
 }
 type User = {
   id: string
@@ -96,12 +97,16 @@ function SiteSettings({ site, done, reload }: { site: Site; done: () => void; re
         ' active public link' +
         (site.active_public_links === 1 ? '' : 's') +
         '.',
-    site.direct_agents &&
-      !values.direct_agents &&
-      'Block direct connections for ' +
-        site.active_direct_tokens +
-        ' active token' +
-        (site.active_direct_tokens === 1 ? '' : 's') +
+    site.allow_api_tokens &&
+      !values.allow_api_tokens &&
+      'Block ' + site.active_api_tokens + ' active API token' + (site.active_api_tokens === 1 ? '' : 's') + '.',
+    !site.allow_api_tokens &&
+      values.allow_api_tokens &&
+      site.active_api_tokens > 0 &&
+      'Restore access for ' +
+        site.active_api_tokens +
+        ' unexpired API token' +
+        (site.active_api_tokens === 1 ? '' : 's') +
         '.',
   ].filter(Boolean)
   const task = useAction()
@@ -112,10 +117,10 @@ function SiteSettings({ site, done, reload }: { site: Site; done: () => void; re
         e.preventDefault()
         void task.run(async () => {
           if (effects.length && !window.confirm(effects.join('\n') + '\nSave these changes?')) return
-          const { access_version, public_links, direct_agents, index_text, allow_empty_trash } = values
+          const { access_version, public_links, allow_api_tokens, index_text, allow_empty_trash } = values
           await mutate(
             '/admin/settings',
-            { access_version, public_links, direct_agents, index_text, allow_empty_trash },
+            { access_version, public_links, allow_api_tokens, index_text, allow_empty_trash },
             'PUT',
           )
           done()
@@ -123,10 +128,14 @@ function SiteSettings({ site, done, reload }: { site: Site; done: () => void; re
       }}
     >
       <h2>Site settings</h2>
-      <Toggle checked={values.direct_agents} onChange={(direct_agents) => set({ ...values, direct_agents })}>
-        Allow direct agent connections
+      <Toggle
+        checked={values.allow_api_tokens}
+        onChange={(allow_api_tokens) => set({ ...values, allow_api_tokens })}
+      >
+        Allow API tokens
         <small>
-          When off, agents must connect through Broker. Active direct tokens · {site.active_direct_tokens}
+          Users can create and use manual tokens. Turning this off suspends them. OAuth connections stay available.{' '}
+          {site.allow_api_tokens ? 'Active' : 'Suspended'} API tokens · {site.active_api_tokens}
         </small>
       </Toggle>
       <Toggle checked={values.public_links} onChange={(public_links) => set({ ...values, public_links })}>
@@ -180,7 +189,6 @@ type ServiceStatus = {
   migration: number
   required_migration: number
   database_ready: boolean
-  broker_listener: boolean
   microsoft: 'off' | 'claims' | 'graph' | 'configuration_required'
   graph_failures: number
 }
@@ -219,8 +227,6 @@ function Diagnostics() {
               <dd>
                 {data.migration} installed · {data.required_migration} required
               </dd>
-              <dt>Broker listener</dt>
-              <dd>{data.broker_listener ? 'Configured' : 'Off'}</dd>
               {session.multi_user && (
                 <>
                   <dt>Microsoft Entra</dt>
@@ -234,10 +240,7 @@ function Diagnostics() {
                 </>
               )}
             </dl>
-            <small>
-              These checks use local configuration and database state. To verify a managed connection, open Account
-              and tokens and choose Test connection for your Broker token.
-            </small>
+            <small>These checks reflect the current server’s configuration and database state.</small>
           </>
         ))}
     </section>
@@ -790,6 +793,7 @@ export default function Admin() {
   const { session, go, route } = useApp()
   const sections = [
     ['publishing', 'Publishing', Settings],
+    ['oauth', 'OAuth clients', OAuthClients],
     ...(session.multi_user
       ? ([
           ['users', 'Users', Users],
@@ -806,7 +810,7 @@ export default function Admin() {
   return (
     <div className="sheet narrow stack">
       <h1>Settings</h1>
-      <nav className="row wrap tabs" aria-label="Settings">
+      <nav className={'row wrap tabs' + (session.multi_user ? ' team-tabs' : '')} aria-label="Settings">
         {sections.map(([id, title]) => (
           <button key={id} aria-pressed={id === (route.id || 'publishing')} onClick={() => go('/admin/' + id)}>
             {title}

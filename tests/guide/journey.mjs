@@ -79,6 +79,21 @@ try {
     await helper.getByRole('dialog').waitFor({ state: 'detached' })
     assert.equal(await helper.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, id)
   }
+  // Section links must land on the intended text, including after navigating
+  // from a different article in a narrow Help window.
+  await helper.goto(origin + '/help/oauth')
+  for (const [label, target] of [
+    ['register an app', 'register-an-app'],
+    ['allow API tokens', 'create-a-manual-api-token'],
+  ]) {
+    await helper.getByRole('link', { name: label, exact: true }).click()
+    await helper.waitForFunction((id) => {
+      const heading = document.getElementById(id)
+      if (location.hash !== '#' + id || !heading) return false
+      const { top, bottom } = heading.getBoundingClientRect()
+      return top >= 0 && bottom <= innerHeight
+    }, target)
+  }
   await helper.close()
   assert.equal(await child.evaluate(() => window.scrollY), scroll)
   const page_id = (

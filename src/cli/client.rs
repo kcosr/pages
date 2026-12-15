@@ -2,76 +2,55 @@ use crate::{
     Error, Result,
     contracts::{self, Tool},
 };
-use clap::{Args, ValueEnum};
+use clap::Args;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Deserialize, ValueEnum, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Via {
-    #[default]
-    Direct,
-    Broker,
+#[derive(Args)]
+pub struct Endpoint {
+    /// Management origin, e.g. https://pages.example.org. HTTP is allowed on loopback.
+    #[arg(long, env = "PAGES_URL", value_name = "ORIGIN")]
+    url: Option<String>,
+    /// TOML settings file with url, optional project and optional static token_file.
+    #[arg(long, env = "PAGES_PROFILE", value_name = "FILE")]
+    profile: Option<PathBuf>,
+    /// Print exactly one JSON value to standard output on success.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Args)]
 pub struct Connection {
-    /// Management origin for direct access. Requires HTTPS outside loopback.
-    #[arg(long, env = "PAGES_URL")]
-    url: Option<String>,
-    /// TOML client settings. Keep raw credentials in separate files.
-    #[arg(long, env = "PAGES_PROFILE")]
-    profile: Option<PathBuf>,
-    /// Read a Pages bearer from a private file instead of PAGES_TOKEN.
-    #[arg(long, env = "PAGES_TOKEN_FILE")]
+    #[command(flatten)]
+    pub endpoint: Endpoint,
+    /// A private API token file or PAGES_TOKEN overrides the saved login. Use only one.
+    #[arg(long, env = "PAGES_TOKEN_FILE", value_name = "FILE")]
     token_file: Option<PathBuf>,
-    /// Broker mode uses agent-access credentials exclusively.
-    #[arg(long, env = "PAGES_VIA", value_enum)]
-    via: Option<Via>,
-    /// agent-access configuration with Broker connection and identity settings.
-    #[arg(long, env = "PAGES_BROKER_CONFIG")]
-    broker_config: Option<PathBuf>,
-    /// Print exactly one JSON value to standard output.
-    #[arg(long)]
-    pub json: bool,
 }
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
     url: Option<String>,
     token_file: Option<PathBuf>,
     project: Option<Uuid>,
-    via: Option<Via>,
-    #[serde(default)]
-    broker: Broker,
 }
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Broker {
-    pub config: Option<PathBuf>,
-    pub service: Option<String>,
-    #[serde(default)]
-    pub actions: BTreeMap<String, String>,
-}
-struct Direct {
-    url: String,
+
+pub(super) struct Client {
+    pub project: Option<Uuid>,
+    pub url: String,
     client: reqwest::Client,
     token: String,
 }
-enum Transport {
-    Direct(Direct),
-    Broker(Broker),
-}
-pub(super) struct Client {
-    pub project: Option<Uuid>,
-    transport: Transport,
+
+pub(super) fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 4096 && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn private_token(path: &Path) -> Result<String> {
@@ -102,8 +81,8 @@ fn private_token(path: &Path) -> Result<String> {
     Ok(token.trim().to_owned())
 }
 
-impl Connection {
-    pub(super) fn connect(self) -> Result<Client> {
+impl Endpoint {
+    fn resolve(self) -> Result<(String, Profile)> {
         let mut profile = if let Some(path) = self.profile {
             let s = std::fs::read_to_string(path)?;
             toml::from_str::<Profile>(&s)
@@ -111,74 +90,81 @@ impl Connection {
         } else {
             Profile::default()
         };
-        let transport = match self.via.or(profile.via).unwrap_or_default() {
-            Via::Direct => {
-                if self.broker_config.is_some() {
-                    return Err(Error::bad("Use --via broker with --broker-config."));
-                }
-                let url = self.url.or(profile.url).ok_or_else(|| {
-                    Error::bad("Set PAGES_URL or --url to the Pages management origin.")
-                })?;
-                let parsed =
-                    url::Url::parse(&url).map_err(|_| Error::bad("Invalid management origin."))?;
-                let local = match parsed.host() {
-                    Some(url::Host::Domain("localhost")) => true,
-                    Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-                    Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-                    _ => false,
-                };
-                if !(parsed.scheme() == "https" || (parsed.scheme() == "http" && local))
-                    || parsed.host_str().is_none()
-                    || parsed.path() != "/"
-                    || parsed.query().is_some()
-                    || parsed.fragment().is_some()
-                    || !parsed.username().is_empty()
-                    || parsed.password().is_some()
-                {
-                    return Err(Error::bad(
-                        "Use an HTTPS management origin without credentials, paths or query parameters. HTTP is available on loopback only.",
-                    ));
-                }
-                let token = if let Some(path) = self.token_file.or(profile.token_file) {
-                    private_token(&path)?
-                } else {
-                    std::env::var("PAGES_TOKEN").map_err(|_| {
-                        Error::bad("Set PAGES_TOKEN or --token-file to a scoped Pages credential.")
-                    })?
-                };
-                if token.is_empty()
-                    || token.len() > 4096
-                    || !token.bytes().all(|c| c.is_ascii_graphic())
-                {
-                    return Err(Error::bad("Check the Pages credential."));
-                }
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(90))
-                    .connect_timeout(Duration::from_secs(10))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .retry(reqwest::retry::never())
-                    .build()
-                    .map_err(|_| Error::internal())?;
-                Transport::Direct(Direct {
-                    client,
-                    url: parsed.origin().ascii_serialization(),
-                    token,
-                })
-            }
-            Via::Broker => {
-                if self.url.is_some() || self.token_file.is_some() {
-                    return Err(Error::bad(
-                        "Use only Broker connection settings with --via broker.",
-                    ));
-                }
-                profile.broker.config = self.broker_config.or(profile.broker.config);
-                profile.broker.validate()?;
-                Transport::Broker(profile.broker)
-            }
+        let url = self
+            .url
+            .or(profile.url.take())
+            .ok_or_else(|| Error::bad("Set PAGES_URL or --url to the Pages management origin."))?;
+        let parsed = url::Url::parse(&url).map_err(|_| Error::bad("Invalid management origin."))?;
+        let local = match parsed.host() {
+            Some(url::Host::Domain("localhost")) => true,
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
         };
+        if !(parsed.scheme() == "https" || (parsed.scheme() == "http" && local))
+            || parsed.host_str().is_none()
+            || parsed.path() != "/"
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(Error::bad(
+                "Use an HTTPS management origin without credentials, paths or query parameters. HTTP is available on loopback only.",
+            ));
+        }
+        Ok((parsed.origin().ascii_serialization(), profile))
+    }
+
+    pub(super) fn oauth(self) -> Result<(reqwest::Client, String)> {
+        let (url, profile) = self.resolve()?;
+        if profile.token_file.is_some()
+            || std::env::var_os("PAGES_TOKEN").is_some()
+            || std::env::var_os("PAGES_TOKEN_FILE").is_some()
+        {
+            return Err(Error::bad(
+                "Login and logout manage OAuth connections. Unset PAGES_TOKEN and PAGES_TOKEN_FILE and omit token_file from the profile.",
+            ));
+        }
+        Ok((http_client()?, url))
+    }
+}
+
+fn http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(90))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|_| Error::internal())
+}
+
+impl Connection {
+    pub(super) async fn connect(self) -> Result<Client> {
+        let (url, profile) = self.endpoint.resolve()?;
+        let client = http_client()?;
+        let token = match (
+            self.token_file.or(profile.token_file),
+            std::env::var_os("PAGES_TOKEN"),
+        ) {
+            (Some(_), Some(_)) => {
+                return Err(Error::bad("Choose either PAGES_TOKEN or a token file."));
+            }
+            (Some(path), None) => private_token(&path)?,
+            (None, Some(raw)) => raw
+                .into_string()
+                .map_err(|_| Error::bad("Check PAGES_TOKEN."))?,
+            (None, None) => super::oauth::access_token(&client, &url).await?,
+        };
+        if !valid_token(&token) {
+            return Err(Error::bad("Check the Pages credential."));
+        }
         Ok(Client {
-            transport,
+            url,
             project: profile.project,
+            client,
+            token,
         })
     }
 }
@@ -215,7 +201,7 @@ pub(super) fn domain_error(value: &Value, status: u16) -> Error {
     Error::new(status, code, message)
 }
 
-impl Direct {
+impl Client {
     async fn send(&self, request: reqwest::RequestBuilder, write: bool) -> Result<Value> {
         let mut response = request
             .bearer_auth(&self.token)
@@ -242,7 +228,7 @@ impl Direct {
         }
         serde_json::from_slice(&bytes).map_err(|_| unavailable(write))
     }
-    async fn call(&self, tool: &Tool, mut input: Value) -> Result<Value> {
+    async fn invoke(&self, tool: &Tool, mut input: Value) -> Result<Value> {
         let (path, payload) = split(tool, &mut input)?;
         let url = format!("{}/api/v1{}", self.url, path);
         let request = match tool.method {
@@ -284,9 +270,6 @@ fn split<'a>(tool: &Tool, input: &'a mut Value) -> Result<(String, &'a mut Value
 }
 
 impl Client {
-    pub fn brokered(&self) -> bool {
-        matches!(self.transport, Transport::Broker(_))
-    }
     pub async fn call(&self, name: &str, input: Value) -> Result<Value> {
         self.request(name, input, true).await
     }
@@ -294,10 +277,7 @@ impl Client {
     pub async fn request(&self, name: &str, input: Value, can_recover: bool) -> Result<Value> {
         let tool = contracts::tool(name).ok_or_else(Error::internal)?;
         tool.validate(&input)?;
-        let result = match &self.transport {
-            Transport::Direct(http) => http.call(tool, input.clone()).await,
-            Transport::Broker(broker) => broker.call(tool, &input).await,
-        };
+        let result = self.invoke(tool, input.clone()).await;
         let result = match result {
             Err(e)
                 if can_recover
@@ -309,10 +289,7 @@ impl Client {
                 let id = input.get("operation_id").ok_or_else(Error::internal)?;
                 let data = json!({"operation_id":id});
                 let query = contracts::tool("get_operation").unwrap();
-                let lookup = match &self.transport {
-                    Transport::Direct(http) => http.call(query, data).await,
-                    Transport::Broker(broker) => broker.call(query, &data).await,
-                };
+                let lookup = self.invoke(query, data).await;
                 match lookup {
                     Ok(data)
                         if tool.valid_output(&data)
@@ -333,10 +310,7 @@ impl Client {
         Ok(result)
     }
     pub async fn upload(&self, upload: Uuid, data: Vec<u8>) -> Result<Value> {
-        let Transport::Direct(http) = &self.transport else {
-            return Err(Error::internal());
-        };
-        let path = format!("{}/api/v1/uploads/{upload}/bytes", http.url);
+        let path = format!("{}/api/v1/uploads/{upload}/bytes", self.url);
         let size = data.len();
         // The manifest and these immutable bytes come from the same bounded
         // read. A file changing during the request cannot swap package bytes.
@@ -344,7 +318,7 @@ impl Client {
         let parts = (0..size)
             .step_by(64 * 1024)
             .map(move |i| Ok::<_, std::io::Error>(body.slice(i..size.min(i + 64 * 1024))));
-        let request = http
+        let request = self
             .client
             .put(path)
             .header("content-type", "application/octet-stream")
@@ -352,6 +326,6 @@ impl Client {
             .body(reqwest::Body::wrap_stream(futures_util::stream::iter(
                 parts,
             )));
-        http.send(request, true).await
+        self.send(request, true).await
     }
 }

@@ -19,20 +19,19 @@ pub struct Actor {
     pub user_id: Uuid,
     pub credential_id: Uuid,
     pub session: bool,
-    pub ingress: Option<String>,
+    pub oauth: Option<String>,
     pub admin: bool,
     pub multi_user: bool,
     pub scopes: Vec<String>,
     pub projects: Vec<Uuid>,
-    pub discovery: bool,
     pub login_at: DateTime<Utc>,
 }
 impl Actor {
     pub fn has(&self, scope: &str) -> bool {
-        self.session || (!self.discovery && self.scopes.iter().any(|s| s == scope))
+        self.session || self.scopes.iter().any(|s| s == scope)
     }
     pub fn allows(&self, project: Uuid) -> bool {
-        self.session || (!self.discovery && self.projects.contains(&project))
+        self.session || self.projects.contains(&project)
     }
     pub fn require_session(&self) -> Result<()> {
         self.session.then_some(()).ok_or_else(Error::forbidden)
@@ -160,6 +159,7 @@ pub mod auth;
 pub mod microsoft;
 
 pub mod account;
+mod oauth;
 pub mod operations;
 pub mod registry;
 pub mod sharing;

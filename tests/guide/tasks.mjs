@@ -11,7 +11,8 @@ export const tasks = {
     'Sign out',
     'Save site settings',
     'Activity',
-    'Test connection',
+    'Allow API tokens',
+    'Copy',
     'Refresh diagnostics',
   ],
   publishing: [
@@ -56,7 +57,20 @@ export const tasks = {
     'Withdraw',
   ],
   editing: ['Edit source', 'New page', 'Replace file', 'Save draft', 'Preview', 'Request review'],
-  broker: ['Broker', 'token', 'Submit drafts', 'Test connection', 'check-connection', 'receipt', 'denied', 'retry'],
+  oauth: [
+    'OAuth clients',
+    'Register client',
+    'Redirect URI',
+    'Client ID',
+    'Submit drafts',
+    'Allow access',
+    'Deny access',
+    'Connected apps',
+    'Disconnect app',
+    'Disable client',
+    'receipt',
+    'retry',
+  ],
   teams: ['Users', 'New local user', 'Groups', 'New local group', 'Projects', 'Transfer'],
   sharing: ['Share', 'Library access', 'Shared with me', 'Restricted', 'Snapshot', 'Expiry', 'Revoke'],
   microsoft: [
@@ -69,4 +83,4 @@ export const tasks = {
   ],
   recovery: ['Trash', 'Restore', 'Transfer', 'Empty Trash', 'recovery'],
 }
-export const team = new Set(['teams', 'sharing', 'microsoft', 'recovery'])
+export const team = new Set(['oauth', 'teams', 'sharing', 'microsoft', 'recovery'])

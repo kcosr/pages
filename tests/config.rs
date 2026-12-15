@@ -66,7 +66,6 @@ fn production_proxy_keys_limits_and_environment_boundary() {
     let base = include_str!("../docs/operators/local.toml")
         .replace("http://localhost:3000", "https://pages.example.test")
         .replace("http://127.0.0.1:3001", "https://content.example.test");
-    let broker = "\nbroker_origin='https://private.example.test'\nbroker_bind='127.0.0.1:3005'\n";
     let cursor = pages::secret();
     let proxy = pages::secret();
     let database = "postgresql://pages_runtime@localhost/pages_test?sslmode=verify-full";
@@ -107,22 +106,4 @@ fn production_proxy_keys_limits_and_environment_boundary() {
         std::fs::write(&path, format!("{base}\n{invalid}")).unwrap();
         assert!(!tls().output().unwrap().status.success());
     }
-    std::fs::write(&path, format!("{base}{broker}")).unwrap();
-    assert!(!tls().output().unwrap().status.success());
-    assert!(
-        !tls()
-            .env("PAGES_BROKER_PROXY_KEY", &proxy)
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    assert!(
-        tls()
-            .env("PAGES_BROKER_PROXY_KEY", pages::secret())
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
 }

@@ -53,7 +53,7 @@ pub(crate) async fn diagnostics(
     Ok(json!({
         "version":env!("CARGO_PKG_VERSION"),"executable_sha256":digest,
         "migration":migration,"required_migration":crate::postgres::VERSION,
-        "database_ready":ready,"broker_listener":app.config.broker_bind.is_some(),
+        "database_ready":ready,
         "microsoft":microsoft,"graph_failures":failures
     }))
 }

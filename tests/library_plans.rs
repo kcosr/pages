@@ -47,12 +47,11 @@ async fn large_authorized_library_uses_title_and_body_indexes() {
         user_id: id(2),
         credential_id: id(17),
         session: true,
-        ingress: None,
+        oauth: None,
         multi_user: true,
         admin: false,
         scopes: vec![],
         projects: vec![],
-        discovery: false,
         login_at: chrono::Utc::now(),
     };
     let app = App::test(pg.runtime.clone());

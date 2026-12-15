@@ -6,15 +6,15 @@
 
 ## One stream and one finished application
 
-Implement the entire project in one continuous sequence from 01 through 16. The numbered changes are review boundaries. Completing personal publishing is an intermediate test. The project is complete when one build passes the full workflow in 16, including Microsoft Entra, managed agents, sharing, indexed content search, browser editing and recovery.
+Implement the entire project in one continuous sequence from 01 through 16. The numbered changes are review boundaries. Completing personal publishing is an intermediate test. The project is complete when one build passes the full workflow in 16, including Microsoft Entra, OAuth clients, sharing, indexed content search, browser editing and recovery.
 
-**One end-to-end story.** Kevin asks an agent to publish **Through Webb’s eyes** in **My pages / Field guides**. The agent returns a working private URL. Kevin reads the interactive article, filters titles and opens its folder from the breadcrumb. The agent submits an update. Kevin compares, previews and publishes it. The operator enables multiple users. Kevin shares the guide with a project, verifies what a colleague can find, edits it in the browser, and shares a snapshot. A Microsoft group change removes access. A managed agent updates the same page through Broker and sees a pending result. Kevin reviews the change, restores an earlier version, withdraws unsafe content, recovers from Trash and verifies the library after a database restore.
+**One end-to-end story.** Kevin asks an agent to publish **Through Webb’s eyes** in **My pages / Field guides**. The agent returns a working private URL. Kevin reads the interactive article, filters titles and opens its folder from the breadcrumb. The agent submits an update. Kevin compares, previews and publishes it. The operator enables multiple users. Kevin shares the guide with a project, verifies what a colleague can find, edits it in the browser, and shares a snapshot. A Microsoft group change removes access. Kevin grants an MCP client access to this project. Its update yields a pending result. Kevin reviews the change, restores an earlier version, withdraws unsafe content, recovers from Trash and verifies the library after a database restore.
 
-**Complete in code, configurable in deployment.** Default to [single-user mode](design/access.md#single-user-mode) with one local owner. Multi-user mode adds teams and optional Microsoft integration using the same executable and schema. Broker is optional in both modes. Public links, body indexing and permanent removal have independent controls. Build, document and test each enabled and disabled path. A configuration switch is never a reason to omit implementation or tests.
+**Complete in code, configurable in deployment.** Default to [single-user mode](design/access.md#single-user-mode) with one local owner. Multi-user mode adds teams and optional Microsoft integration using the same executable and schema. OAuth is available in both modes. Personal API tokens start disabled. Public links, body indexing and permanent removal have independent controls. Build, document and test each enabled and disabled path. A configuration switch is never a reason to omit implementation or tests.
 
 ### Verification boundary agreed with Kevin
 
-On 15 December Kevin confirmed that this workspace has no live Microsoft test tenant. The deployment agent on the destination machine will run the live checks for 11 and 16 in [the Entra runbook](docs/operators/entra.md). Development acceptance here uses signed OIDC, a controlled Graph service and real Pages, PostgreSQL and Broker processes. Tenant consent, real users and deployment remain separate handoff items.
+On 15 December Kevin confirmed that this workspace has no live Microsoft test tenant. The deployment agent on the destination machine will run the live checks for 11 and 16 in [the Entra runbook](docs/operators/entra.md). Development acceptance here uses signed OIDC, a controlled Graph service and real Pages and PostgreSQL processes. Tenant consent, real users and deployment remain separate handoff items.
 
 ### Branch stack
 
@@ -33,7 +33,7 @@ The team worked concurrently against a shared service and integrated the modules
 | `pages/09-projects` | Shared projects, groups, inherited roles and administration | Multi-principal visibility tests |
 | `pages/10-links` | Restricted and public live and snapshot links | Revocation and forwarding tests |
 | `pages/11-entra` | Single-tenant OIDC, claims, Graph and offboarding | Signed fixtures and offline tenant procedure check |
-| `pages/12-broker` | Managed routing, real imported tools and CLI transport | Two identities, real package, denied route |
+| `pages/12-oauth` | OAuth for REST, MCP and the CLI, client administration and personal grants | Two accounts, both client types, restricted scopes, resource binding and revocation |
 | `pages/13-content-search` | Complete authorized title and text search | Backfill, invalidation and result isolation |
 | `pages/14-editor` | In-browser file editing, draft save, preview and publish | Multi-file edits, competing versions and reload |
 | `pages/15-lifecycle` | Cross-project transfer, owner recovery and controlled Empty Trash | Impact preview, rollback and retention checks |
@@ -45,7 +45,7 @@ The team worked concurrently against a shared service and integrated the modules
 
 1. After implementation is authorized, establish the repository and record the starting commit. Keep a single implementation log with branch, base SHA, tip SHA, migration range, exact checks, result and remaining integration evidence. Do not create independent implementations of shared contracts on parallel branches.
 2. At each tip run the affected checks and a cumulative clean build. Commit the coherent change locally and continue immediately. No separate go-ahead between numbered changes. If review changes an earlier contract, propagate the fix to descendants and rerun affected checks. Keep old and new request shapes out of the same API.
-3. Prepare the isolated Entra tenant, Broker test installation, browser certificates and PostgreSQL fixtures early. If an external dependency is unavailable, complete its signed or simulated contract tests, record the precise missing live check and continue the rest of the stream. Do not claim full integration acceptance while required live checks are missing.
+3. Prepare the isolated Entra tenant, browser certificates and PostgreSQL fixtures early. If an external dependency is unavailable, complete its signed or simulated contract tests, record the precise missing live check and continue the rest of the stream. Do not claim full integration acceptance while required live checks are missing.
 4. The user has authorized creating a **private GitHub repository** when the first push is ready. For a stacked review, target each change at its predecessor. For a single review, compare the accumulated tip with the original base. When merging is authorized, land from the bottom of the stack and verify each descendant against the merged base. Run the final suite from a clean checkout. Keep release publication, visibility changes and deployment separate from the private source handoff.
 
 ## Proposed repository and service
@@ -68,13 +68,13 @@ src/
   config.rs              settings validation, origins, secret references
   server.rs              listeners, readiness, shutdown, embedded UI
   contracts/             typed inputs, receipts, errors and schema generation
-  auth/                  local login, sessions, agent tokens, OIDC and Graph
+  auth/                  local login, sessions, OAuth, personal API tokens, OIDC and Graph
   access/                effective roles, audiences and action checks
   operations/            projects, tree, packages, review, search and sharing
   postgres/              connection pool, transactions, queries, migrations
   http/                  management API, auth callbacks, content host
   mcp/                   protocol lifecycle and tool projection
-  cli/                   file walker, direct HTTP and Broker clients
+  cli/                   file walker, REST client and browser-based OAuth login
   maintenance/           expiry, directory refresh and integrity checks
 migrations/              ordered SQL and runtime grants
 web/
@@ -92,7 +92,7 @@ docs/
   reference/             package, CLI, HTTP, MCP and configuration contracts
 ```
 
-Use a single Rust application package with a library of typed operations and one `pages` executable. Tokio and Axum host the service, SQLx accesses PostgreSQL, Clap parses commands, Serde defines wire types, and an HTTP client handles remote calls. Use a maintained OpenID Connect library and a reviewed TLS implementation. Select an MCP server library by demonstrating the pinned profile with Broker. Broker's stdio-only SDK feature selection is insufficient evidence for HTTP support.
+Use a single Rust application package with a library of typed operations and one `pages` executable. Tokio and Axum host the service, SQLx accesses PostgreSQL, Clap parses commands, Serde defines wire types, and an HTTP client handles remote calls. Use a maintained OpenID Connect library and a reviewed TLS implementation. Verify the pinned MCP profile over Streamable HTTP using authenticated tool calls and structured errors.
 
 **Dependency direction.** Web and CLI consume the HTTP contracts. HTTP and MCP parse, authenticate, construct an actor and call the same operation functions. Only those functions initiate business transactions. PostgreSQL queries take an explicit transaction or read snapshot. Keep permissions and policy out of React, CLI dispatch and MCP-specific handlers. Never import a sibling application's store or give agent clients database credentials.
 
@@ -112,13 +112,13 @@ Use a single Rust application package with a library of typed operations and one
 
 **Depends on** 01. **Outputs** are a migration runner, a role and privilege manifest, readiness checks, an isolated test instance and repeatable fixture data.
 
-Start from the [tested relational model](design/schema.sql) and include the [production schema details](design/interfaces.md#production-schema-details) at this step. Split the resulting definitions in dependency order. Preserve constraints and indexes while moving database provisioning and role setup into installation steps. The numbering below describes future migrations for a fresh product.
+Start from the [tested relational model](design/schema.sql) and include the [production schema details](design/interfaces.md#production-schema-details) at this step. Split the resulting definitions in dependency order. Preserve constraints and indexes while moving database provisioning and role setup into installation steps. The numbering below describes the initial migrations.
 
 | Order | Contents |
 | --- | --- |
 | 001 | Private schema, migration ledger and baseline verification, required `pg_trgm` check, types including editor working state, singleton settings including `multi_user` defaulting to false, search and retention controls and counters |
 | 002 | Principals, users, local and Entra groups, login flows, directory evidence, refresh scheduling, administrative versions and security state |
-| 003 | Projects including suspension, grants, tree, title indexes, recents, deferrable item and batch references, credentials and project scopes |
+| 003 | Projects including suspension, grants, tree, title indexes, recents, deferrable item and batch references, credentials, OAuth clients, consent requests, token rotation and project scopes |
 | 004 | Heads, blobs with creation time, manifests, seal guard, editor replacement lineage, working and pending decisions, withdrawal and deferrable publication cycles |
 | 005 | Links, recipients, tickets, text projection, uploads with target, transferable receipt references, operator recovery requests and audit |
 | 006 | Purge confirmations, constrained transfer, purge and blob collection routines, runtime privileges, restricted mutation columns, indexes and catalog verification baseline |
@@ -136,8 +136,8 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 - Implement `pages admin bootstrap` for an empty installation only. Serialize the check. Create the named administrator, Argon2id verifier and private personal project atomically. Supply secrets by prompt or protected file. Prevent first-visitor ownership and a second bootstrap.
 - Implement the [single-user controls and operator commands](design/interfaces.md#deployment-boundary), including password recovery. Open **My pages** directly. Return mode and allowed actions from the session. Enforce deployment restrictions in the common operation layer across all transports.
 - Implement the [session and credential lifecycle](design/access.md#sessions-and-agent-credentials). Issue the session and CSRF material after login. Expose only the current actor, mode, allowed actions and visible roots in the session response. Handle logout, expiry, password reset, token creation, display-once, rotation, revoke and last-use coalescing.
-- Define a single internal actor containing user ID, credential ID, credential class, authenticated ingress, project set and scopes. Populate it exclusively from the authentication boundary. Add one resource permission resolver returning allowed actions and their provenance. Model both personal and shared projects now. Expose personal provisioning at this point in the stack and add the shared-project screens in 09.
-- Implement normal session writes with origin and CSRF checks, agent bearer validation on API and MCP, and discovery credentials without execution. Security changes invalidate sessions and tokens at the next request. Redact secrets in every error path.
+- Define a single internal actor containing user ID, credential ID, credential class, allowed resource, project set and scopes. Populate it exclusively from the authentication boundary. Add one resource permission resolver returning allowed actions and their provenance. Model both personal and shared projects now. Expose personal provisioning at this point in the stack and add the shared-project screens in 09.
+- Implement session writes with origin and CSRF checks and bearer validation on API and MCP. Keep manual API tokens off by default. Verify that disabling `allow_api_tokens` prevents issuance and use, while individual revocation remains possible. Security changes invalidate sessions and tokens at the next request. Redact secrets in every error path.
 
 **Gate.** Race two bootstraps and verify exactly one owner and one private library. Test password recovery and revoked credentials. Exercise unauthenticated, wrong-host, mixed credentials, expired session, revoked token, post-logout, wrong-project, insufficient-scope and concurrent disable cases. An administrator who lacks a content role cannot read a private page.
 
@@ -191,7 +191,7 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 
 - Implement the chosen protocol lifecycle, authenticated capability discovery, origin checks, bounded JSON, schema validation and scoped tools. Bind each tool to its operation definition. Require its exact parameter names and output schema. No direct SQL in handlers.
 - Add small inline HTML and binary submissions, staged chunk transport for larger packages and scoped operation status lookup. Include a machine-readable distinction between pending and published, plus warnings and next action. Provide examples using environment references for secrets.
-- Generate one parity test per tool. Compare the normalized HTTP result, MCP result, resulting rows, effective permissions and audit events. Ensure HTTP cannot bypass a restriction applied to a tool. Verify that a schema-only token sees definitions but gets denied on every call.
+- Generate one parity test per tool. Compare the normalized HTTP result, MCP result, resulting rows, effective permissions and audit events. Ensure HTTP cannot bypass a restriction applied to a tool. A scoped token sees only allowed tool definitions. Test invocation of an undisclosed tool by name.
 
 **Gate.** With a real remote MCP client, publish, search, fetch source, update, review in the UI and observe the final state. Reject mixed credentials, a guessed human decision tool, an unsupported protocol, an inaccessible ID, a changed request under the same operation key and a replay after revocation.
 
@@ -221,24 +221,24 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 
 1. **Registration.** Prepare an isolated test tenant and Web registration, exact callback, certificate-based client authentication and tenant-specific discovery. Implement configuration versioning, safe return paths, browser-bound one-use flows, S256 PKCE, signature, issuer, audience, nonce and time validation. Follow the [registration and callback design](design/access.md#microsoft-entra-integration).
 2. **Account resolution.** Add administrator selection by verified object ID, pre-invitation, immutable tenant mapping and optional first sign-in through explicitly admitting groups. Provision one user and personal project under concurrent callbacks. Keep local membership and directory membership separate. Show source, expiry and access contributions.
-3. **Settings.** Implement the [Microsoft settings](design/access.md#microsoft-settings) with Broker's timing defaults and bounds. Verify single-user startup and operation without Microsoft credentials, prompts, callbacks, network calls or workers. In multi-user mode support local-only, Entra with sign-in groups and Entra with optional Graph. Reject Graph without Entra. Provide separate controls for sign-in group lifetime, Graph cadence, first-login provisioning, login timeout and pending flow cap. Never request `offline_access` or store or redeem a Microsoft user refresh token.
+3. **Settings.** Implement the [Microsoft settings](design/access.md#microsoft-settings) with the specified timing defaults and bounds. Verify single-user startup and operation without Microsoft credentials, prompts, callbacks, network calls or workers. In multi-user mode support local-only, Entra with sign-in groups and Entra with optional Graph. Reject Graph without Entra. Provide separate controls for sign-in group lifetime, Graph cadence, first-login provisioning, login timeout and pending flow cap. Never request `offline_access` or store or redeem a Microsoft user refresh token.
 4. **Graph off.** Resolve configured groups from the validated ID token at sign-in. Handle complete, empty, absent, overage and malformed evidence. Keep local and direct grants independent. Expired group-based admission or access requires a fresh Microsoft sign-in by the person, including when an agent encounters it. Show a sign-in link and preserve the operation ID.
 5. **Graph on.** Acquire application tokens on the server, ignore token groups and check mapped security groups in bounded batches alongside enabled-user status. Implement startup, periodic and manual refresh with one worker per identity and fenced results. Retain the last confirmed membership on transient errors. Block new grants without successful evidence. Show last success, next attempt, stale status and operator-safe errors.
 6. **Lifecycle.** Implement immediate disable, directory block, lost admission, re-admission, client or key rotation, deliberately audited recovery and private project suspension. Invalidate grants, tokens and login flows as specified. Exercise sign-out during refresh and a late response after disable.
 
 **Gate.** Use signed local OIDC fixtures and Graph responses for deterministic cases, including wrong tenant, callback replay, key rotation, clock skew, consent loss, overage and incomplete results. Test with a controlled clock at both timing boundaries. With Graph off, verify zero Graph calls, loss of expired group access, preservation of independent grants and restoration through a new sign-in. With Graph on, test scheduling, removal, failed refresh, recovery and stale responses after changing sources. Inspect the authorization request and token exchange in both modes for absence of offline access and user refresh grants. Verify local administrator recovery when Microsoft is unavailable. Under the [agreed verification boundary](#verification-boundary-agreed-with-kevin), the deployment agent separately exercises both modes with two real users, a nested group, removal, account disable, a restricted link and an unattended agent.
 
-## 12 · Integrate Agent Access Broker
+## 12 · OAuth
 
-**Depends on** 08 and 09. **Outputs** are a managed profile, a real imported MCP service, the CLI transport, per-user attribution and route enforcement.
+**Depends on** 08 and 09. **Outputs** are a Pages authorization server, public and confidential client registration, personal grants and CLI sign-in. Follow the [OAuth contract and runbook](docs/operators/oauth.md).
 
-- Run a disposable Broker with a pinned tested revision. Confirm import and authentication behavior on the chosen release. The reviewed PostgreSQL worktree is a source reference, not a deployment prerequisite. Keep credentials, databases, deployment identifiers and signing keys independent.
-- Configure the exact endpoint and separate discovery and personal execution tokens. Establish trusted Broker ingress. Review the proposed tool classifications and grants. Test invocation from the scoped Broker MCP endpoint, generic invocation and local stdio. Capture the accepted service and action mapping.
-- Build `pages publish --via broker` using the existing invocation CLI with bounded input files and argument arrays. Implement cleanup, chunk progress, deadlines, backoff and status recovery from unknown outcomes. Read the upstream receipt. Never translate mere Broker acceptance to a live publication.
-- Verify different users and project selections, removed tool grants, schema drift quarantine, revoked upstream credentials, caller denial, unavailable Broker, receipt continuity after token rotation and attempts to use a Broker credential directly. Confirm that disabling direct automation also closes the REST route.
-- Measure a single HTML page, the multi-image fixture and a near-limit package. If call volume is impractical, tune the permitted batch size against the actual Broker limits and repeat the near-limit transfer. Multiple bounded chunks must complete without manual intervention, a bypass or a separate Pages credential.
+- Serve authorization server metadata and the protected resource metadata for MCP and REST. Advertise the correct resource in authentication challenges. Bind each grant to one resource, a registered client, a person, explicit projects and requested scopes. Exercise requests for the wrong resource.
+- Register clients from an administrator session, require a recent login for changes and show confidential secrets once. Seed the public Pages CLI client. Require an approved callback, browser-bound consent, single-use codes and S256 PKCE for both client types. Test denial, mismatched callbacks, code replay and missing or incorrect verifiers.
+- Sign in locally or through configured Microsoft sign-in. Show the application, callback, current account and requested authority. Require explicit consent. Test two users, disjoint project selections, revoked membership, insufficient scopes, limited clients and attempts to approve a draft with an agent token.
+- Issue short-lived access tokens and rotating refresh tokens. Serialize refresh, revoke the grant on reuse and preserve the credential identity for active uploads. Test logout, disconnect, client disable during consent, re-enablement, expiry, user disable and password reset. Exercise cross-instance revocation.
+- Implement `pages login` and `pages logout` with a loopback callback, per-origin credential storage and safe retries. Verify account selection, discovery, a complete multi-file package, upload recovery after refresh and receipts after a lost reply. Exercise optional personal API tokens separately with the site setting on and off.
 
-**Gate.** A managed agent creates a private page, submits an update, cannot approve it, and can discover the eventual result. An unrelated user sees nothing. The agent never receives a Pages bearer. No request falls through to direct routing.
+**Gate.** A local owner authorizes the CLI and publishes a private package. An OAuth MCP client submits an update for human review and retrieves the result. A second user cannot access the first person’s private work. Disconnect prevents further use. Exercise the same authorization rules through REST.
 
 ## 13 · Finish indexed content search
 
@@ -290,7 +290,7 @@ Suspend grants and revoke links for a disabled personal owner. Preserve private 
 
 | Area | Implementation and verification |
 | --- | --- |
-| Configuration | Validate canonical management and content origins, listen addresses, trusted Broker ingress, database secret references, deployment keys, limits and optional provider configuration at startup. Document which changes require restart and which settings are stored versioned in PostgreSQL. |
+| Configuration | Validate canonical management and content origins, listen addresses, OAuth issuer and resource URLs, database secret references, deployment keys, limits and optional provider configuration at startup. Document which changes require restart and which settings are stored versioned in PostgreSQL. |
 | Multiple instances | Run two active instances against the same PostgreSQL database with matching origins, keys and policy configuration. Budget connections across pools. Alternate requests without sticky sessions. Test sign-in, upload, review, view renewal, revocation and loss of an instance during background work. |
 | Service lifecycle | Readiness requires a compatible writable database and valid local configuration. Liveness is independent. Fail closed on outages. Drain requests on shutdown. Never interpret client disconnection as proof of cancellation. |
 | Background work | Bound concurrency. Claim cleanup and directory work with transaction-scoped coordination or fenced observations. Handle restarts and duplicate workers. Automatically expire only transient state. Keep permanent removal behind the owner workflow. Track orphaned storage separately from retained page content. |
@@ -307,7 +307,7 @@ Suspend grants and revoke links for a disabled personal owner. Preserve private 
 | --- | --- |
 | Private update with concurrent decision and CLI retry | At most one new publication, immutable original receipt and a fresh status query. |
 | Pending creation in a shared folder | No live URL, result, count or blocked sibling name visible to other creators. Explicit publication checks name and audience. |
-| Shared-authority matrix | New and update policies apply to direct API, CLI, MCP and Broker. A standard token cannot publish to other people by choosing a new ID. |
+| Shared-authority matrix | New and update policies apply to REST, CLI and MCP across both credential types. A standard token cannot publish to other people by choosing a new ID. |
 | Private search | Results, breadcrumbs, counts, snippets, suggestions and cursors obey the same grants after removal, move and expiry. |
 | Active tool while navigating | Full available height, usable long scroll, retained application state across shell toggles, clear return from focus mode on keyboard and touch. |
 | Repeated restore and withdrawal | Restore creates a new number. An owner withdrawal blocks each publication that references the package and cannot be bypassed by a link. |
@@ -320,23 +320,22 @@ Run from an empty installation and then a populated baseline restored to an isol
 
 | Profile | Required evidence |
 | --- | --- |
-| Single user | One local owner, no directory or team administration, password recovery, direct CLI/HTTP/MCP publication, private browsing, interactive viewing, title and content search, browser edits, review, history, Trash and restore without external identity services |
+| Single user | One local owner, no directory or team administration, password recovery, CLI/HTTP/MCP publication, private browsing, interactive viewing, title and content search, browser edits, review, history, Trash and restore without external identity services |
 | Enable multiple users | Begin with a populated single-user library. Enable local team administration once across both instances. Verify private content, page URLs, history, working and pending drafts, existing links and token scopes are preserved. Confirm the new account gains nothing until explicitly granted access. |
 | Team | Local groups plus signed Entra fixtures with sign-in group claims and app-only Graph tested separately, two projects, restricted and public links, group removal, administrative policy changes, cross-project moves, offboarding and optional Empty Trash |
-| Managed | Broker-only agent ingress, direct bearer refused, two personal credentials, complete package transfer, same human review, revocation and outage behavior |
+| OAuth | CLI login and logout, public and confidential clients, two people, REST and MCP resource checks, grants, upload through refresh, revocation, optional API token controls |
 | Recovery | Restore database and keys independently, verify manifests, invalidate credentials and grants as prescribed, repeat the same publication and authorized viewing flow |
 
 **Completion requires all of the following**
 
-Neon and Claude Fable signed off on the implementation at `9935ed1ef8f5`. See the [development results](docs/reference/acceptance.md) and [review history](IMPLEMENTATION.md). The guide walkthrough ran with automation and two accounts. Human guide acceptance is still open. Deployment requires a separate decision.
+See the [development results](docs/reference/acceptance.md), [guide review](docs/reference/guide-review.md) and [implementation record](IMPLEMENTATION.md) for outcomes by revision. Deployment requires a separate decision.
 
-- [x] The final application includes every user-facing workflow in 01–15. Every exposed control and tool invokes the real operation. No mock data, unimplemented screens or pending integration branches.
-- [x] Installation, migration, clean build, database constraints, operation parity, authorization, search, browser interaction, signed Microsoft and real Broker checks pass at the same recorded revision. The live tenant exercise remains with the deployment agent under the agreement above.
-- [x] The final integrated run records configuration profiles, exact dependency versions, results, screenshots, failures and resolved defects without credentials or private user data.
-- [ ] The concise README leads to a verified quick start and focused guides. Every user-facing workflow has a walkthrough with annotated screenshots for its visual steps, text instructions, expected results and recovery guidance. The [guide acceptance checks](design/documentation.md#acceptance) pass.
-  - The quick start, annotated captures, offline Help, GitHub rendering and automated reader checks passed. A human walkthrough and review of the [59 flagged figures](docs/reference/guide-review.md) remain unrecorded.
-- [x] Operators have setup, upgrade, backup, restore, key rotation, access recovery and incident instructions. The CLI, HTTP, MCP and package reference matches the shipped contracts.
-- [x] A fresh operator can reproduce installation and the acceptance story using the documented artifacts. The verified application is ready for an authorized deployment decision.
+- The final application includes every user-facing workflow in 01–15. Every exposed control and tool invokes the real operation. No mock data, unimplemented screens or pending integration branches.
+- Installation, migration, clean build, database constraints, operation parity, authorization, search, browser interaction, signed Microsoft and OAuth checks pass at the same recorded revision. The live tenant exercise remains with the deployment agent under the agreement above.
+- The final integrated run records configuration profiles, exact dependency versions, results, screenshots, failures and resolved defects without credentials or private user data.
+- The concise README leads to a verified quick start and focused guides. Every user-facing workflow has a walkthrough with annotated screenshots for its visual steps, text instructions, expected results and recovery guidance. The [guide acceptance checks](design/documentation.md#acceptance) pass.
+- Operators have setup, upgrade, backup, restore, key rotation, access recovery and incident instructions. The CLI, HTTP, MCP and package reference matches the shipped contracts.
+- A fresh operator can reproduce installation and the acceptance story using the documented artifacts. The verified application is ready for an authorized deployment decision.
 
 ### Scope boundaries
 

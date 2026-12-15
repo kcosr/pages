@@ -126,7 +126,7 @@ fn tool_result(result: Result<Value>) -> CallToolResult {
         }
         Err(e) => {
             // JSON-RPC succeeds at the HTTP layer even for a rejected tool.
-            // Preserve the operation's status for direct and managed clients.
+            // Include a machine-readable error for clients that validate the tool schema.
             let error = json!({"error":{
                 "code":e.code, "message":e.message, "status":e.status.as_u16(),
                 "retryable":e.retryable, "request_id":Uuid::new_v4()
@@ -238,9 +238,7 @@ pub async fn handle(
                 return Ok(fault(id, -32602, "Unknown tool"));
             };
             let args = Value::Object(call.arguments.unwrap_or_default());
-            let result = if actor.discovery {
-                Err(Error::forbidden())
-            } else if let Err(err) = tool.validate(&args) {
+            let result = if let Err(err) = tool.validate(&args) {
                 Err(err)
             } else {
                 crate::execute(app, actor, tool.name, args).await

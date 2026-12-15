@@ -14,12 +14,6 @@ export RUST_TEST_THREADS=${RUST_TEST_THREADS:-4}
 unset PAGES_UI_SCENARIO PAGES_GUIDE_FILTER PAGES_CAPTURE PAGES_TEST_RELEASE
 profile=()
 if (( $# )); then
-  for tool in agent-access agent-access-broker; do
-    if [[ ! -v PAGES_TEST_BROKER_BIN || ! -x "$PAGES_TEST_BROKER_BIN/$tool" ]]; then
-      echo "Set PAGES_TEST_BROKER_BIN to the directory containing $tool." >&2
-      exit 2
-    fi
-  done
   export PAGES_TEST_RELEASE=1 PAGES_BROWSER_ENGINES=chromium,firefox,webkit
   profile=(--release)
 fi
@@ -39,7 +33,6 @@ for scenario in web team browser reader; do
   PAGES_UI_SCENARIO=$scenario cargo test --locked "${profile[@]}" --test live -- --nocapture
 done
 if (( $# )); then
-  PAGES_TEST_BROKER_BENCH=1 cargo test --release --locked --test broker_live -- --ignored --nocapture
   # Includes the CLI, SDK and browser journey, in addition to every annotated walk-through.
   npm run guide:capture --prefix web -- --check
   PAGES_PERF_BROWSER=1 PAGES_PERF_EXPLAIN=1 cargo test --locked --release --test performance -- --ignored --nocapture

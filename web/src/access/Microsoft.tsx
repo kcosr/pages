@@ -3,7 +3,7 @@ import { RefreshCw, Plus, X } from 'lucide-react'
 import { post, mutate } from '../app/api'
 import { useApp } from '../app/model'
 import { ErrorNotice, HelpLink, IconButton, shortDate, useAction, useRead } from '../app/ui'
-import { Toggle } from './Account'
+import { Toggle } from './Permissions'
 
 type Mapping = { object_id: string; display_name: string; enabled: boolean; allow_sign_in: boolean }
 type Settings = {

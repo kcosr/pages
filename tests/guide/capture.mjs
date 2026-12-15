@@ -199,7 +199,7 @@ async function scenario(browser, chapter, figure, sensitive) {
   await page.goto('/')
   await page.getByRole('button', { name: 'Management menu' }).waitFor()
   const { capture } = await import('./' + chapter + '.mjs')
-  await capture({ page, figure, api, agent, project, folder, guide, origin })
+  await capture({ page, figure, api, agent, project, folder, guide, origin, sensitive })
   await page.close()
 }
 if (import.meta.main) {

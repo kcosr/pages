@@ -1,4 +1,4 @@
-# Manage your account, agent tokens and site settings
+# Manage your account, API tokens and site settings
 
 Open the **Management menu** at the top right. In focus mode, choose **Show navigation** first. On a phone, tap the same three-line menu. You can also press Tab to reach a control, Enter to open it and Escape to close a dialog.
 
@@ -6,18 +6,22 @@ Open the **Management menu** at the top right. In focus mode, choose **Show navi
 
 *1. Account and tokens opens your personal settings. 2. Administrators also see Settings. 3. Sign out ends this browser session.*
 
-## Give an agent permission to submit updates
+## Create a manual API token
+
+If your client supports [signing in with Pages](oauth.md), connect it in your browser. Use a manual token for a tool that requires one, such as a script that calls the HTTP API.
+
+**API tokens are off by default.** An administrator can [allow API tokens in Site settings](accounts.md#control-access-and-search-across-the-site). When they are off you can still inspect and revoke existing tokens.
 
 Suppose an agent needs to read **Through Webb’s eyes**, edit its files and send you a proposal. Give the agent a separate token for this job. Choose a name you will recognize when you need to replace it.
 
-1. Open **Account and tokens** and choose **New token**. Enter a **Token name**, such as **Field guide updates**.
-2. Select **Direct** for a client that connects to Pages itself, or **Broker** for a managed connection. Set **Expiry in days** from 1 to 90. If you see **Projects**, choose just the projects this agent needs.
+1. Open **Account and tokens** and find **API tokens**. Choose **New token**. Enter a **Token name**, such as **Field guide updates**.
+2. Set **Expiry in days** from 1 to 90. If you see **Projects**, choose just the projects this agent needs.
 3. Under **Permissions**, select **Browse folders and titles**, **Read published source and history** and **Submit drafts**. With these settings, a person must publish the agent's proposals.
 4. Choose **Create token**. If you selected multiple projects, check the scope before confirming.
 
-![Create agent token dialog with the name, route, expiry, permissions and Create token highlighted.](images/accounts/permissions.png)
+![Create API token dialog with the name, expiry, permissions and Create token highlighted.](images/accounts/permissions.png)
 
-*Review the name (1), connection and expiry (2), and permissions (3) before creating the token (4).*
+*Review the name (1), expiry (2), and permissions (3) before creating the token (4).*
 
 **Copy the token before closing this dialog.** Select **Copy**, store the value in your client's private credential store, then select **Done**. If your browser blocks clipboard access, select the text and copy it manually. Keep it out of pages, chat messages and screenshots.
 
@@ -32,28 +36,14 @@ If you lost the value or the request timed out, open **Account and tokens** agai
 - **Create folders** lets the agent organize new pages in locations where you can create folders.
 - **Publish immediately when policy permits** lets an agent publish without waiting for review when both your role and the site policy allow it.
 - **Publish to shared audiences** also allows eligible immediate updates to shared pages and live links. Check the audience before enabling this permission.
-- **Discovery only** is a Broker option for administrators who need to register tool definitions. It grants no access to page content.
 
-Your current permissions still apply. Test the connection by asking the agent to list the allowed project. Then [submit a page](publishing.md) and check **Drafts**. If the agent cannot connect, check its route, expiry, project selection and permissions.
+Your current permissions still apply. Test the connection by asking the agent to list the allowed project. Then [submit a page](publishing.md) and check **Drafts**. If the agent cannot connect, check the site setting, expiry, project selection and permissions.
 
 ## Replace or revoke a token
 
-For a planned replacement, create the new token, store it in the agent's credential manager and leave the old token active while you check the change. If a token was exposed, revoke it immediately.
+If a token was exposed, revoke it immediately. For a planned replacement, create the new token, update the client’s credential store and try listing the project from that client. Check **Last used** on the replacement token before retiring the previous one.
 
-1. On **Account and tokens**, choose **Test connection** beside the new token. This option appears on active personal tokens. A discovery token can only list tool definitions.
-2. Select **Copy**. The command includes the token's public ID. It contains no secret.
-3. Run the command where the agent runs. For a direct connection, configure `PAGES_URL` and `PAGES_TOKEN_FILE` there first. For managed access, follow [the Broker instructions](broker.md).
-4. Look for `"verified": true` and the expected route in `ingress`. If the old token is still in use, the check fails. Check the configured credential file or Broker connection and try again. This test checks which token made the request. Use a separate read or draft to check permissions for a specific page.
-
-![Test connection dialog showing the direct check command and its Copy button.](images/accounts/test.png)
-
-*Review the command for the new token (1) and copy it (2) to the agent's terminal.*
-
-Choose **Done**. For a rotation, keep the verified replacement and choose **Revoke** beside the old token's name. Check the name and issue date before continuing.
-
-### Retire an unused token
-
-In this separate example the agent has finished the field guide. To end its access, choose **Revoke** beside **Field guide updates**.
+When the field guide is complete, choose **Revoke** beside **Field guide updates**.
 
 1. Select **Security incident** if someone else may have used it. This also blocks publication of pending proposals made with that token. Leave it clear for routine replacement.
 2. Choose **Revoke token**. Existing clients using it lose access.
@@ -70,17 +60,17 @@ Look for **Revoked** and the time beside the old name. If you revoked the wrong 
 
 ## Change your password or sign out
 
-**Changing your password ends all your sessions and revokes your agent tokens.** Save drafts and plan to reconnect affected agents. For a local account, expand **Change password**.
+**Changing your password ends all your sessions and revokes your API tokens and app connections.** Save drafts and plan to reconnect affected agents. For a local account, expand **Change password**.
 
 1. Enter your **Current password**.
 2. Choose a **New password** of at least 12 characters.
-3. Select **Change password**, confirm, then [sign in again](start.md). Create new tokens for agents that still need access.
+3. Select **Change password**, confirm, then [sign in again](start.md). Reconnect any apps you still use and replace required API tokens.
 
 ![Change password form showing both empty password fields and the confirmation button.](images/accounts/password.png)
 
 *Enter the current password (1) and new password (2) before confirming the change (3).*
 
-If you use Microsoft sign-in, manage your password with your organization. If you forget your local password, contact your Pages operator. To leave a shared device, save your work, open the **Management menu** and choose **Sign out** beside your name. Check that the sign-in screen appears. Signing out leaves your agent tokens active.
+If you use Microsoft sign-in, manage your password with your organization. If you forget your local password, contact your Pages operator. To leave a shared device, save your work, open the **Management menu** and choose **Sign out** beside your name. Check that the sign-in screen appears. Signing out leaves app connections and API tokens active. [Disconnect an app](oauth.md#disconnect-an-app) or revoke a token separately.
 
 ## Decide which agent submissions need review
 
@@ -100,13 +90,13 @@ Clearing a box allows immediate publication only when the agent also has the nec
 
 Scroll down to **Site settings**. These choices affect the whole installation.
 
-1. **Allow direct agent connections** lets clients connect directly. Turning it off blocks direct tokens. Verify your Broker connection first.
+1. **Allow API tokens** lets people create and use manual tokens. Turning this off pauses existing tokens. If you enable it again, unexpired, unrevoked tokens work again. OAuth connections are independent.
 2. **Allow anyone with the link** lets owners issue public viewing links. Turning it off revokes existing public links. Turning it back on does not restore them.
 3. **Index published page text** adds a text option to [library search](search.md). Use **Refresh index progress** to check how many published pages are ready.
 4. **Enable Empty Trash** lets owners permanently remove all trashed items from an owned project after signing in again and confirming the selection. Enabling this control alone leaves the contents untouched.
 5. Choose **Save site settings**. Review the number of affected tokens or links and confirm any access changes.
 
-![Site settings with direct agents, public links, text indexing, Empty Trash and the save button marked.](images/accounts/site.png)
+![Site settings with API tokens, public links, text indexing, Empty Trash and the save button marked.](images/accounts/site.png)
 
 *Choose the controls (1–4) and save them together (5). The separate publishing policy above has its own save button.*
 
@@ -132,8 +122,8 @@ Open **Settings** and select **Activity**. Expand a row to see its actor and ava
 
 As an administrator, open **Settings → Diagnostics**. Compare the version and SHA-256 fingerprint with the build report from your operator. Verify **PostgreSQL** shows **Ready** and the installed and required migration numbers match. Choose **Refresh diagnostics** after a change.
 
-![Service diagnostics with the executable fingerprint, database and Broker status, and refresh control.](images/accounts/diagnostics.png)
+![Service diagnostics with the executable fingerprint, database status and refresh control.](images/accounts/diagnostics.png)
 
 *Compare the executable fingerprint (1), check the dependencies (2) and refresh the report (3).*
 
-Each report describes the instance that answered this request. **Configured** means that instance has a Broker listener. Use **Test connection** on your token to check the complete route. In a team installation the report also shows the Microsoft sign-in mode and any Graph refresh failures. For an error, check **Microsoft Entra** in Settings or contact the operator. If the database is offline, the signed-in report may be unavailable. Ask the operator to check readiness on the private health listener.
+Each report describes the instance that answered this request. In a team installation the report also shows the Microsoft sign-in mode and any Graph refresh failures. For an error, check **Microsoft Entra** in Settings or contact the operator. If the database is offline, the signed-in report may be unavailable. Ask the operator to check readiness on the private health listener.

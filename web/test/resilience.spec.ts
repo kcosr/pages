@@ -290,15 +290,15 @@ test('a withdrawn head offers older restoration and never reads the blocked sour
 })
 
 test('settings show impact and prompt for fresh sign-in on a sensitive write', async ({ page }) => {
-  const data = await install(page)
+  const data = await install(page, { apiTokens: true })
   await page.route('**/api/v1/admin/settings', (route) =>
     route.request().method() === 'GET'
       ? route.fallback()
       : route.fulfill({ status: 403, json: { error: { code: 'reauthenticate', message: 'Sign in again.' } } }),
   )
   await page.goto(origin + '/admin')
-  await page.getByLabel('Allow direct agent connections').uncheck()
-  await expect(page.getByText(/Block direct connections for 3 active tokens/)).toBeVisible()
+  await page.getByLabel('Allow API tokens').uncheck()
+  await expect(page.getByText(/Block 3 active API tokens/)).toBeVisible()
   page.once('dialog', (dialog) => dialog.accept())
   await page.getByRole('button', { name: 'Save site settings' }).click()
   await expect(page.getByRole('button', { name: 'Sign in again' })).toBeVisible()

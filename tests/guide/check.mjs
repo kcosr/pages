@@ -145,7 +145,8 @@ function checkLink(file, url, image) {
 // Check the documented Pages commands statically. Never execute shell snippets,
 // substitute environment variables or connect to a configured installation.
 const agentCommands = {
-  'check-connection': 'token-id',
+  login: 'scope no-browser',
+  logout: '',
   projects: 'limit cursor',
   list: 'limit cursor project parent folder shared',
   search: 'limit cursor project folder kind include-text',
@@ -189,7 +190,7 @@ function checkExample(file, code) {
       'config',
       'help',
       ...(agent
-        ? 'url profile token-file via broker-config json ' + agentCommands[name]
+        ? 'url profile json ' + (['login', 'logout'].includes(name) ? '' : 'token-file ') + agentCommands[name]
         : operatorCommands[name]
       ).split(' '),
     ]
@@ -295,7 +296,9 @@ for (const key of [
   'docs/guide/publishing.md:publish',
   'docs/guide/publishing.md:receipt',
   'docs/guide/publishing.md:status',
-  'docs/guide/broker.md:publish',
+  'docs/guide/oauth.md:login',
+  'docs/guide/oauth.md:logout',
+  'docs/guide/oauth.md:publish',
 ]) {
   assert(examples.has(key), 'Missing CLI example ' + key)
 }

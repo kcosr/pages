@@ -373,7 +373,7 @@ GRANT USAGE ON SCHEMA pages TO pages_runtime;
 GRANT USAGE, SELECT ON SEQUENCE observation_seq, audit_events_id_seq TO pages_runtime;
 GRANT EXECUTE ON FUNCTION effective_principals(uuid), item_role(uuid,uuid,uuid) TO pages_runtime;
 GRANT SELECT ON installed_schema, site TO pages_runtime;
-GRANT UPDATE (review_new,review_updates,public_links,direct_agents,index_text,index_generation,
+GRANT UPDATE (review_new,review_updates,public_links,allow_api_tokens,index_text,index_generation,
     allow_empty_trash,policy_version,access_version,tenant_id,client_id,microsoft_enabled,
     directory_enabled,jit_provisioning,flow_ttl_seconds,max_pending_flows,
     external_membership_ttl_seconds,directory_refresh_interval_seconds,directory_revision,
@@ -388,6 +388,10 @@ GRANT SELECT (id,expires_at), INSERT (id,project_id,requested_by,old_owner_id,ne
     ON recovery_requests TO pages_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON local_members, entra_members, oidc_flows, project_members,
     item_grants, recent_items, page_text, page_text_errors, uploads, upload_chunks, rate_windows TO pages_runtime;
+GRANT SELECT, INSERT, UPDATE (enabled) ON oauth_clients TO pages_runtime;
+GRANT SELECT, INSERT, DELETE, UPDATE (code_hash,user_id,security_version,project_ids,expires_at,redeemed_by)
+    ON oauth_requests TO pages_runtime;
+GRANT SELECT, INSERT, DELETE, UPDATE (rotated_at) ON oauth_tokens TO pages_runtime;
 GRANT SELECT, INSERT, DELETE ON credential_projects, view_tickets TO pages_runtime;
 GRANT UPDATE (expires_at) ON view_tickets TO pages_runtime;
 GRANT UPDATE (version,display_name,disabled_at) ON principals TO pages_runtime;

@@ -199,7 +199,7 @@ impl Host {
         }
     }
     fn agent(&self) -> Api<'_> {
-        // Direct issuer and credential are from support/content.sql.
+        // The synthetic API token belongs to the owner in support/content.sql.
         Api {
             host: self,
             credentials: Credentials::Agent,
@@ -576,7 +576,7 @@ async fn pages_http_performance() {
         .execute(&mut admin)
         .await
         .unwrap();
-    sqlx::query("UPDATE site SET multi_user=true,index_text=true")
+    sqlx::query("UPDATE site SET multi_user=true,index_text=true,allow_api_tokens=true")
         .execute(&pg.owner)
         .await
         .unwrap();

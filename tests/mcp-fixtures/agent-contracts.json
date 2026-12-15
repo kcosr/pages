@@ -1,64 +1,15 @@
 {
   "credentials": [
     "session",
-    "direct_agent",
-    "broker_agent"
+    "agent",
+    "oauth"
   ],
   "operations": [
     {
       "credential_classes": [
-        "direct_agent",
-        "broker_agent"
-      ],
-      "description": "Verify that this request used the expected personal agent credential. Supply its public token UUID, never its secret.",
-      "destructive": false,
-      "idempotency": "read",
-      "input_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "token_id": {
-            "format": "uuid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "token_id"
-        ],
-        "type": "object"
-      },
-      "method": "GET",
-      "minimum_role": "self",
-      "name": "check_connection",
-      "output_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "ingress": {
-            "enum": [
-              "broker",
-              "direct"
-            ],
-            "type": "string"
-          },
-          "verified": {
-            "const": true,
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "verified",
-          "ingress"
-        ],
-        "type": "object"
-      },
-      "path": "/connection",
-      "scope": "browse|source|submit|publish|publish_shared|organize",
-      "write": false
-    },
-    {
-      "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "List accessible projects, including My pages. Continue with next_cursor.",
       "destructive": false,
@@ -90,67 +41,108 @@
       "minimum_role": "viewer",
       "name": "list_projects",
       "output_schema": {
-        "properties": {
-          "items": {
-            "items": {
-              "properties": {
-                "access_version": {
-                  "type": "integer"
+        "anyOf": [
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "properties": {
+                    "access_version": {
+                      "type": "integer"
+                    },
+                    "allowed_actions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": [
+                        "personal",
+                        "shared"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "owner_id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "tree_version": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "name",
+                    "owner_id",
+                    "role",
+                    "access_version",
+                    "tree_version",
+                    "allowed_actions"
+                  ],
+                  "type": "object"
                 },
-                "allowed_actions": {
-                  "items": {
+                "type": "array"
+              },
+              "next_cursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "items",
+              "next_cursor"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
                     "type": "string"
                   },
-                  "type": "array"
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
                 },
-                "id": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "kind": {
-                  "enum": [
-                    "personal",
-                    "shared"
-                  ]
-                },
-                "name": {
-                  "type": "string"
-                },
-                "owner_id": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "role": {
-                  "type": "string"
-                },
-                "tree_version": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "id",
-                "kind",
-                "name",
-                "owner_id",
-                "role",
-                "access_version",
-                "tree_version",
-                "allowed_actions"
-              ],
-              "type": "object"
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
             },
-            "type": "array"
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "items",
-          "next_cursor"
         ],
         "type": "object"
       },
@@ -161,8 +153,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "Browse a project root by project_id, a folder by parent_id, or direct shares with shared=true.",
       "destructive": false,
@@ -214,113 +206,154 @@
       "minimum_role": "viewer",
       "name": "list_items",
       "output_schema": {
-        "properties": {
-          "items": {
-            "items": {
-              "properties": {
-                "allowed_actions": {
-                  "items": {
+        "anyOf": [
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "properties": {
+                    "allowed_actions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "changed_at": {
+                      "type": "string"
+                    },
+                    "excerpt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "live_no": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "match_reason": {
+                      "type": "string"
+                    },
+                    "parent_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "path": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "kind",
+                          "title"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "project_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "kind",
+                    "version",
+                    "parent_id",
+                    "project_id",
+                    "live_no",
+                    "changed_at",
+                    "role",
+                    "allowed_actions",
+                    "path"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_cursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "items",
+              "next_cursor"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
                     "type": "string"
                   },
-                  "type": "array"
-                },
-                "changed_at": {
-                  "type": "string"
-                },
-                "excerpt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "id": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "kind": {
-                  "type": "string"
-                },
-                "live_no": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ]
-                },
-                "match_reason": {
-                  "type": "string"
-                },
-                "parent_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "path": {
-                  "items": {
-                    "properties": {
-                      "id": {
-                        "format": "uuid",
-                        "type": "string"
-                      },
-                      "kind": {
-                        "type": "string"
-                      },
-                      "title": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "kind",
-                      "title"
-                    ],
-                    "type": "object"
+                  "message": {
+                    "type": "string"
                   },
-                  "type": "array"
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
                 },
-                "project_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "role": {
-                  "type": "string"
-                },
-                "title": {
-                  "type": "string"
-                },
-                "version": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "id",
-                "title",
-                "kind",
-                "version",
-                "parent_id",
-                "project_id",
-                "live_no",
-                "changed_at",
-                "role",
-                "allowed_actions",
-                "path"
-              ],
-              "type": "object"
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
             },
-            "type": "array"
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "items",
-          "next_cursor"
         ],
         "type": "object"
       },
@@ -331,8 +364,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "Search authorized titles. Set include_text to search indexed published text when enabled.",
       "destructive": false,
@@ -416,113 +449,154 @@
       "minimum_role": "viewer",
       "name": "search_pages",
       "output_schema": {
-        "properties": {
-          "items": {
-            "items": {
-              "properties": {
-                "allowed_actions": {
-                  "items": {
+        "anyOf": [
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "properties": {
+                    "allowed_actions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "changed_at": {
+                      "type": "string"
+                    },
+                    "excerpt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "live_no": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "match_reason": {
+                      "type": "string"
+                    },
+                    "parent_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "path": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "kind",
+                          "title"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "project_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "kind",
+                    "version",
+                    "parent_id",
+                    "project_id",
+                    "live_no",
+                    "changed_at",
+                    "role",
+                    "allowed_actions",
+                    "path"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_cursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "items",
+              "next_cursor"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
                     "type": "string"
                   },
-                  "type": "array"
-                },
-                "changed_at": {
-                  "type": "string"
-                },
-                "excerpt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "id": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "kind": {
-                  "type": "string"
-                },
-                "live_no": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ]
-                },
-                "match_reason": {
-                  "type": "string"
-                },
-                "parent_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "path": {
-                  "items": {
-                    "properties": {
-                      "id": {
-                        "format": "uuid",
-                        "type": "string"
-                      },
-                      "kind": {
-                        "type": "string"
-                      },
-                      "title": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "kind",
-                      "title"
-                    ],
-                    "type": "object"
+                  "message": {
+                    "type": "string"
                   },
-                  "type": "array"
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
                 },
-                "project_id": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "role": {
-                  "type": "string"
-                },
-                "title": {
-                  "type": "string"
-                },
-                "version": {
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "id",
-                "title",
-                "kind",
-                "version",
-                "parent_id",
-                "project_id",
-                "live_no",
-                "changed_at",
-                "role",
-                "allowed_actions",
-                "path"
-              ],
-              "type": "object"
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
             },
-            "type": "array"
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "items",
-          "next_cursor"
         ],
         "type": "object"
       },
@@ -533,8 +607,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "Read visible metadata and current revision by stable page ID.",
       "destructive": false,
@@ -556,95 +630,136 @@
       "minimum_role": "viewer",
       "name": "get_page",
       "output_schema": {
-        "properties": {
-          "allowed_actions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "changed_at": {
-            "type": "string"
-          },
-          "excerpt": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "live_no": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "match_reason": {
-            "type": "string"
-          },
-          "parent_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "path": {
-            "items": {
-              "properties": {
-                "id": {
-                  "format": "uuid",
+        "anyOf": [
+          {
+            "properties": {
+              "allowed_actions": {
+                "items": {
                   "type": "string"
                 },
-                "kind": {
-                  "type": "string"
-                },
-                "title": {
-                  "type": "string"
-                }
+                "type": "array"
               },
-              "required": [
-                "id",
-                "kind",
-                "title"
-              ],
-              "type": "object"
+              "changed_at": {
+                "type": "string"
+              },
+              "excerpt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "live_no": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "match_reason": {
+                "type": "string"
+              },
+              "parent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "title"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "project_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "role": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer"
+              }
             },
-            "type": "array"
+            "required": [
+              "id",
+              "title",
+              "kind",
+              "version",
+              "parent_id",
+              "project_id",
+              "live_no",
+              "changed_at",
+              "role",
+              "allowed_actions",
+              "path"
+            ],
+            "type": "object"
           },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "role": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer"
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "id",
-          "title",
-          "kind",
-          "version",
-          "parent_id",
-          "project_id",
-          "live_no",
-          "changed_at",
-          "role",
-          "allowed_actions",
-          "path"
         ],
         "type": "object"
       },
@@ -655,8 +770,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "List publication history for this page.",
       "destructive": false,
@@ -695,70 +810,111 @@
       "minimum_role": "contributor",
       "name": "list_revisions",
       "output_schema": {
-        "properties": {
-          "items": {
-            "items": {
-              "properties": {
-                "author": {
-                  "type": "string"
+        "anyOf": [
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "properties": {
+                    "author": {
+                      "type": "string"
+                    },
+                    "manifest_hash": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "published_at": {
+                      "type": "string"
+                    },
+                    "publisher": {
+                      "type": "string"
+                    },
+                    "restore_revision": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "revision": {
+                      "type": "integer"
+                    },
+                    "submission_id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "withdrawn": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "revision",
+                    "submission_id",
+                    "author",
+                    "publisher",
+                    "published_at",
+                    "message",
+                    "withdrawn",
+                    "restore_revision",
+                    "manifest_hash"
+                  ],
+                  "type": "object"
                 },
-                "manifest_hash": {
-                  "type": "string"
-                },
-                "message": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "published_at": {
-                  "type": "string"
-                },
-                "publisher": {
-                  "type": "string"
-                },
-                "restore_revision": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ]
-                },
-                "revision": {
-                  "type": "integer"
-                },
-                "submission_id": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "withdrawn": {
-                  "type": "boolean"
-                }
+                "type": "array"
               },
-              "required": [
-                "revision",
-                "submission_id",
-                "author",
-                "publisher",
-                "published_at",
-                "message",
-                "withdrawn",
-                "restore_revision",
-                "manifest_hash"
-              ],
-              "type": "object"
+              "next_cursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
             },
-            "type": "array"
+            "required": [
+              "items",
+              "next_cursor"
+            ],
+            "type": "object"
           },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ]
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "items",
-          "next_cursor"
         ],
         "type": "object"
       },
@@ -769,8 +925,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "List a published manifest or read a file by path and byte offset at one revision.",
       "destructive": false,
@@ -824,80 +980,121 @@
       "minimum_role": "contributor",
       "name": "read_page_files",
       "output_schema": {
-        "oneOf": [
+        "anyOf": [
           {
-            "properties": {
-              "files": {
-                "items": {
-                  "properties": {
-                    "media_type": {
-                      "type": "string"
+            "oneOf": [
+              {
+                "properties": {
+                  "files": {
+                    "items": {
+                      "properties": {
+                        "media_type": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        },
+                        "size": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "size",
+                        "sha256",
+                        "media_type"
+                      ],
+                      "type": "object"
                     },
-                    "path": {
-                      "type": "string"
-                    },
-                    "sha256": {
-                      "type": "string"
-                    },
-                    "size": {
-                      "type": "integer"
-                    }
+                    "type": "array"
                   },
-                  "required": [
-                    "path",
-                    "size",
-                    "sha256",
-                    "media_type"
-                  ],
-                  "type": "object"
+                  "manifest_hash": {
+                    "type": "string"
+                  }
                 },
-                "type": "array"
+                "required": [
+                  "manifest_hash",
+                  "files"
+                ],
+                "type": "object"
               },
-              "manifest_hash": {
-                "type": "string"
+              {
+                "properties": {
+                  "data_base64": {
+                    "type": "string"
+                  },
+                  "media_type": {
+                    "type": "string"
+                  },
+                  "next_offset": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "offset": {
+                    "type": "integer"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "path",
+                  "size",
+                  "sha256",
+                  "media_type",
+                  "offset",
+                  "data_base64",
+                  "next_offset"
+                ],
+                "type": "object"
               }
-            },
-            "required": [
-              "manifest_hash",
-              "files"
             ],
             "type": "object"
           },
           {
             "properties": {
-              "data_base64": {
-                "type": "string"
-              },
-              "media_type": {
-                "type": "string"
-              },
-              "next_offset": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "offset": {
-                "type": "integer"
-              },
-              "path": {
-                "type": "string"
-              },
-              "sha256": {
-                "type": "string"
-              },
-              "size": {
-                "type": "integer"
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
               }
             },
             "required": [
-              "path",
-              "size",
-              "sha256",
-              "media_type",
-              "offset",
-              "data_base64",
-              "next_offset"
+              "error"
             ],
             "type": "object"
           }
@@ -911,8 +1108,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "Reserve an upload using a sorted manifest of paths, sizes and lowercase SHA-256 digests.",
       "destructive": false,
@@ -987,47 +1184,88 @@
       "minimum_role": "contributor",
       "name": "start_upload",
       "output_schema": {
-        "properties": {
-          "chunk_size": {
-            "type": "integer"
-          },
-          "expires_at": {
-            "type": "string"
-          },
-          "manifest_hash": {
-            "type": "string"
-          },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "received_chunks": {
-            "items": {
-              "type": "integer"
+        "anyOf": [
+          {
+            "properties": {
+              "chunk_size": {
+                "type": "integer"
+              },
+              "expires_at": {
+                "type": "string"
+              },
+              "manifest_hash": {
+                "type": "string"
+              },
+              "project_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "received_chunks": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "sealed": {
+                "type": "boolean"
+              },
+              "total_bytes": {
+                "type": "integer"
+              },
+              "upload_id": {
+                "format": "uuid",
+                "type": "string"
+              }
             },
-            "type": "array"
+            "required": [
+              "upload_id",
+              "chunk_size",
+              "total_bytes",
+              "expires_at",
+              "received_chunks",
+              "manifest_hash",
+              "sealed"
+            ],
+            "type": "object"
           },
-          "sealed": {
-            "type": "boolean"
-          },
-          "total_bytes": {
-            "type": "integer"
-          },
-          "upload_id": {
-            "format": "uuid",
-            "type": "string"
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "upload_id",
-          "chunk_size",
-          "total_bytes",
-          "expires_at",
-          "received_chunks",
-          "manifest_hash",
-          "sealed"
         ],
         "type": "object"
       },
@@ -1038,8 +1276,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "Inspect this credential's upload and received chunk indexes.",
       "destructive": false,
@@ -1061,47 +1299,88 @@
       "minimum_role": "contributor",
       "name": "get_upload",
       "output_schema": {
-        "properties": {
-          "chunk_size": {
-            "type": "integer"
-          },
-          "expires_at": {
-            "type": "string"
-          },
-          "manifest_hash": {
-            "type": "string"
-          },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "received_chunks": {
-            "items": {
-              "type": "integer"
+        "anyOf": [
+          {
+            "properties": {
+              "chunk_size": {
+                "type": "integer"
+              },
+              "expires_at": {
+                "type": "string"
+              },
+              "manifest_hash": {
+                "type": "string"
+              },
+              "project_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "received_chunks": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "sealed": {
+                "type": "boolean"
+              },
+              "total_bytes": {
+                "type": "integer"
+              },
+              "upload_id": {
+                "format": "uuid",
+                "type": "string"
+              }
             },
-            "type": "array"
+            "required": [
+              "upload_id",
+              "chunk_size",
+              "total_bytes",
+              "expires_at",
+              "received_chunks",
+              "manifest_hash",
+              "sealed"
+            ],
+            "type": "object"
           },
-          "sealed": {
-            "type": "boolean"
-          },
-          "total_bytes": {
-            "type": "integer"
-          },
-          "upload_id": {
-            "format": "uuid",
-            "type": "string"
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "upload_id",
-          "chunk_size",
-          "total_bytes",
-          "expires_at",
-          "received_chunks",
-          "manifest_hash",
-          "sealed"
         ],
         "type": "object"
       },
@@ -1112,8 +1391,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "Write a zero-based chunk of concatenated manifest bytes as base64. Repeat only identical bytes.",
       "destructive": false,
@@ -1148,47 +1427,88 @@
       "minimum_role": "contributor",
       "name": "put_upload_chunk",
       "output_schema": {
-        "properties": {
-          "chunk_size": {
-            "type": "integer"
-          },
-          "expires_at": {
-            "type": "string"
-          },
-          "manifest_hash": {
-            "type": "string"
-          },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "received_chunks": {
-            "items": {
-              "type": "integer"
+        "anyOf": [
+          {
+            "properties": {
+              "chunk_size": {
+                "type": "integer"
+              },
+              "expires_at": {
+                "type": "string"
+              },
+              "manifest_hash": {
+                "type": "string"
+              },
+              "project_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "received_chunks": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "sealed": {
+                "type": "boolean"
+              },
+              "total_bytes": {
+                "type": "integer"
+              },
+              "upload_id": {
+                "format": "uuid",
+                "type": "string"
+              }
             },
-            "type": "array"
+            "required": [
+              "upload_id",
+              "chunk_size",
+              "total_bytes",
+              "expires_at",
+              "received_chunks",
+              "manifest_hash",
+              "sealed"
+            ],
+            "type": "object"
           },
-          "sealed": {
-            "type": "boolean"
-          },
-          "total_bytes": {
-            "type": "integer"
-          },
-          "upload_id": {
-            "format": "uuid",
-            "type": "string"
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "upload_id",
-          "chunk_size",
-          "total_bytes",
-          "expires_at",
-          "received_chunks",
-          "manifest_hash",
-          "sealed"
         ],
         "type": "object"
       },
@@ -1199,8 +1519,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "Verify the staged package for a single submission.",
       "destructive": false,
@@ -1227,47 +1547,88 @@
       "minimum_role": "contributor",
       "name": "seal_upload",
       "output_schema": {
-        "properties": {
-          "chunk_size": {
-            "type": "integer"
-          },
-          "expires_at": {
-            "type": "string"
-          },
-          "manifest_hash": {
-            "type": "string"
-          },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "received_chunks": {
-            "items": {
-              "type": "integer"
+        "anyOf": [
+          {
+            "properties": {
+              "chunk_size": {
+                "type": "integer"
+              },
+              "expires_at": {
+                "type": "string"
+              },
+              "manifest_hash": {
+                "type": "string"
+              },
+              "project_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "received_chunks": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "sealed": {
+                "type": "boolean"
+              },
+              "total_bytes": {
+                "type": "integer"
+              },
+              "upload_id": {
+                "format": "uuid",
+                "type": "string"
+              }
             },
-            "type": "array"
+            "required": [
+              "upload_id",
+              "chunk_size",
+              "total_bytes",
+              "expires_at",
+              "received_chunks",
+              "manifest_hash",
+              "sealed"
+            ],
+            "type": "object"
           },
-          "sealed": {
-            "type": "boolean"
-          },
-          "total_bytes": {
-            "type": "integer"
-          },
-          "upload_id": {
-            "format": "uuid",
-            "type": "string"
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "upload_id",
-          "chunk_size",
-          "total_bytes",
-          "expires_at",
-          "received_chunks",
-          "manifest_hash",
-          "sealed"
         ],
         "type": "object"
       },
@@ -1278,8 +1639,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "Create a page from files or a sealed upload. Check status before reporting publication.",
       "destructive": false,
@@ -1397,742 +1758,6 @@
       "method": "POST",
       "minimum_role": "contributor",
       "name": "create_page",
-      "output_schema": {
-        "properties": {
-          "author": {
-            "type": "string"
-          },
-          "base_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "can_edit": {
-            "type": "boolean"
-          },
-          "can_review": {
-            "type": "boolean"
-          },
-          "credential": {
-            "type": "string"
-          },
-          "decision_note": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "live_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "manifest_hash": {
-            "type": "string"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "operation_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "page_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "parent_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "published_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "review_reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "review_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "status": {
-            "enum": [
-              "pending",
-              "published"
-            ]
-          },
-          "submission_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "submitted_at": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "upload_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "viewer_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "withdrawn": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "operation_id",
-          "manifest_hash",
-          "base_revision",
-          "review_reason",
-          "warnings",
-          "page_id",
-          "submission_id",
-          "status",
-          "live_revision",
-          "published_revision",
-          "viewer_url",
-          "review_url"
-        ],
-        "type": "object"
-      },
-      "path": "/pages",
-      "scope": "submit",
-      "write": true
-    },
-    {
-      "credential_classes": [
-        "session",
-        "direct_agent",
-        "broker_agent"
-      ],
-      "description": "Submit a complete replacement. Pending drafts leave the live revision unchanged.",
-      "destructive": true,
-      "idempotency": "operation_id",
-      "input_schema": {
-        "additionalProperties": false,
-        "oneOf": [
-          {
-            "required": [
-              "files"
-            ]
-          },
-          {
-            "required": [
-              "upload_id"
-            ]
-          }
-        ],
-        "properties": {
-          "draft_only": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "expected_revision": {
-            "description": "Required live revision. Use null only before the first publication.",
-            "format": "uint64",
-            "minimum": 1,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "files": {
-            "description": "Full package, up to 48 KiB decoded. Use files or upload_id exclusively.",
-            "items": {
-              "anyOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "path": {
-                      "maxLength": 512,
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "text": {
-                      "maxLength": 49152,
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "path",
-                    "text"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "data_base64": {
-                      "maxLength": 65536,
-                      "type": "string"
-                    },
-                    "path": {
-                      "maxLength": 512,
-                      "minLength": 1,
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "path",
-                    "data_base64"
-                  ],
-                  "type": "object"
-                }
-              ]
-            },
-            "maxItems": 256,
-            "minItems": 1,
-            "type": "array"
-          },
-          "message": {
-            "maxLength": 2000,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "operation_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "page_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "upload_id": {
-            "format": "uuid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "operation_id",
-          "page_id",
-          "expected_revision"
-        ],
-        "type": "object"
-      },
-      "method": "POST",
-      "minimum_role": "contributor",
-      "name": "update_page",
-      "output_schema": {
-        "properties": {
-          "author": {
-            "type": "string"
-          },
-          "base_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "can_edit": {
-            "type": "boolean"
-          },
-          "can_review": {
-            "type": "boolean"
-          },
-          "credential": {
-            "type": "string"
-          },
-          "decision_note": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "live_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "manifest_hash": {
-            "type": "string"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "operation_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "page_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "parent_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "published_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "review_reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "review_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "status": {
-            "enum": [
-              "pending",
-              "published"
-            ]
-          },
-          "submission_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "submitted_at": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "upload_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "viewer_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "withdrawn": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "operation_id",
-          "manifest_hash",
-          "base_revision",
-          "review_reason",
-          "warnings",
-          "page_id",
-          "submission_id",
-          "status",
-          "live_revision",
-          "published_revision",
-          "viewer_url",
-          "review_url"
-        ],
-        "type": "object"
-      },
-      "path": "/pages/{page_id}/submissions",
-      "scope": "submit",
-      "write": true
-    },
-    {
-      "credential_classes": [
-        "session",
-        "direct_agent",
-        "broker_agent"
-      ],
-      "description": "Propose an earlier publication as a new revision, subject to the current review policy.",
-      "destructive": true,
-      "idempotency": "operation_id",
-      "input_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "draft_only": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "expected_revision": {
-            "format": "uint64",
-            "minimum": 1,
-            "type": "integer"
-          },
-          "message": {
-            "maxLength": 2000,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "operation_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "page_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "revision": {
-            "format": "uint64",
-            "minimum": 1,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "operation_id",
-          "page_id",
-          "revision",
-          "expected_revision"
-        ],
-        "type": "object"
-      },
-      "method": "POST",
-      "minimum_role": "manager",
-      "name": "restore_revision",
-      "output_schema": {
-        "properties": {
-          "author": {
-            "type": "string"
-          },
-          "base_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "can_edit": {
-            "type": "boolean"
-          },
-          "can_review": {
-            "type": "boolean"
-          },
-          "credential": {
-            "type": "string"
-          },
-          "decision_note": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "live_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "manifest_hash": {
-            "type": "string"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "operation_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "page_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "parent_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "published_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "review_reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "review_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "status": {
-            "enum": [
-              "pending",
-              "published"
-            ]
-          },
-          "submission_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "submitted_at": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "upload_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "viewer_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "withdrawn": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "operation_id",
-          "manifest_hash",
-          "base_revision",
-          "review_reason",
-          "warnings",
-          "page_id",
-          "submission_id",
-          "status",
-          "live_revision",
-          "published_revision",
-          "viewer_url",
-          "review_url"
-        ],
-        "type": "object"
-      },
-      "path": "/pages/{page_id}/restores",
-      "scope": "source+submit",
-      "write": true
-    },
-    {
-      "credential_classes": [
-        "session",
-        "direct_agent",
-        "broker_agent"
-      ],
-      "description": "Check current status of an authorized submission.",
-      "destructive": false,
-      "idempotency": "read",
-      "input_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "submission_id": {
-            "format": "uuid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "submission_id"
-        ],
-        "type": "object"
-      },
-      "method": "GET",
-      "minimum_role": "contributor",
-      "name": "get_submission",
-      "output_schema": {
-        "properties": {
-          "author": {
-            "type": "string"
-          },
-          "base_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "can_edit": {
-            "type": "boolean"
-          },
-          "can_review": {
-            "type": "boolean"
-          },
-          "credential": {
-            "type": "string"
-          },
-          "decision_note": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "live_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "manifest_hash": {
-            "type": "string"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "page_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "parent_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "published_revision": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "review_reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "review_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "status": {
-            "type": "string"
-          },
-          "submission_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "submitted_at": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "viewer_url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "withdrawn": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "page_id",
-          "submission_id",
-          "status"
-        ],
-        "type": "object"
-      },
-      "path": "/submissions/{submission_id}",
-      "scope": "submit",
-      "write": false
-    },
-    {
-      "credential_classes": [
-        "session",
-        "direct_agent",
-        "broker_agent"
-      ],
-      "description": "Look up the original receipt by operation ID before retrying an uncertain write.",
-      "destructive": false,
-      "idempotency": "read",
-      "input_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "operation_id": {
-            "format": "uuid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "operation_id"
-        ],
-        "type": "object"
-      },
-      "method": "GET",
-      "minimum_role": "contributor",
-      "name": "get_operation",
       "output_schema": {
         "anyOf": [
           {
@@ -2268,11 +1893,213 @@
           },
           {
             "properties": {
-              "id": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "path": "/pages",
+      "scope": "submit",
+      "write": true
+    },
+    {
+      "credential_classes": [
+        "session",
+        "agent",
+        "oauth"
+      ],
+      "description": "Submit a complete replacement. Pending drafts leave the live revision unchanged.",
+      "destructive": true,
+      "idempotency": "operation_id",
+      "input_schema": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "files"
+            ]
+          },
+          {
+            "required": [
+              "upload_id"
+            ]
+          }
+        ],
+        "properties": {
+          "draft_only": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expected_revision": {
+            "description": "Required live revision. Use null only before the first publication.",
+            "format": "uint64",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "Full package, up to 48 KiB decoded. Use files or upload_id exclusively.",
+            "items": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "maxLength": 512,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "text": {
+                      "maxLength": 49152,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data_base64": {
+                      "maxLength": 65536,
+                      "type": "string"
+                    },
+                    "path": {
+                      "maxLength": 512,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "data_base64"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "message": {
+            "maxLength": 2000,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "upload_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "page_id",
+          "expected_revision"
+        ],
+        "type": "object"
+      },
+      "method": "POST",
+      "minimum_role": "contributor",
+      "name": "update_page",
+      "output_schema": {
+        "anyOf": [
+          {
+            "properties": {
+              "author": {
+                "type": "string"
+              },
+              "base_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "can_edit": {
+                "type": "boolean"
+              },
+              "can_review": {
+                "type": "boolean"
+              },
+              "credential": {
+                "type": "string"
+              },
+              "decision_note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "live_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "manifest_hash": {
+                "type": "string"
+              },
+              "message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "operation_id": {
                 "format": "uuid",
                 "type": "string"
               },
-              "kind": {
+              "page_id": {
+                "format": "uuid",
                 "type": "string"
               },
               "parent_id": {
@@ -2287,33 +2114,230 @@
                   "null"
                 ]
               },
+              "published_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "review_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "review_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "published"
+                ]
+              },
+              "submission_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "submitted_at": {
+                "type": "string"
+              },
               "title": {
                 "type": "string"
               },
-              "version": {
-                "type": "integer"
+              "upload_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "viewer_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "withdrawn": {
+                "type": "boolean"
               }
             },
             "required": [
-              "id",
-              "title",
-              "kind",
-              "version",
-              "parent_id",
-              "project_id"
+              "operation_id",
+              "manifest_hash",
+              "base_revision",
+              "review_reason",
+              "warnings",
+              "page_id",
+              "submission_id",
+              "status",
+              "live_revision",
+              "published_revision",
+              "viewer_url",
+              "review_url"
             ],
             "type": "object"
           },
           {
             "properties": {
-              "chunk_size": {
-                "type": "integer"
-              },
-              "expires_at": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "path": "/pages/{page_id}/submissions",
+      "scope": "submit",
+      "write": true
+    },
+    {
+      "credential_classes": [
+        "session",
+        "agent",
+        "oauth"
+      ],
+      "description": "Propose an earlier publication as a new revision, subject to the current review policy.",
+      "destructive": true,
+      "idempotency": "operation_id",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "draft_only": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expected_revision": {
+            "format": "uint64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "message": {
+            "maxLength": 2000,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "page_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation_id",
+          "page_id",
+          "revision",
+          "expected_revision"
+        ],
+        "type": "object"
+      },
+      "method": "POST",
+      "minimum_role": "manager",
+      "name": "restore_revision",
+      "output_schema": {
+        "anyOf": [
+          {
+            "properties": {
+              "author": {
                 "type": "string"
+              },
+              "base_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "can_edit": {
+                "type": "boolean"
+              },
+              "can_review": {
+                "type": "boolean"
+              },
+              "credential": {
+                "type": "string"
+              },
+              "decision_note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "live_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "manifest_hash": {
                 "type": "string"
+              },
+              "message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "operation_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "page_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "parent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "project_id": {
                 "type": [
@@ -2321,42 +2345,584 @@
                   "null"
                 ]
               },
-              "received_chunks": {
-                "items": {
-                  "type": "integer"
-                },
-                "type": "array"
+              "published_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
-              "sealed": {
-                "type": "boolean"
+              "review_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
-              "total_bytes": {
-                "type": "integer"
+              "review_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "published"
+                ]
+              },
+              "submission_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "submitted_at": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
               },
               "upload_id": {
                 "format": "uuid",
                 "type": "string"
+              },
+              "viewer_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "withdrawn": {
+                "type": "boolean"
               }
             },
             "required": [
-              "upload_id",
-              "chunk_size",
-              "total_bytes",
-              "expires_at",
-              "received_chunks",
+              "operation_id",
               "manifest_hash",
-              "sealed"
+              "base_revision",
+              "review_reason",
+              "warnings",
+              "page_id",
+              "submission_id",
+              "status",
+              "live_revision",
+              "published_revision",
+              "viewer_url",
+              "review_url"
             ],
             "type": "object"
           },
           {
             "properties": {
-              "status": {
-                "const": "removed"
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
               }
             },
             "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "path": "/pages/{page_id}/restores",
+      "scope": "source+submit",
+      "write": true
+    },
+    {
+      "credential_classes": [
+        "session",
+        "agent",
+        "oauth"
+      ],
+      "description": "Check current status of an authorized submission.",
+      "destructive": false,
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "submission_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "submission_id"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "contributor",
+      "name": "get_submission",
+      "output_schema": {
+        "anyOf": [
+          {
+            "properties": {
+              "author": {
+                "type": "string"
+              },
+              "base_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "can_edit": {
+                "type": "boolean"
+              },
+              "can_review": {
+                "type": "boolean"
+              },
+              "credential": {
+                "type": "string"
+              },
+              "decision_note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "live_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "manifest_hash": {
+                "type": "string"
+              },
+              "message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "page_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "parent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "project_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "published_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "review_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "review_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "submission_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "submitted_at": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "viewer_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "withdrawn": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "page_id",
+              "submission_id",
               "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "path": "/submissions/{submission_id}",
+      "scope": "submit",
+      "write": false
+    },
+    {
+      "credential_classes": [
+        "session",
+        "agent",
+        "oauth"
+      ],
+      "description": "Look up the original receipt by operation ID before retrying an uncertain write.",
+      "destructive": false,
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "contributor",
+      "name": "get_operation",
+      "output_schema": {
+        "anyOf": [
+          {
+            "anyOf": [
+              {
+                "properties": {
+                  "author": {
+                    "type": "string"
+                  },
+                  "base_revision": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "can_edit": {
+                    "type": "boolean"
+                  },
+                  "can_review": {
+                    "type": "boolean"
+                  },
+                  "credential": {
+                    "type": "string"
+                  },
+                  "decision_note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "live_revision": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "manifest_hash": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "operation_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "page_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "parent_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "project_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "published_revision": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "review_reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "review_url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "status": {
+                    "enum": [
+                      "pending",
+                      "published"
+                    ]
+                  },
+                  "submission_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "submitted_at": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "upload_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "viewer_url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "warnings": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "withdrawn": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "operation_id",
+                  "manifest_hash",
+                  "base_revision",
+                  "review_reason",
+                  "warnings",
+                  "page_id",
+                  "submission_id",
+                  "status",
+                  "live_revision",
+                  "published_revision",
+                  "viewer_url",
+                  "review_url"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "parent_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "project_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "title",
+                  "kind",
+                  "version",
+                  "parent_id",
+                  "project_id"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "chunk_size": {
+                    "type": "integer"
+                  },
+                  "expires_at": {
+                    "type": "string"
+                  },
+                  "manifest_hash": {
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "received_chunks": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "sealed": {
+                    "type": "boolean"
+                  },
+                  "total_bytes": {
+                    "type": "integer"
+                  },
+                  "upload_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "upload_id",
+                  "chunk_size",
+                  "total_bytes",
+                  "expires_at",
+                  "received_chunks",
+                  "manifest_hash",
+                  "sealed"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "status": {
+                    "const": "removed"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "type": "object"
+              }
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
             ],
             "type": "object"
           }
@@ -2370,8 +2936,8 @@
     {
       "credential_classes": [
         "session",
-        "direct_agent",
-        "broker_agent"
+        "agent",
+        "oauth"
       ],
       "description": "Create one folder under an authorized project root or folder.",
       "destructive": false,
@@ -2413,40 +2979,81 @@
       "minimum_role": "manager",
       "name": "create_folder",
       "output_schema": {
-        "properties": {
-          "id": {
-            "format": "uuid",
-            "type": "string"
+        "anyOf": [
+          {
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "parent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "project_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "kind",
+              "version",
+              "parent_id",
+              "project_id"
+            ],
+            "type": "object"
           },
-          "kind": {
-            "type": "string"
-          },
-          "parent_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "project_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "title": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer"
+          {
+            "properties": {
+              "error": {
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message",
+                  "status",
+                  "retryable",
+                  "request_id"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "id",
-          "title",
-          "kind",
-          "version",
-          "parent_id",
-          "project_id"
         ],
         "type": "object"
       },

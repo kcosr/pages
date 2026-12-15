@@ -1,4 +1,4 @@
-//! Fully local HTTP acceptance. Bind real management, content, and managed
+//! Fully local HTTP acceptance. Bind real management and content
 //! listeners on ephemeral loopback ports and use the shipped routers. The HTTP
 //! client supplies the public Host that an HTTPS reverse proxy would preserve.
 //! Provider, signing keys, application identities and database are disposable.
@@ -125,12 +125,12 @@ impl Browser<'_> {
         }
         read(self.req(method, path).json(&data), 200).await
     }
-    async fn token(&self, project: &Value, ingress: &str, scopes: &[&str]) -> String {
+    async fn token(&self, project: &Value, scopes: &[&str]) -> String {
         let token = self
             .write(
                 Method::POST,
                 "/account/tokens",
-                json!({"ingress":ingress,
+                json!({
            "project_ids":[project],"scopes":scopes,"label":"Tenant acceptance"}),
             )
             .await;
@@ -332,14 +332,12 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
     let (pg, mut app, reg, mock) = database().await;
     let config = Arc::make_mut(&mut app.config);
     config.content_origin = "https://content.example.test".into();
-    config.broker_origin = Some("https://managed.example.test".into());
     let public = Endpoint::run(server::management(app.clone()), "pages.example.test").await;
-    let managed = Endpoint::run(server::broker(app.clone()), "managed.example.test").await;
     let content = Endpoint::run(server::content(app.clone()), "content.example.test").await;
     let (owner, password) = local_owner(&app, &public).await;
     assert_eq!(owner.get("/auth/options").await["microsoft_enabled"], false);
     assert_eq!(mock.lock().unwrap().graph_calls, 0);
-    sqlx::query("UPDATE site SET multi_user=true")
+    sqlx::query("UPDATE site SET multi_user=true,allow_api_tokens=true")
         .execute(&pg.owner)
         .await
         .unwrap();
@@ -403,7 +401,6 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
     let publish = owner
         .token(
             id,
-            "direct",
             &["browse", "source", "submit", "publish", "publish_shared"],
         )
         .await;
@@ -439,18 +436,18 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
     };
     let first_ticket = read(redeem(&alex), 200).await;
     send(asset(&first_ticket), 200).await;
-    let invited_agent = alex.token(id, "direct", &["browse", "submit"]).await;
-    let bearer = taylor.token(id, "direct", &["browse", "submit"]).await;
-    let managed_token = taylor.token(id, "broker", &["browse"]).await;
+    let invited_agent = alex.token(id, &["browse", "submit"]).await;
+    let bearer = taylor.token(id, &["browse", "submit"]).await;
+    let reader = taylor.token(id, &["browse"]).await;
     let projects = || public.api(Method::GET, "/projects").bearer_auth(&bearer);
-    let via_broker = || managed.mcp(&managed_token);
+    let via_mcp = || public.mcp(&reader);
     assert!(has(&read(projects(), 200).await, id));
     assert!(has(
-        &read(via_broker(), 200).await["result"]["structuredContent"],
+        &read(via_mcp(), 200).await["result"]["structuredContent"],
         id
     ));
-    send(public.mcp(&managed_token), 401).await;
-    send(managed.mcp(&bearer), 401).await;
+    send(public.mcp(&bearer), 200).await;
+    send(public.mcp(&pages::secret()), 401).await;
 
     // Move the observation boundary without sleeping or changing machine time.
     sqlx::query("UPDATE entra_users SET observed_at=now()-interval '8 hours',valid_until=now()")
@@ -496,7 +493,7 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
         text(&expired["error"]["message"])
             .contains("https://pages.example.test/auth/microsoft/start")
     );
-    send(via_broker(), 403).await;
+    send(via_mcp(), 403).await;
     assert!(has(&alex.get("/projects").await, id));
     send(asset(&first_ticket), 404).await;
     assert!(!redeem(&alex).send().await.unwrap().status().is_success());
@@ -507,7 +504,7 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
         receipt["submission_id"],
         read(submit(), 200).await["submission_id"]
     );
-    send(via_broker(), 200).await;
+    send(via_mcp(), 200).await;
     assert_eq!(mock.lock().unwrap().graph_calls, 0);
 
     // Graph only receives mapped group IDs. Its synthetic directory contains
@@ -555,13 +552,13 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
     last = synced(&app, person, last).await;
     send(asset(&ticket), 404).await;
     send(projects(), 401).await;
-    send(via_broker(), 401).await;
+    send(via_mcp(), 401).await;
     assert!(has(&alex.get("/projects").await, id));
     mock.lock().unwrap().memberships.insert(second, vec![child]);
     refresh().await;
     last = synced(&app, person, last).await;
     send(projects(), 200).await;
-    send(via_broker(), 200).await;
+    send(via_mcp(), 200).await;
 
     // Sign-out while the remote response is outstanding cannot restore a
     // session. The worker holds no DB locks during this wait.
@@ -582,12 +579,12 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
     refresh().await;
     last = synced(&app, person, last).await;
     send(projects(), 401).await;
-    send(via_broker(), 401).await;
+    send(via_mcp(), 401).await;
     mock.lock().unwrap().disabled = None;
     refresh().await;
     synced(&app, person, last).await;
     send(projects(), 401).await;
-    send(via_broker(), 401).await;
+    send(via_mcp(), 401).await;
     worker.abort();
     let mut unavailable = app.clone();
     unavailable.microsoft = Arc::new(Microsoft::default());

@@ -11,7 +11,7 @@ A Microsoft group can give you permission to sign in, access to a project, or bo
 
 1. Open the **Management menu** in the upper-right corner and select **Account and tokens**. Choose **Sign in with Microsoft again**. If you're signed out, start at the Pages sign-in screen.
 2. Complete sign-in. Reopen **Library** and check the project selector. If you lost a group assignment, ask your administrator to verify the assignment and your admission to Pages.
-3. If an agent reports `microsoft_sign_in_required`, open the sign-in link yourself or go to your usual Pages address. After sign-in, retry the same operation with the same operation ID. A still-valid agent token can continue. Keep your password and browser session private.
+3. If an agent reports `microsoft_sign_in_required`, open the sign-in link yourself or go to your usual Pages address. After sign-in, retry the same operation with the same operation ID. A still-valid app connection or API token can continue. Keep your password and browser session private.
 
 ![Mira Chen's Account page showing membership from sign-in, when it expires and a link to sign in again.](images/microsoft/renew.png)
 *With Graph off, check when your sign-in groups expire (1). Choose Sign in with Microsoft again (2) to update them.*
@@ -63,4 +63,4 @@ Under **Microsoft users**, find the person and compare **Admission**, **Source**
 
 - **Needs refresh** can mean a check failed. Graph retains the last confirmed membership during an outage, which can delay removals. Disable a user or mapping locally when access must stop immediately.
 - **Blocked** means Pages detected a disabled or missing Microsoft account. Verify the account in Entra and let Graph check again. A local disable still applies. Previously revoked sessions and tokens stay revoked.
-- Changing mappings or switching sources clears earlier group evidence. Allow Graph to refresh, or have people sign in again when using sign-in groups. Turning off Microsoft sign-in ends Microsoft-backed sessions and revokes their agent tokens.
+- Changing mappings or switching sources clears earlier group evidence. Allow Graph to refresh, or have people sign in again when using sign-in groups. Turning off Microsoft sign-in ends Microsoft-backed sessions and revokes their app connections and API tokens.

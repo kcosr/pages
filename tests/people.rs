@@ -25,7 +25,7 @@ async fn setup() -> (Postgres, App, Actor) {
     let app = App::test(pg.runtime.clone());
     let mut headers = HeaderMap::new();
     headers.insert(header::COOKIE, "__Host-pages=browser".parse().unwrap());
-    let actor = auth::authenticate(&app, &headers, false, false)
+    let actor = auth::authenticate(&app, &headers, false, "/api/v1")
         .await
         .unwrap();
     (pg, app, actor)
@@ -206,7 +206,7 @@ async fn disabled_accounts_require_deliberate_recovery_and_cannot_reuse_credenti
         cookie.split(';').next().unwrap().parse().unwrap(),
     );
     assert!(
-        auth::authenticate(&app, &headers, false, false)
+        auth::authenticate(&app, &headers, false, "/api/v1")
             .await
             .is_ok()
     );
@@ -216,7 +216,7 @@ async fn disabled_accounts_require_deliberate_recovery_and_cannot_reuse_credenti
         .await
         .unwrap();
     assert!(
-        auth::authenticate(&app, &headers, false, false)
+        auth::authenticate(&app, &headers, false, "/api/v1")
             .await
             .is_err()
     );
@@ -244,7 +244,7 @@ async fn disabled_accounts_require_deliberate_recovery_and_cannot_reuse_credenti
         .unwrap();
     assert!(suspended().await.unwrap());
     assert!(
-        auth::authenticate(&app, &headers, false, false)
+        auth::authenticate(&app, &headers, false, "/api/v1")
             .await
             .is_err()
     );
@@ -365,7 +365,7 @@ async fn independent_recovery_for_former_administrators_and_last_local_owner() {
         header::COOKIE,
         session.split(';').next().unwrap().parse().unwrap(),
     );
-    let other = auth::authenticate(&app, &headers, false, false)
+    let other = auth::authenticate(&app, &headers, false, "/api/v1")
         .await
         .unwrap();
     let denied = call(

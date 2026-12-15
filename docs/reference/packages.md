@@ -57,7 +57,7 @@ Search uses Unicode NFC normalization and full case folding for matching and ret
 
 ## Submit from an agent
 
-All HTTP routes here are under `/api/v1`. Supply an authenticated Pages credential to the management API. For managed agents use the approved Broker tools. An agent needs `submit` and at least Contributor rights on the destination. Direct publication also requires Manager or Owner and `publish`. A shared audience additionally requires `publish_shared`.
+All HTTP routes here are under `/api/v1`. Use a Pages [OAuth access token](../operators/oauth.md) for the REST resource or, when enabled, a scoped personal API token. An MCP client needs the MCP resource when requesting OAuth access. An agent needs `submit` and at least Contributor rights on the destination. Direct publication also requires Manager or Owner and `publish`. A shared audience additionally requires `publish_shared`.
 
 Use a caller-generated UUID for `operation_id` on each business mutation. Keep it with the request until the outcome is known. If the connection drops, check `GET /operations/{operation_id}` before retrying the same exact request. A different request needs a fresh UUID. The original receipt and the current status can differ. Check `GET /submissions/{submission_id}` to learn the outcome of a later review.
 

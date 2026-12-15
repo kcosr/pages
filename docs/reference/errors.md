@@ -2,14 +2,14 @@
 
 If a write lost its response, **[check the original operation](#recover-a-write) before submitting again**. Choose your client to interpret an [HTTP response](#http), [MCP result](#mcp) or [CLI exit](#cli).
 
-Look up codes by topic in [authentication and requests](#requests-and-authentication), [library and publishing](#library-sharing-and-publishing), [uploads and storage](#uploads-and-storage), [Microsoft sign-in](#microsoft-sign-in-and-directory-refresh) or [administration and service health](#administration-and-service-health).
+Look up codes by topic in [authentication and requests](#requests-and-authentication), [OAuth](#oauth), [library and publishing](#library-sharing-and-publishing), [uploads and storage](#uploads-and-storage), [Microsoft sign-in](#microsoft-sign-in-and-directory-refresh) or [administration and service health](#administration-and-service-health).
 
 ## Recover a write
 
 1. Keep the original operation UUID, files, destination, flags and expected revision. The request ID traces one attempt. The operation ID identifies the change across attempts.
-2. Use the same account and route to look up the receipt. Run `pages receipt --operation "$OPERATION_ID" --json`, send `GET /api/v1/operations/{operation_id}` or call `get_operation`.
+2. Use the same account and an authorized credential for the resource to look up the receipt. Run `pages receipt --operation "$OPERATION_ID" --json`, send `GET /api/v1/operations/{operation_id}` or call `get_operation`.
 3. If a receipt exists, use its result. A `pending` submission awaits review. Check its current status with `pages status --submission "$SUBMISSION_ID" --json` or `get_submission`. A `published` result records the revision that went live. A receipt can show `removed` after permanent deletion.
-4. A missing receipt can mean that access changed. Verify the account, route, scopes and current permissions. If still authorized and the receipt is absent, retry the exact original request with the same operation ID. Stop if the result stays uncertain. Resolve the first attempt before using a new UUID for a changed request.
+4. A missing receipt can mean that access changed. Verify the account, token resource, scopes and current permissions. If still authorized and the receipt is absent, retry the exact original request with the same operation ID. Stop if the result stays uncertain. Resolve the first attempt before using a new UUID for a changed request.
 
 The CLI keeps unresolved writes under `$XDG_STATE_HOME/pages/pending` or `$HOME/.local/state/pages/pending`. Keep those records during recovery. A replacement token with sufficient permissions for the same person can recover a final submission receipt. Active uploads and their reservation and seal receipts require the original credential.
 
@@ -91,8 +91,6 @@ The CLI preserves reported Pages 4xx errors. Network failures, invalid replies a
 | --- | --- | --- |
 | `uncertain_outcome` | 503 | Check the original receipt. For a transfer, inspect `get_upload` before resending identical bytes. |
 | `request_failed` | 4xx | A rejection lacked a usable code. Check the route and proxy response. |
-| `broker_denied` | 403 | Verify the [Broker service, action grant and personal connection](../operators/broker.md). Stay on the managed route. |
-| `broker_unavailable` | 503 | Check that the trusted `agent-access` executable is on PATH and the Broker configuration is readable. |
 | `manifest_mismatch` | 409 | The server's sealed manifest differs from the local snapshot. Stop, verify files, hashes and destination, then stage a clean package. |
 | `io_error` | 500 | Check the reported I/O error, file ownership, permissions and available disk space on the affected machine. |
 
@@ -101,7 +99,7 @@ The CLI preserves reported Pages 4xx errors. Network failures, invalid replies a
 | Code | HTTP | How to respond |
 | --- | --- | --- |
 | `invalid_request` | 400 | Check required fields, UUIDs, values and duplicate keys against `pages contracts`. Send mutation fields in the JSON body. For MCP, check the protocol header and omit session IDs. |
-| `unauthorized` | 401 | Sign in again or verify the token's expiry, revocation and route. Use one bearer with no cookies. A Broker credential requires Broker. A site can disable direct access. |
+| `unauthorized` | 401 | Check the bearer, expiry and revocation. Use one bearer with no cookies. OAuth access tokens must match the REST or MCP resource. A site can disable personal API tokens. |
 | `forbidden` | 403 | Check credential scope, project selection, current role and site policy. For browser writes, reload to renew the session's CSRF token and verify the configured origin. |
 | `not_found` | 404 | Confirm the path, ID and current access. Pages also hides inaccessible resources. A sharing link may have expired or been revoked. |
 | `password_incorrect` | 403 | Check the current password before changing it. |
@@ -110,10 +108,27 @@ The CLI preserves reported Pages 4xx errors. Network failures, invalid replies a
 | `not_acceptable` | 406 | Include both `application/json` and `text/event-stream` in the MCP Accept header. |
 | `unsupported_media_type` | 415 | Send UTF-8 `application/json` for API objects and uncompressed MCP requests. Raw upload bytes require `application/octet-stream`. |
 | `too_large` | 413 | Reduce the request body. MCP and ordinary API JSON writes are capped at 1 MiB. Use a staged upload for larger packages. |
-| `rate_limited` | 429 | Wait a few minutes before trying again. Broker can also throttle calls. The managed CLI can wait and retry twice when throttled before dispatch. |
+| `rate_limited` | 429 | Wait a few minutes before trying again. |
 | `sign_in_busy` | 429 | Too many Microsoft sign-ins are pending. Wait before starting another sign-in. |
 
-To check which personal credential is in use, [verify its UUID](agents.md#verify-a-personal-credential). A mismatched ID returns `forbidden`. Check the configured secret store and the token's route. A successful check confirms the credential and route. It grants no extra project rights.
+For OAuth, verify the issuer, resource and project selection. Check the [authorization and token exchange](../operators/oauth.md#authorize-a-client). If the CLI cannot sign in, clear any personal API token settings and retry `pages login`. A disconnected grant requires fresh consent.
+
+## OAuth
+
+Authorization, token and revocation responses use OAuth error names. For example, the token endpoint can return HTTP 400 with `{"error":"invalid_grant"}`. A browser denial returns to the registered callback with `error=access_denied`. Check the issuer and state before interpreting the result. The [OAuth runbook](../operators/oauth.md) gives the request fields, lifetimes and registration rules.
+
+| OAuth error | How to respond |
+| --- | --- |
+| `access_denied` | The person declined authorization. Stop and let them decide whether to start again. |
+| `invalid_client` | HTTP 401 at a token endpoint. Check the registered ID, enabled state and client authentication. Use the confidential client’s secret only on the server. |
+| `unsupported_response_type` | Send `response_type=code` to the authorization endpoint. Use query parameters for the callback. |
+| `unsupported_grant_type` | Use `authorization_code` for the first exchange or `refresh_token` to rotate a token pair. |
+| `invalid_scope` | Request distinct space-separated scopes the registration permits. Include `submit` with `publish` and both with `publish_shared`. |
+| `invalid_target` | Use the exact management origin followed by `/api/v1` for REST or `/mcp` for MCP throughout the grant. |
+| `invalid_grant` | A code or refresh token may have expired, been revoked or already been used. Check the callback and PKCE verifier, then start a new authorization. A confirmed replay of a code or rotated refresh token revokes the connection. |
+| `server_error` | Check site readiness. Reconnect if a code or refresh token may have been consumed. |
+
+For OAuth `invalid_request`, check duplicate or missing fields, S256 PKCE, the registered callback and the form encoding. The CLI translates a rejected grant to `unauthorized`, a denied connection to `forbidden` and malformed requests to `invalid_request`. After an interrupted refresh, run `pages login` again and check **Connected apps** for any unused grant. If logout cannot confirm revocation, the saved connection remains available for a logout retry.
 
 ## Library, sharing and publishing
 
@@ -136,7 +151,7 @@ For conflicts, reload the current state and compare it with your planned change.
 | `revision_changed` | 409 | Reload the viewer to open the current revision. |
 | `revision_unavailable` | 409 | Choose an available published revision for the link. |
 | `review_stale` | 409 | Reopen the review and recheck the proposal, current revision and audience before deciding. |
-| `author_blocked` | 409 | Ask an authorized author to submit again with a valid credential. |
+| `author_blocked` | 409 | Account blocks, security revocations, app disconnection and client disablement can prevent approval. Ask an authorized author to submit again with a valid credential. |
 | `package_changed` | 409 | Reload the page and verify the selected package and target before retrying. |
 | `package_withdrawn` | 409 | Select an available package or submit a clean replacement. |
 | `index_changed` | 409 | Search indexing changed during the operation. Refresh and try again. |
@@ -196,7 +211,7 @@ Interactive Microsoft sign-in failures can redirect to `/?auth_error=microsoft`.
 | `recovery_stale` | 409 | Review the current owner, proposed recipient and project state. Request a fresh recovery if still needed. |
 | `operator_unchanged` | 409 | Check the operator binding. Follow the [recovery procedure](../operators/recovery.md) with a fresh enrollment or replacement key. |
 | `database_incompatible` | 503 | Check the reported reason and [PostgreSQL requirements and migrations](../operators/postgres.md) before bringing the service online. |
-| `unavailable` | 503 | Check the management origin, proxy, service readiness and database connectivity. For a CLI connection check, also verify the expected route. |
+| `unavailable` | 503 | Check the management origin, proxy, service readiness and database connectivity. For the CLI, check access to the OAuth endpoints as well. |
 | `internal` | 500 | Record the request ID and contact the operator. Check the receipt before retrying a write. |
 
 Some responses contain only an HTTP status. Check the URL and method on a bare 404 or 405. An asset request returning 416 needs a valid byte range. Check the size in `Content-Range` or request the full asset. A 503 from `/ready` warrants a check of the [service and dependencies](../operators/installation.md).

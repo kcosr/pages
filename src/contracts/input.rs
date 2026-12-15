@@ -29,7 +29,6 @@ pub enum Kind {
     Page,
 }
 
-input!(CheckConnection { token_id: Uuid });
 input!(ListProjects { #[schemars(range(min=1, max=100))] limit: Option<u32>, #[schemars(length(min=1, max=8192))] cursor: Option<String> });
 input!(ListItems {
     project_id: Option<Uuid>, parent_id: Option<Uuid>, shared: Option<bool>,

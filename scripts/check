@@ -74,9 +74,10 @@ case "${1:-}" in
     npm run guide:capture --prefix web -- --check microsoft
     ;;
   12)
-    run_tests --test broker
-    : "${PAGES_TEST_BROKER_BIN:?Provide a directory containing agent-access and agent-access-broker}"
-    PAGES_TEST_BROKER_BENCH=1 run_tests --test broker_live -- --ignored --nocapture
+    run_tests --test authorization --test oauth_live --test quickstart --test instances
+    run_tests --lib signed_microsoft_login_returns
+    run_tests --test cli
+    npm run guide:capture --prefix web -- --check oauth
     ;;
   13)
     run_tests --test library_plans

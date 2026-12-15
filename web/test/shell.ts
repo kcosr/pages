@@ -18,7 +18,7 @@ const profile = {
   public_links: false,
   index_text: true,
   allow_empty_trash: false,
-  direct_agents: true,
+  allow_api_tokens: false,
   local_login: 'ada',
 }
 const item = { role: 'owner', version: 1, changed_at: stamp, project_id: root.id, parent_id: null }
@@ -66,11 +66,11 @@ const all = [
   { ...choices, id: 'survey', title: 'Observing log' },
 ]
 const empty = { items: [], next_cursor: null }
-export async function install(page: Page, options: { team?: boolean } = {}) {
+export async function install(page: Page, options: { team?: boolean; apiTokens?: boolean } = {}) {
   const requests: { path: string; body: Record<string, unknown> }[] = []
   const unexpected: string[] = []
   const errors: string[] = []
-  const person = { ...profile, multi_user: !!options.team }
+  const person = { ...profile, multi_user: !!options.team, allow_api_tokens: !!options.apiTokens }
   page.on('pageerror', (error) => errors.push(error.message))
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request()
@@ -109,7 +109,7 @@ export async function install(page: Page, options: { team?: boolean } = {}) {
           index_count: 4,
           index_total: 4,
           active_public_links: 0,
-          active_direct_tokens: 3,
+          active_api_tokens: options.apiTokens ? 3 : 0,
         })
       case '/admin/publishing-policy':
         return respond({ policy_version: 1, review_new: false, review_updates: true })
@@ -164,6 +164,7 @@ export async function install(page: Page, options: { team?: boolean } = {}) {
       case '/pages/guide/links':
         return respond({ access_version: 1, items: [] })
       case '/account/tokens':
+      case '/account/connections':
         return respond({ items: [] })
       case '/editor/drafts':
         return respond({ ...draft, status: 'working', title: body.title })
