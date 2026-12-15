@@ -1,6 +1,8 @@
 # Connect through Agent Access Broker
 
-Use this route when your organization manages agent access through Broker. Your administrator must have connected the Pages service and allowed your account to use it. You need the `pages` and `agent-access` commands and a personal Broker configuration.
+Use this route when your organization manages agent access through Broker. Your agent calls Broker, which checks the requested action and forwards approved requests to Pages with your personal Pages token. Pages checks that token and your permissions. The connection starts at the agent. Pages only receives requests from Broker.
+
+Your administrator must have registered Pages in Broker and allowed your account to use it. You need the `pages` and `agent-access` commands and a personal Broker configuration.
 
 ## Connect your Pages account
 
@@ -11,22 +13,33 @@ Use this route when your organization manages agent access through Broker. Your 
 ![Create agent token with the Broker route selected and permission to submit drafts](images/broker/route.png)
 *1. Choose Broker so the credential works on the managed route. 2. Submit drafts allows review requests. Leave both immediate publishing options off for this example.*
 
-4. Choose **Create token**. Copy the value into the personal Pages connection in Broker’s credentials screen, save it and verify the connection. Pages shows this value once. Keep it out of commands and agent prompts.
-5. In Pages, choose **Done** and check the token name, route, selected projects, permissions and expiry. You can return to this screen to revoke the connection.
+4. Choose **Create token**. Copy the value into the personal Pages connection in Broker’s credentials screen and save it. Pages shows this value once. Keep it out of commands and agent prompts.
+5. In Pages, choose **Done** and check the token name, route, selected projects, permissions and expiry. Choose **Test connection** beside this new token.
 
 ![Account listing for Observation assistant with its broker route, project, permissions and expiry](images/broker/connection.png)
-*1. The entry identifies the personal credential used by Broker. The direct credential below it has different permissions.*
+*Find the personal credential by name (1) and open its connection test (2).*
 
 Use Tab and Space to toggle permissions. On a phone, scroll through the entire permission list before creating a token.
 
 ## Verify your agent’s route
 
-Give the CLI the path to your personal `agent-access` configuration. That file connects the agent to Broker. Your Pages credential stays in Broker. In a Unix shell, clear any direct Pages settings first.
+Select **Copy** in the test dialog. The command contains a public token ID. Your Pages credential stays in Broker. Give the CLI the path to your personal `agent-access` configuration. In a Unix shell, clear any direct Pages settings first.
+
+![Test connection dialog with the managed check command and Copy button marked.](images/broker/test.png)
+
+*Check that the command uses the Broker route (1), then copy it (2).*
 
 ```sh
 unset PAGES_URL PAGES_TOKEN PAGES_TOKEN_FILE PAGES_PROFILE
 export PAGES_VIA=broker
 export PAGES_BROKER_CONFIG="$HOME/.config/agent-access/client.toml"
+```
+
+Run the copied `pages check-connection` command here. It calls `check_connection` through Broker and checks the credential ID against the one you selected. Expect `"verified": true` and `"ingress": "broker"`. If the previous credential is still active in Broker, this test fails. Check the saved personal connection and the tool grant before revoking the old token. Choose **Done** in Pages when finished.
+
+Next, check the agent's access to your project and folder.
+
+```sh
 pages projects --json
 pages list --folder "/Field guides" --json
 ```

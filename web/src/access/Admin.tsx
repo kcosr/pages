@@ -174,6 +174,76 @@ function SiteSettings({ site, done, reload }: { site: Site; done: () => void; re
   )
 }
 
+type ServiceStatus = {
+  version: string
+  executable_sha256: string | null
+  migration: number
+  required_migration: number
+  database_ready: boolean
+  broker_listener: boolean
+  microsoft: 'off' | 'claims' | 'graph' | 'configuration_required'
+  graph_failures: number
+}
+
+const microsoftMode = {
+  off: 'Off',
+  claims: 'Sign-in groups',
+  graph: 'Microsoft Graph',
+  configuration_required: 'Check registration and keys',
+}
+
+function Diagnostics() {
+  const { data, status, retry } = useRead<ServiceStatus>('/admin/diagnostics')
+  const { session } = useApp()
+  return (
+    <section className="stack block">
+      <div className="row wrap">
+        <h2 className="grow">Service diagnostics</h2>
+        <button className="border" onClick={retry}>
+          <RefreshCw /> Refresh diagnostics
+        </button>
+        <HelpLink article="accounts" />
+      </div>
+      {status ??
+        (data && (
+          <>
+            <div className="stack compact">
+              <strong>Pages {data.version}</strong>
+              <small>SHA-256 of the executable serving this request</small>
+              <code className="build-digest">{data.executable_sha256 ?? 'Unavailable'}</code>
+            </div>
+            <dl className="dependencies">
+              <dt>PostgreSQL</dt>
+              <dd>{data.database_ready ? 'Ready' : 'Check database readiness'}</dd>
+              <dt>Database migrations</dt>
+              <dd>
+                {data.migration} installed · {data.required_migration} required
+              </dd>
+              <dt>Broker listener</dt>
+              <dd>{data.broker_listener ? 'Configured' : 'Off'}</dd>
+              {session.multi_user && (
+                <>
+                  <dt>Microsoft Entra</dt>
+                  <dd>{microsoftMode[data.microsoft]}</dd>
+                  {data.microsoft === 'graph' && (
+                    <>
+                      <dt>Accounts with refresh errors</dt>
+                      <dd>{data.graph_failures}</dd>
+                    </>
+                  )}
+                </>
+              )}
+            </dl>
+            <small>
+              These checks use local configuration and database state. To verify a managed connection, open Account
+              and tokens and choose Test connection for your Broker token.
+            </small>
+          </>
+        ))}
+    </section>
+  )
+}
+
 function Settings() {
   const { refresh, updateSession } = useApp()
   const policy = useRead<Policy>('/admin/publishing-policy')
@@ -730,6 +800,7 @@ export default function Admin() {
         ] as const)
       : []),
     ['audit', 'Activity', Activity],
+    ['diagnostics', 'Diagnostics', Diagnostics],
   ] as const
   const Screen = sections.find(([id]) => id === route.id)?.[2] ?? Settings
   return (

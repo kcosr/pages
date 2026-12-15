@@ -35,6 +35,42 @@ async fn login_attempts(pg: &Postgres, login: &str) -> Option<i32> {
 }
 
 #[tokio::test]
+async fn diagnostics_are_session_admin_only_and_redacted() {
+    let s = Site::new().await;
+    let url = format!("{}/api/v1/admin/diagnostics", s.public);
+    let get = || s.client.get(&url);
+    let admin = || get().header("cookie", "__Host-pages=browser");
+    status(get(), 401).await;
+    status(get().bearer_auth(&s.direct), 403).await;
+    status(admin().query(&[("detail", "secret")]), 400).await;
+    let details: Value = admin()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sha = details["executable_sha256"].as_str().unwrap();
+    assert_eq!(hex::decode(sha).unwrap().len(), 32);
+    assert_eq!(
+        details,
+        json!({
+            "version":env!("CARGO_PKG_VERSION"), "executable_sha256":sha,
+            "migration":pages::postgres::VERSION, "required_migration":pages::postgres::VERSION,
+            "database_ready":true,"broker_listener":true,"microsoft":"off","graph_failures":0
+        })
+    );
+    sqlx::query("UPDATE users SET administrator=false WHERE id=$1")
+        .bind(Uuid::from_u128(1))
+        .execute(&s.pg.owner)
+        .await
+        .unwrap();
+    status(admin(), 403).await;
+}
+
+#[tokio::test]
 async fn listener_and_credential_boundaries() {
     let s = Site::new().await;
     let root = format!("{}/api/v1", s.public);

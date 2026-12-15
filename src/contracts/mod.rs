@@ -32,8 +32,18 @@ pub struct Tool {
 
 impl Tool {
     pub fn visible_to(&self, actor: &Actor) -> bool {
-        actor.discovery
-            || self
+        if actor.discovery {
+            // A catalog import can inspect every schema, never invoke it.
+            return true;
+        }
+        let class = match (actor.session, actor.ingress.as_deref()) {
+            (true, _) => "session",
+            (false, Some("direct")) => "direct_agent",
+            (false, Some("broker")) => "broker_agent",
+            _ => return false,
+        };
+        self.credential_classes.contains(&class)
+            && self
                 .scope
                 .split('|')
                 .any(|choice| choice.split('+').all(|scope| actor.has(scope)))
@@ -92,6 +102,19 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     use input::*;
     use output as out;
     vec![
+        Tool {
+            credential_classes: &["direct_agent", "broker_agent"],
+            ..entry!(
+                check_connection,
+                GET,
+                "/connection",
+                "browse|source|submit|publish|publish_shared|organize",
+                "self",
+                schema::<CheckConnection>(),
+                out::connection(),
+                "Verify that this request used the expected personal agent credential. Supply its public token UUID, never its secret."
+            )
+        },
         entry!(
             list_projects,
             GET,
@@ -273,6 +296,12 @@ pub fn summary(data: &Value) -> String {
         Some("rejected") => "Draft rejected.".to_owned(),
         Some("superseded") => "Draft superseded.".to_owned(),
         Some("removed") => "Removed.".to_owned(),
+        _ if data["verified"] == true && data["ingress"] == "broker" => {
+            "Personal agent credential verified through Broker.".to_owned()
+        }
+        _ if data["verified"] == true && data["ingress"] == "direct" => {
+            "Personal agent credential verified through the direct route.".to_owned()
+        }
         _ if data["items"].is_array() => {
             format!("{} results.", data["items"].as_array().unwrap().len())
         }

@@ -145,6 +145,7 @@ function checkLink(file, url, image) {
 // Check the documented Pages commands statically. Never execute shell snippets,
 // substitute environment variables or connect to a configured installation.
 const agentCommands = {
+  'check-connection': 'token-id',
   projects: 'limit cursor',
   list: 'limit cursor project parent folder shared',
   search: 'limit cursor project folder kind include-text',

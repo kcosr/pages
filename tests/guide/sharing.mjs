@@ -148,6 +148,7 @@ export async function capture({page,figure,api,guide,origin,agent,project}) {
   await shot('existing',snapshot,live)
   await revoke(snapshot)
   await revoke(live)
+  await page.locator('.toast').waitFor({state:'hidden'})
   await shot('revoked',snapshot,live)
   if (!settings.public_links) await publicSetting(false)
 

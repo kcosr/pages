@@ -58,6 +58,7 @@ Use the Broker administrator UI or authenticated admin API. For browser sessions
 
 | Workflow | Read-only actions | Write-capable actions |
 | --- | --- | --- |
+| Verify a personal credential | `check_connection` | |
 | Browse | `list_projects`, `list_items`, `search_pages`, `get_page` | |
 | Read previous publications | `list_revisions`, `read_page_files` | |
 | Submit and recover | `get_submission`, `get_operation` | `create_page`, `update_page` |
@@ -98,11 +99,21 @@ token_file = "/run/secrets/broker-agent"
 
 ## 4. Verify the route
 
-Use a trusted `agent-access` executable on PATH. Clear direct Pages settings. Check [the user workflow](../guide/broker.md) with a fully scoped account, then with an account restricted to a different project.
+Use a trusted `agent-access` executable on PATH. Clear direct Pages settings. For an existing import, discover and accept the read-only `check_connection` action and grant it to the intended callers. On the new token’s row in **Account and tokens**, choose **Test connection**. Set `TOKEN_ID` to the public UUID from the displayed command. Keep the bearer secret in Broker.
 
 ```sh
 unset PAGES_URL PAGES_TOKEN PAGES_TOKEN_FILE
 export PAGES_PROFILE="$HOME/.config/pages/managed.toml"
+pages check-connection --via broker --token-id "$TOKEN_ID" --json
+```
+
+Expect `{"verified":true,"ingress":"broker"}` on stdout and a Broker request ID on stderr. Pages compares the authenticated credential to the exact UUID supplied. A different token for the same person fails too. On a mismatch, check the personal binding before revoking the previous token. The CLI also rejects a reply for the wrong route.
+
+Any personal agent scope is sufficient. This check grants no project access and requires no Browse permission. A browser session or a catalog credential cannot run it. For a scoped Broker MCP client, call `check_connection` with `{"inputs":{"token_id":"<public UUID>"}}` as the arguments. The generic Broker invocation takes `{"token_id":"<public UUID>"}` as its input.
+
+Next check [the user workflow](../guide/broker.md) with a fully scoped account, then with an account restricted to a different project.
+
+```sh
 pages projects --json
 pages publish ./log --name "Observation log" --draft-only --json
 pages receipt --operation "$OPERATION_ID" --json
@@ -124,7 +135,7 @@ For generic invocation inspect `result.upstreamMcp.structuredContent`. For scope
 ## 5. Maintain and troubleshoot
 
 - **Catalog changes.** Manually discover after an upgrade. Compare schemas, behavior and read/write classifications. Broker quarantines missing or changed actions after a complete refresh. Review affected grants and accept changes explicitly. Refresh conflicting versions and review the new preview before acceptance. Repeat this process after rolling back.
-- **Credential rotation.** Replace and verify the personal token, then revoke the old one. A replacement with current access under the same owner can read prior receipts. Finish in-progress uploads before rotation. For discovery rotation, replace the dedicated slot, repeat discovery and review any changes. A suspected compromise requires revocation and an explicit review of pending submissions.
+- **Credential rotation.** Finish uploads. Create a replacement token while the old one is still valid, update the personal binding in Broker, and run the [route check](#4-verify-the-route) with the replacement UUID. Revoke the old credential after the check succeeds. A replacement with current access under the same owner can read prior receipts. For discovery rotation, replace the dedicated slot, repeat discovery and review any changes. A suspected compromise requires immediate revocation and an explicit review of pending submissions.
 - **No result after dispatch.** Preserve `operation_id`. Look up `get_operation` through the original route. Check `get_submission` for current status. An uncertain dispatch is never retried automatically with a new key. If no receipt exists, confirm access before repeating exactly the same input and original key. Handle `operation_mismatch` as a conflict. If the Broker is down, keep browser access available and wait for managed access to recover.
 - **Transfer limits.** An encoded full chunk already occupies 65,536 characters before its JSON envelope. Allow request and response overhead, the full catalog and a 256-entry manifest. Each action has its own 90-second CLI deadline. The CLI uses at most three concurrent chunks, private temporary input files and bounded admission backoff. Reserve enough action quota for the requested throughput. A 25 MiB transfer needs 534 chunk calls plus reservation, status, sealing and submission. A lower installation file or package limit still applies.
 - **Missing tools or denied access.** Check the accepted manifest, quarantined actions, user grant, execution context, incoming token class, selected personal credential, Pages account, project list and current role. Look for expired credentials or required Microsoft sign-in. Never resolve the problem by adding a shared upstream bearer.
@@ -141,7 +152,8 @@ PAGES_TEST_BROKER_BENCH=1 cargo test --locked --test broker_live -- --ignored --
 
 Omit `PAGES_TEST_BROKER_BENCH` for the shorter test. The fixture checks the following outcomes on the tested Broker revision.
 
-- Real HTTP and stdio clients list and invoke accepted actions. A full catalog import has 16 actions. The first user creates a private page and submits a pending update. The second user cannot see that page or its submission and receipt.
+- Real HTTP and stdio clients list and invoke accepted actions. A full catalog import has 17 actions. Both clients verify the expected token UUID. The first user creates a private page and submits a pending update. The second user cannot see that page or its submission and receipt.
+- Before rotation, the replacement UUID fails verification. After changing the personal binding, the replacement succeeds and the original UUID fails even while both tokens are valid. The second user can check a submit-only credential without Browse and loses this ability when the credential is revoked.
 - A separate authenticated browser session publishes v2. The managed client sees the new status and the original pending receipt. Search reflects the new version, a temporary team grant and its removal.
 - A replacement personal token recovers the same completed operation. Changing its input returns a conflict. Revocation, grant removal, disconnection, a quarantined schema change and an offline Broker all block the affected calls. Disabling direct access also blocks direct REST and MCP publications with each token class.
 

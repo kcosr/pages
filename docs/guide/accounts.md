@@ -38,7 +38,22 @@ Your current permissions still apply. Test the connection by asking the agent to
 
 ## Replace or revoke a token
 
-For a planned replacement, create a new token and test it with the agent first. If a token was exposed, revoke it immediately. On **Account and tokens**, choose **Revoke** beside the affected name.
+For a planned replacement, create the new token, store it in the agent's credential manager and leave the old token active while you check the change. If a token was exposed, revoke it immediately.
+
+1. On **Account and tokens**, choose **Test connection** beside the new token. This option appears on active personal tokens. A discovery token can only list tool definitions.
+2. Select **Copy**. The command includes the token's public ID. It contains no secret.
+3. Run the command where the agent runs. For a direct connection, configure `PAGES_URL` and `PAGES_TOKEN_FILE` there first. For managed access, follow [the Broker instructions](broker.md).
+4. Look for `"verified": true` and the expected route in `ingress`. If the old token is still in use, the check fails. Check the configured credential file or Broker connection and try again. This test checks which token made the request. Use a separate read or draft to check permissions for a specific page.
+
+![Test connection dialog showing the direct check command and its Copy button.](images/accounts/test.png)
+
+*Review the command for the new token (1) and copy it (2) to the agent's terminal.*
+
+Choose **Done**. For a rotation, keep the verified replacement and choose **Revoke** beside the old token's name. Check the name and issue date before continuing.
+
+### Retire an unused token
+
+In this separate example the agent has finished the field guide. To end its access, choose **Revoke** beside **Field guide updates**.
 
 1. Select **Security incident** if someone else may have used it. This also blocks publication of pending proposals made with that token. Leave it clear for routine replacement.
 2. Choose **Revoke token**. Existing clients using it lose access.
@@ -112,3 +127,13 @@ Open **Settings** and select **Activity**. Expand a row to see its actor and ava
 ![Activity tab with a recent token revocation row and Refresh activity highlighted.](images/accounts/activity.png)
 
 *The Activity tab (1) lists the latest events first. Expand an event (2) or use Refresh activity (3) to check for new events.*
+
+## Check the running service
+
+As an administrator, open **Settings → Diagnostics**. Compare the version and SHA-256 fingerprint with the build report from your operator. Verify **PostgreSQL** shows **Ready** and the installed and required migration numbers match. Choose **Refresh diagnostics** after a change.
+
+![Service diagnostics with the executable fingerprint, database and Broker status, and refresh control.](images/accounts/diagnostics.png)
+
+*Compare the executable fingerprint (1), check the dependencies (2) and refresh the report (3).*
+
+Each report describes the instance that answered this request. **Configured** means that instance has a Broker listener. Use **Test connection** on your token to check the complete route. In a team installation the report also shows the Microsoft sign-in mode and any Graph refresh failures. For an error, check **Microsoft Entra** in Settings or contact the operator. If the database is offline, the signed-in report may be unavailable. Ask the operator to check readiness on the private health listener.

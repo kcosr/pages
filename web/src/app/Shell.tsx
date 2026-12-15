@@ -32,7 +32,7 @@ import {
   type Project,
   type Segment,
 } from './model'
-import { Dialog, ErrorNotice, HelpLink, IconButton, useAction, useList, useRead } from './ui'
+import { Dialog, ErrorNotice, HelpLink, IconButton, ShellLayout, useAction, useList, useRead } from './ui'
 import { Collection, Explorer, SearchResults, Sidebar, Trash, useDrop, type SearchState } from '../library/Library'
 import { Manage } from '../library/Manage'
 import { Frame } from '../viewer/Frame'
@@ -213,11 +213,6 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     }
   }, [reset, route.url])
   useEffect(() => {
-    if (!toast) return
-    const timer = setTimeout(() => message(''), 3800)
-    return () => clearTimeout(timer)
-  }, [toast])
-  useEffect(() => {
     document.title = title + ' · Pages'
   }, [title])
   useEffect(() => {
@@ -394,7 +389,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
         closeNav: () => reveal(false),
       }}
     >
-      <div className="app">
+      <ShellLayout toast={toast} message={message}>
         <div className="toolbar" hidden={focused}>
           {navButton}
           <span className="divider" />
@@ -537,13 +532,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
             </div>
           </Dialog>
         )}
-        {toast && (
-          <button className="toast" role="status" onClick={() => message('')}>
-            {toast}
-            <X />
-          </button>
-        )}
-      </div>
+      </ShellLayout>
     </Context.Provider>
   )
 }

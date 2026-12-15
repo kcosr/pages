@@ -2,6 +2,8 @@
 
 Start with the [illustrated walkthrough](../guide/publishing.md) or [managed access](../guide/broker.md). All three clients use the same authorization, project selection, publication policy and durable operation receipts. Browser decisions, editing, sharing, destructive actions and administration remain outside the agent catalog.
 
+If a request fails or a write loses its response, see [Error codes and troubleshooting](errors.md) for examples, receipt checks and retry instructions.
+
 ## Connect
 
 Use the management origin with no path or trailing slash. HTTPS is required outside local development. A direct agent supplies a personal bearer on every request. Scope the credential to the required projects and permissions under **Account and tokens**. Keep its value out of command arguments, chat, package files and logs. OAuth discovery and browser cookies are unavailable for agent authentication.
@@ -27,12 +29,27 @@ Command options override environment settings and corresponding profile values. 
 
 For a managed profile, follow the [Broker runbook](../operators/broker.md). Clear direct connection flags and environment variables. A Broker-only site rejects direct credentials, including previously valid ones.
 
+### Verify a personal credential
+
+Open **Account and tokens** and select **Test connection** beside an active Direct or Broker personal token. Copy the command and run it with the agent's configuration. The dialog shows the token's UUID. Keep the secret in the configured credential store. This read-only check works with any valid personal agent credential, even without browse access.
+
+For a script, set `TOKEN_ID` to the displayed UUID. A signed-in browser can also read the token's `id` from `GET /api/v1/account/tokens`.
+
+```sh
+pages check-connection --via broker --token-id "$TOKEN_ID" --json
+```
+
+A managed check returns `{"verified":true,"ingress":"broker"}`. With a direct profile, use `--via direct` and expect `{"verified":true,"ingress":"direct"}`. An HTTP client can send `GET /api/v1/connection?token_id=<uuid>` with a direct bearer. The MCP equivalent is `check_connection` with `{"token_id":"<uuid>"}`.
+
+A mismatched UUID returns `forbidden` without disclosing the active credential. Browser sessions and discovery credentials cannot perform this check. Each later operation still requires its own permissions. When rotating credentials, verify the replacement on the expected route before revoking the previous token.
+
 ## Operation map
 
 Prefix every HTTP path below with `/api/v1`. Put IDs shown in braces in the URL. Send remaining GET fields as query parameters and other fields as UTF-8 JSON. MCP takes the complete argument object including path variables. Every POST requires a fresh UUID in `operation_id`. PUT identifies the chunk by upload ID and index. Use `pages contracts` for the installed operation inventory. The [reviewed catalog](../../tests/mcp-fixtures/agent-contracts.json) includes JSON Schemas, scopes, credential classes, role requirements and retry rules.
 
 | CLI after `pages` | MCP tool | HTTP | Scope |
 | --- | --- | --- | --- |
+| `check-connection --token-id ID` | `check_connection` | `GET /connection?token_id=ID` | Any personal agent credential |
 | `projects` | `list_projects` | `GET /projects` | browse |
 | `list` | `list_items` | `GET /items` | browse |
 | `search QUERY` | `search_pages` | `GET /search` | browse |

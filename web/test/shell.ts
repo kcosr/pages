@@ -160,7 +160,7 @@ export async function install(page: Page, options: { team?: boolean } = {}) {
           },
         })
       case '/items/guide/grants':
-        return respond({ access_version: 1, grants: [] })
+        return respond({ access_version: 1, grants: [], inherited: [] })
       case '/pages/guide/links':
         return respond({ access_version: 1, items: [] })
       case '/account/tokens':

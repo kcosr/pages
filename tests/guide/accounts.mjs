@@ -75,12 +75,18 @@ export async function capture({ page, figure }) {
   const row = page
     .locator(".row.block")
     .filter({ hasText: "Field guide updates" });
+  await row.getByRole("button", {name: "Test connection"}).click();
+  const command = label("Connection test command");
+  assert.match(await command.inputValue(), /^pages check-connection --via direct --token-id [0-9a-f-]{36} --json$/);
+  await figure(page, "accounts/test", [command, button("Copy")], ["left","right"]);
+  await click("Done");
   await row.getByRole("button", { name: "Revoke" }).click();
   await picture("revoke", panel.locator("label"), button("Revoke token"));
   const revoke = page.waitForResponse((r) => r.url().endsWith("/revoke"));
   await click("Revoke token");
   assert.equal((await revoke).status(), 200);
   await row.getByText(/^Revoked /).waitFor();
+  assert.equal(await row.getByRole("button", {name: "Test connection"}).count(),0);
   await page.reload();
   await row.getByText(/^Revoked /).waitFor();
   await picture(
@@ -122,6 +128,15 @@ export async function capture({ page, figure }) {
     entry.locator(":scope > summary"),
     button("Refresh activity"),
   );
+  await click("Diagnostics");
+  const hash = page.locator("code.build-digest");
+  await hash.waitFor();
+  assert.match(await hash.innerText(),/^[0-9a-f]{64}$/);
+  const refresh = page.waitForResponse(r => r.url().endsWith('/api/v1/admin/diagnostics'));
+  await click("Refresh diagnostics");
+  assert.equal((await refresh).status(),200);
+  await page.getByText("Ready", {exact:true}).waitFor();
+  await picture("diagnostics", hash, page.locator("dl.dependencies"), button("Refresh diagnostics"));
   await click("Management menu");
   await click("Sign out · Ada");
   await label("Username").waitFor();

@@ -281,6 +281,8 @@ async fn worker_started_in_single_user_mode_refreshes_after_teams_and_graph_are_
     let reader = public.sign_in(&mock, object, vec![]).await;
     assert_eq!(reader.info["user_id"], person["user_id"]);
     assert_eq!(reader.info["microsoft"]["source"], "claims");
+    assert_eq!(owner.get("/admin/diagnostics").await["microsoft"], "claims");
+    assert_eq!(mock.lock().unwrap().graph_calls, 0);
     assert_eq!(
         owner.get("/admin/groups").await["items"][0]["member_ids"],
         json!([])
@@ -309,6 +311,17 @@ async fn worker_started_in_single_user_mode_refreshes_after_teams_and_graph_are_
     assert_eq!(reader.get("/session").await["microsoft"]["source"], "graph");
     assert!(!worker.is_finished());
     worker.abort();
+    let calls = mock.lock().unwrap().graph_calls;
+    let status = owner.get("/admin/diagnostics").await;
+    assert_eq!(status["microsoft"], "graph");
+    assert_eq!(status["graph_failures"], 0);
+    sqlx::query("UPDATE entra_users SET last_error_code='directory_incomplete' WHERE object_id=$1")
+        .bind(object)
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    assert_eq!(owner.get("/admin/diagnostics").await["graph_failures"], 1);
+    assert_eq!(mock.lock().unwrap().graph_calls, calls);
     let peer = mock.lock().unwrap();
     assert_eq!(peer.exchanges, 1);
     assert!(peer.graph_batches > 0);

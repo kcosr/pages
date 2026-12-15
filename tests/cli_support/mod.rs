@@ -47,6 +47,14 @@ fn router(listener: TcpListener, app: axum::Router) -> JoinHandle<()> {
 }
 
 impl Site {
+    pub async fn token_id(&self, bearer: &str) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM credentials WHERE secret_hash=$1")
+            .bind(digest(bearer.as_bytes()))
+            .fetch_one(&self.pg.runtime)
+            .await
+            .unwrap()
+    }
+
     pub async fn new() -> Self {
         Self::with_broker(|router| router).await
     }

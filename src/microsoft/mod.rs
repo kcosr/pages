@@ -55,6 +55,16 @@ pub fn routes() -> Router<App> {
         .route("/api/v1/admin/directory/test", post(admin::test))
 }
 
+/// Check this instance's registration against the active site configuration
+/// without a network request or exposing directory identifiers.
+pub(crate) async fn configuration(app: &App, db: &mut PgConnection) -> Result<&'static str> {
+    let site = Site::load(db, false).await?;
+    if site.microsoft_enabled && site.registration(app).is_err() {
+        return Ok("configuration_required");
+    }
+    Ok(site.source())
+}
+
 #[derive(sqlx::FromRow, Clone)]
 struct Site {
     multi_user: bool,

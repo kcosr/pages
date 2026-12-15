@@ -35,6 +35,7 @@ Expose JSON under `/api/v1` on the management origin. The Rust CLI calls HTTP wi
 
 | HTTP under `/api/v1` | MCP tool | Input or result |
 | --- | --- | --- |
+| `GET /connection?token_id={id}` | `check_connection` | Confirm the active personal agent credential matches the supplied public ID and return its ingress. Deny sessions, discovery tokens and mismatches. |
 | `GET /projects`, `GET /items` | `list_projects`, `list_items` | Visible roots or children, allowed actions and cursor. Include only projects the caller may see. |
 | `GET /search` | `search_pages` | Query, project or folder scope, kind, optional body text, cursor. Same [search rules](storage.md#title-filter-and-library-search) as the UI. |
 | `GET /pages/{id}` | `get_page` | Stable ID, allowed path, live number, title, item version and permitted actions |

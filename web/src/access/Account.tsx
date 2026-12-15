@@ -192,11 +192,47 @@ function Issue({ close, done }: { close: () => void; done: () => void }) {
   )
 }
 
+function ConnectionTest({ token, close }: { token: AgentToken; close: () => void }) {
+  const managed = token.ingress === 'broker'
+  return (
+    <Dialog title="Test connection" close={close}>
+      <div className="stack">
+        <div className="stack compact">
+          <strong className="grow">{token.label}</strong>
+          <small>Token ID · {token.id}</small>
+        </div>
+        <p>
+          {managed
+            ? 'Save the new token in your personal Broker connection. Run this command with your agent’s Broker configuration.'
+            : 'Save the new token in your agent’s private credential file. Run this command with its Pages URL and token file configured.'}
+        </p>
+        <CopyValue
+          label="Connection test command"
+          multiline
+          value={`pages check-connection --via ${token.ingress} --token-id ${token.id} --json`}
+        />
+        <p>
+          Look for <code>verified</code> set to <code>true</code> and <code>ingress</code> set to{' '}
+          <code>{token.ingress}</code>. If the check fails, confirm the account, token and route before revoking
+          the previous token.
+        </p>
+        <div className="actions">
+          <HelpLink article={managed ? 'broker' : 'accounts'} />
+          <button className="primary" onClick={close}>
+            Done
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
 function Tokens() {
   const { projects, refresh } = useApp()
   const tokens = useRead<{ items: AgentToken[] }>('/account/tokens')
   const [create, show] = useState(false)
   const [target, revoke] = useState<AgentToken>()
+  const [testToken, test] = useState<AgentToken>()
   const [security, incident] = useState(false)
   const task = useAction()
   return (
@@ -217,7 +253,7 @@ function Tokens() {
           tokens.data.items.map((token) => {
             const remaining = Date.parse(token.expires_at) - Date.now()
             return (
-              <div className="row block" key={token.id}>
+              <div className="row block credential-row" key={token.id}>
                 <KeyRound />
                 <div className="grow">
                   <strong>{token.label}</strong> · {token.ingress}
@@ -239,15 +275,22 @@ function Tokens() {
                   </small>
                 </div>
                 {!token.revoked_at && remaining > 0 && (
-                  <button
-                    className="danger border"
-                    onClick={() => {
-                      incident(false)
-                      revoke(token)
-                    }}
-                  >
-                    Revoke
-                  </button>
+                  <div className="token-actions">
+                    {token.kind === 'agent' && (
+                      <button className="border" onClick={() => test(token)}>
+                        Test connection
+                      </button>
+                    )}
+                    <button
+                      className="danger border"
+                      onClick={() => {
+                        incident(false)
+                        revoke(token)
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  </div>
                 )}
               </div>
             )
@@ -256,6 +299,7 @@ function Tokens() {
           <small>No tokens issued.</small>
         ))}
       {create && <Issue close={() => show(false)} done={tokens.retry} />}
+      {testToken && <ConnectionTest token={testToken} close={() => test(undefined)} />}
       {target && (
         <Dialog title={'Revoke ' + target.label + '?'} close={() => revoke(undefined)} locked={task.busy}>
           <div className="stack">

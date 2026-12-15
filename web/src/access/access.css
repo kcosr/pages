@@ -6,6 +6,40 @@
 .tabs button {
   font-size: 13px;
 }
+.build-digest {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.dependencies {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding-block: 16px;
+  border-block: 1px solid var(--line);
+}
+.dependencies dt {
+  color: var(--sub);
+}
+.dependencies dd {
+  margin: 0;
+}
+.token-actions {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.credential-row {
+  flex-wrap: wrap;
+}
+.credential-row > .grow {
+  flex-basis: 180px;
+  overflow-wrap: anywhere;
+}
+.credential-row .token-actions {
+  margin-left: auto;
+  flex-wrap: wrap;
+}
 .role-row {
   min-height: 52px;
   border-bottom: 1px solid var(--line);

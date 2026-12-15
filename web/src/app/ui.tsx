@@ -1,4 +1,16 @@
-import { useEffect, useRef, useState, useId, type ReactNode, type ButtonHTMLAttributes } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useId,
+  type ReactNode,
+  type ButtonHTMLAttributes,
+  type RefCallback,
+} from 'react'
+import { createPortal } from 'react-dom'
 import { CircleAlert, Check, X, Copy, ChevronDown, CircleHelp } from 'lucide-react'
 import { Failure, get, microsoftStart, signOut, type List } from './api'
 
@@ -87,6 +99,74 @@ export function Busy({ children = 'Loading…' }: { children?: ReactNode }) {
   )
 }
 
+const DialogStatus = createContext<RefCallback<HTMLDivElement> | null>(null)
+
+export function ShellLayout({
+  children,
+  toast,
+  message,
+}: {
+  children: ReactNode
+  toast: string
+  message: (text: string) => void
+}) {
+  // showModal makes everything outside the top dialog inert. Keep one notice in
+  // its live region and return to the previous region when that dialog closes.
+  const [regions, setRegions] = useState<HTMLDivElement[]>([])
+  const register = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return
+    setRegions((current) => [...current, node])
+    return () => setRegions((current) => current.filter((region) => region !== node))
+  }, [])
+  const active = regions.at(-1)
+  const notice = toast && <Toast text={toast} message={message} />
+  return (
+    <DialogStatus.Provider value={register}>
+      <div className="app">
+        {children}
+        <div role="status" className="toast-region">
+          {active ? createPortal(notice, active) : notice}
+        </div>
+      </div>
+    </DialogStatus.Provider>
+  )
+}
+
+function Toast({ text, message }: { text: string; message: (text: string) => void }) {
+  const previous = useRef<HTMLElement | null>(null)
+  const [focused, focus] = useState(false)
+  const [hovered, hover] = useState(false)
+  useEffect(() => {
+    if (focused || hovered) return
+    const timer = setTimeout(() => message(''), 3800)
+    return () => clearTimeout(timer)
+  }, [text, message, focused, hovered])
+  return (
+    <button
+      type="button"
+      className="toast"
+      title="Dismiss notification"
+      onClick={(e) => {
+        if (e.currentTarget === document.activeElement) {
+          const target = previous.current?.isConnected ? previous.current : e.currentTarget.closest('dialog')
+          target?.focus({ preventScroll: true })
+        }
+        message('')
+      }}
+      onFocus={(e) => {
+        previous.current = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null
+        focus(true)
+      }}
+      onBlur={() => focus(false)}
+      onPointerEnter={() => hover(true)}
+      onPointerLeave={() => hover(false)}
+    >
+      {text}
+      <X />
+    </button>
+  )
+}
+
 export function Dialog({
   title,
   close,
@@ -102,6 +182,7 @@ export function Dialog({
 }) {
   const id = useId()
   const ref = useRef<HTMLDialogElement>(null)
+  const register = useContext(DialogStatus)
   useEffect(() => {
     const dialog = ref.current!
     const previous = document.activeElement
@@ -130,24 +211,28 @@ export function Dialog({
         </IconButton>
       </header>
       {children}
+      {register && <div ref={register} role="status" className="toast-region" />}
     </dialog>
   )
 }
 
-export function CopyValue({ value, label }: { value: string; label: string }) {
+export function CopyValue({ value, label, multiline }: { value: string; label: string; multiline?: boolean }) {
   const [message, setMessage] = useState('')
-  const ref = useRef<HTMLInputElement>(null)
+  const ref = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
+  const field = {
+    className: 'grow mono',
+    'aria-label': label,
+    ref: (element: HTMLInputElement | HTMLTextAreaElement | null) => {
+      ref.current = element
+    },
+    value,
+    readOnly: true,
+    onFocus: () => ref.current?.select(),
+  }
   return (
     <div className="stack compact">
       <div className="row">
-        <input
-          className="grow mono"
-          aria-label={label}
-          ref={ref}
-          value={value}
-          readOnly
-          onFocus={(e) => e.target.select()}
-        />
+        {multiline ? <textarea {...field} rows={3} spellCheck={false} /> : <input {...field} />}
         <button
           type="button"
           className="border"

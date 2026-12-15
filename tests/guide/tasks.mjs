@@ -11,6 +11,8 @@ export const tasks = {
     'Sign out',
     'Save site settings',
     'Activity',
+    'Test connection',
+    'Refresh diagnostics',
   ],
   publishing: [
     'New page',
@@ -54,7 +56,7 @@ export const tasks = {
     'Withdraw',
   ],
   editing: ['Edit source', 'New page', 'Replace file', 'Save draft', 'Preview', 'Request review'],
-  broker: ['Broker', 'token', 'Submit drafts', 'receipt', 'denied', 'retry'],
+  broker: ['Broker', 'token', 'Submit drafts', 'Test connection', 'check-connection', 'receipt', 'denied', 'retry'],
   teams: ['Users', 'New local user', 'Groups', 'New local group', 'Projects', 'Transfer'],
   sharing: ['Share', 'Library access', 'Shared with me', 'Restricted', 'Snapshot', 'Expiry', 'Revoke'],
   microsoft: [

@@ -1,9 +1,62 @@
-//! Aggregate only on an explicit request to the loopback health listener.
-//! Never return URLs, identifiers, search terms or file contents.
-use crate::{App, Result};
+//! On-demand administrator diagnostics and private aggregate health metrics.
+//! Never return URLs, user identifiers, search terms or file contents.
+use crate::{Actor, App, Error, Result};
 use axum::{Json, http::header, response::IntoResponse};
 use serde_json::{Value, json};
-use std::time::Instant;
+use sha2::{Digest, Sha256};
+use std::{fs::File, time::Instant};
+use tokio::sync::OnceCell;
+
+// Match scripts/build-info even in a checkout without Git metadata. On Linux
+// use the executing inode, including while an upgrade replaces the filename.
+static EXECUTABLE: OnceCell<Option<String>> = OnceCell::const_new();
+
+fn executable_digest() -> std::io::Result<String> {
+    #[cfg(target_os = "linux")]
+    let mut file = File::open("/proc/self/exe")?;
+    #[cfg(not(target_os = "linux"))]
+    let mut file = File::open(std::env::current_exe()?)?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash)?;
+    Ok(hex::encode(hash.finalize()))
+}
+
+pub(crate) async fn diagnostics(
+    app: &App,
+    db: &mut sqlx::PgConnection,
+    actor: &Actor,
+    input: &Value,
+) -> Result<Value> {
+    actor.require_admin()?;
+    if input != &json!({}) {
+        return Err(Error::bad("Diagnostics takes no parameters."));
+    }
+    let digest = EXECUTABLE
+        .get_or_init(|| async {
+            tokio::task::spawn_blocking(executable_digest)
+                .await
+                .ok()?
+                .ok()
+        })
+        .await;
+    let (migration, ready) = crate::postgres::state(&mut *db).await?;
+    let microsoft = crate::microsoft::configuration(app, &mut *db).await?;
+    let failures = if microsoft == "graph" {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM entra_users WHERE last_error_code IS NOT NULL",
+        )
+        .fetch_one(db)
+        .await?
+    } else {
+        0
+    };
+    Ok(json!({
+        "version":env!("CARGO_PKG_VERSION"),"executable_sha256":digest,
+        "migration":migration,"required_migration":crate::postgres::VERSION,
+        "database_ready":ready,"broker_listener":app.config.broker_bind.is_some(),
+        "microsoft":microsoft,"graph_failures":failures
+    }))
+}
 
 pub(crate) async fn metrics(app: App) -> Result<impl IntoResponse> {
     let start = Instant::now();

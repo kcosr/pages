@@ -64,6 +64,7 @@ async fn real_broker_import_uses_personal_credentials_and_preserves_review() {
         &["browse", "source", "submit"],
     )
     .await;
+    let limited = credential(&site.pg.runtime, 2, "broker", &["submit"]).await;
     sqlx::query("UPDATE site SET direct_agents=false, index_text=true")
         .execute(&site.pg.owner)
         .await
@@ -103,7 +104,11 @@ async fn real_broker_import_uses_personal_credentials_and_preserves_review() {
         .await
         .unwrap();
     assert_eq!(blocked, 0);
+    let first_id = site.token_id(&site.first).await;
+    let limited_id = site.token_id(&limited).await;
     let input = json!({"endpoint":format!("{}/mcp",site.managed),"first":site.first,"second":site.second,"replacement":replacement,
+                  "first_id":first_id,"replacement_id":site.token_id(&replacement).await,
+                  "limited":limited,"limited_id":limited_id,"second_id":site.token_id(&site.second).await,
                   "discovery":site.discovery,"project_id":PROJECT,"second_project_id":site.second_project});
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/broker_fixture.py");
     let mut child = Command::new("python3")
@@ -143,13 +148,28 @@ async fn real_broker_import_uses_personal_credentials_and_preserves_review() {
         messages.next_line().await.unwrap().as_deref(),
         Some("rotate")
     );
-    sqlx::query(
-        "UPDATE credentials SET revoked_at=now(),revocation_reason='rotation' WHERE secret_hash=$1",
+    // Both connections have used the new check action. Ada verified her
+    // replacement while the old one was still usable. Sam kept the old binding.
+    let revoked = sqlx::query(
+        "UPDATE credentials SET revoked_at=now(),revocation_reason='rotation'
+         WHERE id IN ($1,$2) AND revoked_at IS NULL AND last_used_at IS NOT NULL",
     )
-    .bind(pages::digest(site.first.as_bytes()))
+    .bind(first_id)
+    .bind(limited_id)
     .execute(&site.pg.runtime)
     .await
     .unwrap();
+    assert_eq!(revoked.rows_affected(), 2);
+    let old = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"check_connection","arguments":{"token_id":first_id}}});
+    assert_eq!(
+        site.rpc(&site.managed, &site.first, old)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
     stream.write_all(b"ready\n").await.unwrap();
     assert_eq!(
         messages.next_line().await.unwrap().as_deref(),

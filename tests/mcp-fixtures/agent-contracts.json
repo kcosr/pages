@@ -7,6 +7,55 @@
   "operations": [
     {
       "credential_classes": [
+        "direct_agent",
+        "broker_agent"
+      ],
+      "description": "Verify that this request used the expected personal agent credential. Supply its public token UUID, never its secret.",
+      "destructive": false,
+      "idempotency": "read",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "token_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token_id"
+        ],
+        "type": "object"
+      },
+      "method": "GET",
+      "minimum_role": "self",
+      "name": "check_connection",
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "ingress": {
+            "enum": [
+              "broker",
+              "direct"
+            ],
+            "type": "string"
+          },
+          "verified": {
+            "const": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "verified",
+          "ingress"
+        ],
+        "type": "object"
+      },
+      "path": "/connection",
+      "scope": "browse|source|submit|publish|publish_shared|organize",
+      "write": false
+    },
+    {
+      "credential_classes": [
         "session",
         "direct_agent",
         "broker_agent"

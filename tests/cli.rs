@@ -47,6 +47,65 @@ impl Site {
 }
 
 #[tokio::test]
+async fn direct_connection_proves_the_selected_credential_without_a_project_lookup() {
+    let site = Site::new().await;
+    let home = tempdir().unwrap();
+    let token = cli_support::credential(&site.pg.runtime, 1, "direct", &["source"]).await;
+    let id = site.token_id(&token).await.to_string();
+    let args = ["check-connection", "--via", "direct", "--token-id", &id];
+    let mut cmd = command(home.path());
+    cmd.env("PAGES_URL", &site.public)
+        .env("PAGES_TOKEN", &token);
+    let result = run(home.path(), &token, cmd, &args, 0).await;
+    assert_eq!(
+        result,
+        serde_json::json!({"verified":true,"ingress":"direct"})
+    );
+    let wrong = site.cli(home.path(), &args, 3).await;
+    assert_eq!(wrong["error"]["code"], "forbidden");
+    assert!(!wrong.to_string().contains(&id));
+    let leading_dash = format!("-{token}");
+    for invalid in [
+        &["check-connection"][..],
+        &["check-connection", "--token-id", &token, "--json"][..],
+        &["check-connection", "--token-id", &leading_dash, "--json"][..],
+    ] {
+        let result = command(home.path()).args(invalid).output().await.unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        assert!(!String::from_utf8(result.stderr).unwrap().contains(&token));
+    }
+}
+
+#[tokio::test]
+async fn direct_client_rejects_a_managed_route_reply() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let wrong = axum::Router::new().route(
+        "/api/v1/connection",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!({"verified":true,"ingress":"broker"}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, wrong).await.unwrap() });
+    let home = tempdir().unwrap();
+    let mut cmd = command(home.path());
+    let bearer = pages::secret();
+    cmd.env("PAGES_URL", url).env("PAGES_TOKEN", &bearer);
+    let id = Uuid::new_v4().to_string();
+    let result = run(
+        home.path(),
+        &bearer,
+        cmd,
+        &["check-connection", "--via", "direct", "--token-id", &id],
+        5,
+    )
+    .await;
+    server.abort();
+    assert_eq!(result["error"]["code"], "unavailable");
+}
+
+#[tokio::test]
 async fn user_workflow_covers_catalog_review_and_replay() {
     let site = Site::new().await;
     let home = tempdir().unwrap();

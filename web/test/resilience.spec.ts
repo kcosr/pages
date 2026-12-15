@@ -76,6 +76,37 @@ test('scope selection never sends a scope name in place of an ID', async ({ page
   data.verify()
 })
 
+test('mobile search announces one dismissible copy notice inside the active dialog', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 600 })
+  await page.context().grantPermissions(['clipboard-write'])
+  const data = await install(page)
+  await page.goto(origin + '/p/guide')
+  const search = page.getByRole('button', { name: 'Search', exact: true })
+  await search.click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('searchbox').fill('Webb')
+  const copy = dialog.getByRole('button', { name: 'Copy search link' })
+  await copy.click()
+  const text = 'Search link copied'
+  const status = dialog.getByRole('status').filter({ hasText: text })
+  await expect(status).toBeInViewport({ ratio: 1 })
+  await expect(page.getByText(text, { exact: true })).toHaveCount(1)
+  const dismiss = status.getByRole('button')
+  await dismiss.focus()
+  await expect(dismiss).toBeFocused()
+  await dismiss.click()
+  await expect(page.getByText(text, { exact: true })).toHaveCount(0)
+  await expect(copy).toBeFocused()
+  await copy.click()
+  await expect(status).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(search).toBeFocused()
+  await page.getByRole('status').filter({ hasText: text }).click()
+  await expect(page.getByText(text, { exact: true })).toHaveCount(0)
+  data.verify()
+})
+
 test('a late search response cannot replace results from the next debounced query', async ({ page }) => {
   const data = await install(page)
   // Let the old transport finish even after cancellation. This exercises the

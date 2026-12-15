@@ -74,6 +74,14 @@ pub enum Kind {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Verify the configured connection uses the expected personal agent token.
+    CheckConnection {
+        #[command(flatten)]
+        connection: Connection,
+        /// Public token ID from Account and tokens. Never supply the token secret here.
+        #[arg(long, value_name = "UUID", allow_hyphen_values = true)]
+        token_id: String,
+    },
     /// List accessible project roots.
     Projects {
         #[command(flatten)]
@@ -363,7 +371,8 @@ impl Command {
     fn json(&self) -> bool {
         use Command::*;
         match self {
-            Projects { connection, .. }
+            CheckConnection { connection, .. }
+            | Projects { connection, .. }
             | List { connection, .. }
             | Search { connection, .. }
             | Get { connection, .. }
@@ -379,6 +388,35 @@ impl Command {
     async fn perform(self) -> Result<Value> {
         use Command::*;
         match self {
+            CheckConnection {
+                connection,
+                token_id,
+            } => {
+                // Clap normally echoes malformed values. A user could paste
+                // the one-time secret in place of the public ID.
+                let token_id = Uuid::parse_str(&token_id)
+                    .map_err(|_| Error::bad("Use the public token UUID from Test connection."))?;
+                let client = connection.connect()?;
+                let result = client
+                    .call(
+                        "check_connection",
+                        json!(contracts::input::CheckConnection { token_id }),
+                    )
+                    .await?;
+                let expected = if client.brokered() {
+                    "broker"
+                } else {
+                    "direct"
+                };
+                if result["ingress"] != expected {
+                    return Err(Error::new(
+                        503,
+                        "unavailable",
+                        "The connection check returned a different route. Check the configured connection.",
+                    ));
+                }
+                Ok(result)
+            }
             Projects {
                 connection,
                 pagination,

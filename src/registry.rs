@@ -8,6 +8,7 @@ pub enum Domain {
     Library,
     Publishing,
     Account,
+    Diagnostics,
     Sharing,
     Recovery,
     Directory,
@@ -96,6 +97,7 @@ pub fn operations() -> &'static [Operation] {
             Account Session Mutation create_token POST "/account/tokens" "self";
             Account Session Mutation revoke_token POST "/account/tokens/{token_id}/revoke" "self";
             Account Admin Read settings GET "/admin/settings" "administrator";
+            Diagnostics Admin Read diagnostics GET "/admin/diagnostics" "administrator";
             Account Admin Global set_settings PUT "/admin/settings" "administrator";
             Account Admin Read publishing_policy GET "/admin/publishing-policy" "administrator";
             Account Admin Global set_publishing_policy PUT "/admin/publishing-policy" "administrator";
@@ -158,13 +160,11 @@ pub fn operations() -> &'static [Operation] {
                 name: t.name,
                 method: t.method,
                 path: t.path,
-                domain: if matches!(
-                    t.name,
-                    "list_items" | "list_projects" | "get_page" | "search_pages" | "create_folder"
-                ) {
-                    Domain::Library
-                } else {
-                    Domain::Publishing
+                domain: match t.name {
+                    "check_connection" => Domain::Account,
+                    "list_items" | "list_projects" | "get_page" | "search_pages"
+                    | "create_folder" => Domain::Library,
+                    _ => Domain::Publishing,
                 },
                 access: Access::Agent,
                 mode: match t.idempotency {
@@ -191,6 +191,7 @@ pub fn describe() -> Value {
         "minimum_role":o.minimum_role,"access":format!("{:?}",o.access),"mode":format!("{:?}",o.mode),
         "credentials":match o.access{
             Access::Anonymous=>vec!["anonymous","session"],
+            Access::Agent if o.tool.is_some_and(|t| !t.credential_classes.contains(&"session"))=>vec!["direct","broker"],
             Access::Agent|Access::Authenticated=>vec!["session","direct","broker"],
             _=>vec!["session"]
         },

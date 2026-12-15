@@ -21,6 +21,17 @@ fn array(item: Value) -> Value {
     json!({"type":"array","items":item})
 }
 
+pub(super) fn connection() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "required":["verified","ingress"],
+        "properties":{
+            "verified":{"type":"boolean","const":true},
+            "ingress":{"type":"string","enum":["broker","direct"]}
+        }
+    })
+}
+
 pub(super) fn folder() -> Value {
     object(
         &["id", "title", "kind", "version", "parent_id", "project_id"],

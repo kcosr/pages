@@ -78,7 +78,8 @@ async fn authenticated_transport_and_scope_filtering() {
         .await
         .unwrap();
     let visible = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(visible.len(), 4);
+    assert_eq!(visible.len(), 5);
+    assert!(visible.iter().any(|t| t["name"] == "check_connection"));
     assert!(
         visible
             .iter()
@@ -215,6 +216,115 @@ async fn authenticated_transport_and_scope_filtering() {
     );
 }
 
+#[tokio::test]
+async fn connection_check_is_bound_to_the_actual_token_without_browse_or_session_access() {
+    async fn read(req: reqwest::RequestBuilder) -> Value {
+        req.send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+    async fn rejected(req: reqwest::RequestBuilder, expected: u16) {
+        assert_eq!(req.send().await.unwrap().status(), expected);
+    }
+
+    let site = Site::new().await;
+    let url = format!("{}/api/v1/connection", site.public);
+    let endpoint = |id: Uuid| format!("{url}?token_id={id}");
+    let call = |id: Uuid| {
+        rpc(
+            "tools/call",
+            json!({"name":"check_connection","arguments":{"token_id":id}}),
+        )
+    };
+    let counts = async || -> (i64, i64) {
+        sqlx::query_as("SELECT (SELECT count(*) FROM receipts),(SELECT count(*) FROM audit_events)")
+            .fetch_one(&site.pg.runtime)
+            .await
+            .unwrap()
+    };
+    let before = counts().await;
+    for (ingress, origin) in [("direct", &site.public), ("broker", &site.managed)] {
+        let token = cli_support::credential(&site.pg.runtime, 1, ingress, &["submit"]).await;
+        let id = site.token_id(&token).await;
+        let verify = |id| site.rpc(origin, &token, call(id));
+        let response = read(verify(id)).await;
+        assert_eq!(
+            response["result"]["structuredContent"],
+            json!({"verified":true,"ingress":ingress})
+        );
+        assert!(!response.to_string().contains(&id.to_string()));
+        let visibility = read(site.rpc(origin, &token, rpc("tools/list", json!({})))).await;
+        let tools = visibility["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "check_connection"));
+        assert!(!tools.iter().any(|t| t["name"] == "list_projects"));
+
+        // A different token of the same owner, someone else's and an unknown
+        // UUID all fail identically without revealing the connected identity.
+        for other in [
+            site.token_id(&site.direct).await,
+            site.token_id(&site.second).await,
+            Uuid::new_v4(),
+        ] {
+            let response = read(verify(other)).await;
+            assert_eq!(response["result"]["isError"], true);
+            let error = &response["result"]["structuredContent"]["error"];
+            assert_eq!(error["code"], "forbidden");
+            assert_eq!(error["status"], 403);
+            assert_eq!(error["message"], pages::Error::forbidden().message);
+            for private in [&token, &id.to_string(), &other.to_string()] {
+                assert!(!response.to_string().contains(private));
+            }
+        }
+        let get = |url| site.client.get(url).bearer_auth(&token);
+        if ingress == "direct" {
+            assert_eq!(
+                read(get(endpoint(id))).await,
+                json!({"verified":true,"ingress":"direct"})
+            );
+            rejected(get(endpoint(Uuid::new_v4())), 403).await;
+            for path in [
+                url.clone(),
+                format!("{url}?token_id=bad"),
+                format!("{}&ingress=direct", endpoint(id)),
+            ] {
+                rejected(get(path), 400).await;
+            }
+        }
+        sqlx::query(
+            "UPDATE credentials SET revoked_at=now(),revocation_reason='rotation' WHERE id=$1",
+        )
+        .bind(id)
+        .execute(&site.pg.runtime)
+        .await
+        .unwrap();
+        rejected(verify(id), 401).await;
+        if ingress == "direct" {
+            rejected(get(endpoint(id)), 401).await;
+        }
+    }
+    let browser = site.token_id("browser").await;
+    rejected(
+        site.client
+            .get(endpoint(browser))
+            .header("cookie", "__Host-pages=browser"),
+        403,
+    )
+    .await;
+    rejected(site.client.get(endpoint(Uuid::new_v4())), 401).await;
+    let discovery = site.token_id(&site.discovery).await;
+    let denied = read(site.rpc(&site.managed, &site.discovery, call(discovery))).await;
+    assert_eq!(
+        denied["result"]["structuredContent"]["error"]["code"],
+        "forbidden"
+    );
+    assert_eq!(before, counts().await);
+}
+
 struct Parity<'a> {
     site: &'a Site,
     exercised: BTreeSet<&'static str>,
@@ -286,6 +396,12 @@ async fn every_tool_and_its_http_route_agree() {
         site: &site,
         exercised: BTreeSet::new(),
     };
+    let token_id = site.token_id(&site.direct).await;
+    assert_eq!(
+        p.exercise("check_connection", json!({"token_id":token_id}))
+            .await,
+        json!({"verified":true,"ingress":"direct"})
+    );
     p.exercise("list_projects", json!({"limit":3})).await;
     let folder = p
         .exercise(
@@ -590,7 +706,7 @@ async fn official_remote_sdk_observes_browser_publication() {
         .unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut input = child.stdin.take().unwrap();
-    let config = json!({"origin":site.public,"token":site.direct,"project":PROJECT});
+    let config = json!({"origin":site.public,"token":site.direct,"project":PROJECT,"token_id":site.token_id(&site.direct).await});
     input
         .write_all(format!("{config}\n").as_bytes())
         .await

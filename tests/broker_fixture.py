@@ -231,7 +231,7 @@ def launch(binaries, endpoint):
                     server.wait()
 
 
-def rpc_requests():
+def rpc_requests(token_id):
     return [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-11-25", "clientInfo": {"name": "pages", "version": "1"},
@@ -239,7 +239,9 @@ def rpc_requests():
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-            "name": "list_projects", "arguments": {"inputs": {}}}}
+            "name": "list_projects", "arguments": {"inputs": {}}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+            "name": "check_connection", "arguments": {"inputs": {"token_id": token_id}}}}
     ]
 
 
@@ -247,18 +249,21 @@ def verify_rpc(replies, projects):
     assert replies[1]["result"]["protocolVersion"] == "2025-11-25"
     tools = {t["name"]: t for t in replies[2]["result"]["tools"]}
     assert tools["list_projects"]["annotations"]["readOnlyHint"]
+    assert tools["check_connection"]["annotations"]["readOnlyHint"]
     assert not tools["update_page"]["annotations"]["readOnlyHint"]
     assert "publish" not in tools
     receipt = replies[3]["result"]["structuredContent"]["result"]["upstreamMcp"]["structuredContent"]
     assert receipt == projects
+    verified = replies[4]["result"]["structuredContent"]["result"]["upstreamMcp"]["structuredContent"]
+    assert verified == {"verified": True, "ingress": "broker"}
 
 
-def scoped_http(client, token_file, projects):
+def scoped_http(client, token_file, projects, token_id):
     api = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     headers = {"Authorization": "Bearer " + token_file.read_text(),
                "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     replies = {}
-    for rpc in rpc_requests():
+    for rpc in rpc_requests(token_id):
         request = urllib.request.Request(client.origin + "/mcp/pages", json.dumps(rpc).encode(), headers)
         with api.open(request, timeout=25) as response:
             if rpc["method"] == "initialize":
@@ -275,7 +280,7 @@ def scoped_http(client, token_file, projects):
     verify_rpc(replies, projects)
 
 
-def scoped_stdio(client, profile, projects):
+def scoped_stdio(client, profile, projects, token_id):
     import select
     proc = subprocess.Popen(
         ["agent-access", "--config", profile, "mcp", "serve", "--service", "pages"],
@@ -283,7 +288,7 @@ def scoped_stdio(client, profile, projects):
     )
     replies = {}
     try:
-        for request in rpc_requests():
+        for request in rpc_requests(token_id):
             proc.stdin.write(json.dumps(request).encode() + b"\n")
             proc.stdin.flush()
             if "id" not in request:
@@ -361,8 +366,8 @@ def exercise(binaries, binary, fixture):
         assert [p["id"] for p in projects["items"]] == [fixture["project_id"]]
         other = pages(client, second, binary, "projects")
         assert [p["id"] for p in other["items"]] == [fixture["second_project_id"]]
-        scoped_http(client, first.with_suffix(".token"), projects)
-        scoped_stdio(client, first, projects)
+        scoped_http(client, first.with_suffix(".token"), projects, fixture["first_id"])
+        scoped_stdio(client, first, projects, fixture["first_id"])
         if os.environ.get("PAGES_TEST_BROKER_BENCH") == "1":
             measure(client, first, binary, fixture["project_id"])
         content = client.root / "report"
@@ -408,10 +413,30 @@ def exercise(binaries, binary, fixture):
         assert not hits(second, "Broker report")
         assert not hits(second, "Novaspectrum", True)
         pages(client, second, binary, "get", "--page", page, succeeds=False)
+        def check_connection(profile, key, **kwargs):
+            answer = pages(client, profile, binary, "check-connection", "--token-id", fixture[key], **kwargs)
+            if kwargs.get("succeeds", True):
+                assert answer == {"verified": True, "ingress": "broker"}
+
+        # Both credentials still work. Prove the broker switched the exact
+        # personal binding before allowing revocation of the original.
+        check_connection(first, "first_id")
+        check_connection(first, "replacement_id", succeeds=False, expected_code=3)
+        check_connection(second, "first_id", succeeds=False, expected_code=3)
+        client.set_credential("ada", fixture["replacement"])
+        check_connection(first, "replacement_id")
+        check_connection(first, "first_id", succeeds=False, expected_code=3)
+
+        # An upstream submit-only token can verify its own route, without
+        # receiving Browse. Simulate a stale binding after revocation.
+        client.set_credential("sam", fixture["limited"])
+        check_connection(second, "limited_id")
+        pages(client, second, binary, "projects", succeeds=False)
         print("rotate", flush=True)
         assert sys.stdin.readline() == "ready\n"
-        pages(client, first, binary, "projects", succeeds=False)
-        client.set_credential("ada", fixture["replacement"])
+        check_connection(second, "limited_id", succeeds=False)
+        client.set_credential("sam", fixture["second"])
+        check_connection(first, "replacement_id")
         recovered = pages(client, first, binary, "receipt", "--operation", update["operation_id"])
         assert recovered == update
         assert pages(client, first, binary, *args) == update
@@ -425,10 +450,13 @@ def exercise(binaries, binary, fixture):
         assert pages(client, first, binary, *list_args)["items"]
         client.send("admin/policy/grants/pages-ada/disable", {"expectedVersion": 1})
         pages(client, first, binary, *list_args, succeeds=False)
+        check_connection(first, "replacement_id", succeeds=False)
         other_args = ["list", "--project", fixture["second_project_id"]]
         pages(client, second, binary, *other_args)
+        check_connection(second, "second_id")
         client.send("admin/principals/sam/credentials/connections/pages", method="DELETE")
         pages(client, second, binary, *other_args, succeeds=False)
+        check_connection(second, "second_id", succeeds=False)
         client.server.terminate()
         client.server.wait(timeout=10)
         pages(client, first, binary, "projects", succeeds=False)

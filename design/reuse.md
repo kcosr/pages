@@ -58,6 +58,14 @@ Match Broker's Microsoft settings (`shared-access-runtime/worktrees/broker-reque
 
 Database helper (`shared-access-runtime/inference-usage-reporter/server/db.ts`) at `36d127d2fe614e31760e7b63010e8e90fb38233b` and administrator setup (`shared-access-runtime/inference-usage-reporter/README.md#administrator-setup`) provide a smaller deployment precedent for `DATABASE_URL`, pooling, transactional updates and scoped locking. Borrow the pattern. Provision a separate Pages database and role.
 
+## Management UI
+
+Reviewed `workbench-ui/workbench-ui` at `ab34eb65978f43bf6ce77be19ee2717096cb6b74`. Pages keeps its own React controls and the mockup’s compact toolbar, retractable library and full-height viewer. The kit supports individual imports. Its `scripts/vendor.mjs` copies the complete source, styles and fonts into each consumer for versioning and verification. The current controls offer little reason to maintain that copy.
+
+- **Dialogs and focus.** The kit’s `Modal` and `useFocusTrap` coordinate nested overlays. Pages uses native `showModal()` and restores focus to the opener in [Dialog](../web/src/app/ui.tsx). [Browser tests](../web/test/browser.mjs) check Tab, Escape and focus return over a running page.
+- **Menus.** The kit’s `Menu` in `src/components/Popover.tsx` supports anchored placement and arrow keys. [Management](../web/src/app/Shell.tsx) and [item actions](../web/src/library/Manage.tsx) use labeled dialogs with ordinary buttons, so touch and keyboard users get the same choices across screen sizes.
+- **Notices.** The kit’s `ToastProvider` supports follow-up actions. Pages keeps retry controls and sign-in prompts beside the affected task. [ShellLayout](../web/src/app/ui.tsx) puts a single brief status message inside the active dialog so [mobile users can read and dismiss it](../web/test/resilience.spec.ts).
+
 ## Recommendation on code sharing
 
 Use Broker over its supported protocol first. Prototype extraction of narrowly scoped Rust identity helpers and synthetic tests before adding shared dependencies. Avoid a Pages build that requires sibling worktrees. If a general UI component needs work, change it in [workbench-ui](https://github.com/kcosr/workbench-ui), follow its vendoring script and keep application semantics in Pages. No sibling source was modified or copied into this design.

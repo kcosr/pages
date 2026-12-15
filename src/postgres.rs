@@ -256,17 +256,23 @@ pub async fn verify_owner(pool: &PgPool) -> Result<()> {
     verify_as(pool, true, &migration_manifest()).await
 }
 
-/// The full catalog is checked at startup. Routine probes never scan user data.
-pub async fn ready(pool: &PgPool) -> bool {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT current_user = 'pages_runtime'
+/// Use the same actual schema and writability test for readiness and diagnostics.
+pub(crate) async fn state<'a>(
+    db: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+) -> Result<(i64, bool)> {
+    Ok(sqlx::query_as(
+        "SELECT coalesce(max(version), 0), current_user = 'pages_runtime'
         AND current_setting('transaction_read_only') = 'off' AND NOT pg_is_in_recovery()
-        AND (SELECT max(version) = $1 AND count(*) = $1 FROM pages.installed_schema)",
+        AND count(*) = $1 AND coalesce(max(version), 0) = $1 FROM pages.installed_schema",
     )
     .bind(VERSION)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(false)
+    .fetch_one(db)
+    .await?)
+}
+
+/// The full catalog is checked at startup. Routine probes never scan user data.
+pub async fn ready(pool: &PgPool) -> bool {
+    matches!(state(pool).await, Ok((_, true)))
 }
 
 #[cfg(test)]

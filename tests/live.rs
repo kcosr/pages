@@ -236,6 +236,27 @@ async fn isolated_installation() {
         .unwrap()
         .to_owned();
     let session: Value = response.json().await.unwrap();
+    if profile == "web" {
+        let diagnostics = client
+            .get(format!("{base}/admin/diagnostics"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(diagnostics["broker_listener"], false);
+        assert_eq!(diagnostics["migration"], pages::postgres::VERSION);
+        assert_eq!(diagnostics["database_ready"], true);
+        let binary = fs::read(env!("CARGO_BIN_EXE_pages")).unwrap();
+        assert_eq!(
+            diagnostics["executable_sha256"],
+            hex::encode(digest(&binary))
+        );
+    }
     let project = session["project_id"].as_str().unwrap();
     let tok = format!("{base}/account/tokens");
     let body = json!({"operation_id":Uuid::new_v4(),"label":"Guide","scopes":["browse","source","submit","publish","organize"],"project_ids":[project],"ingress":"direct","expires_days":2});

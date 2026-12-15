@@ -32,6 +32,11 @@ if mode=="denied":
 if mode=="invalid":
     print("malformed upstream")
     sys.exit(0)
+if action=="check_connection":
+    assert data=={"token_id":"8b546a13-48b1-41a7-b4d1-6167cb15466a"}
+    if mode=="reflected":
+        deliver({"verified":True, "ingress":"broker", **data})
+    deliver({"verified":mode!="unverified","ingress":"direct" if mode=="mismatch" else "broker"})
 if action=="roots":
     if mode=="limited" and Path("calls").read_text().count("roots")==1:
         reply(7, {"retryAfterSeconds":1},reasonCode="rate_limited")
@@ -123,6 +128,28 @@ get_operation="find"
 }
 
 const SUBMIT: &[&str] = &["publish", "report.html", "--name", "Observation atlas"];
+#[test]
+fn proof_requires_the_selected_ingress_and_a_positive_closed_response() {
+    let args = [
+        "check-connection",
+        "--via",
+        "broker",
+        "--token-id",
+        "8b546a13-48b1-41a7-b4d1-6167cb15466a",
+    ];
+    let harness = Harness::new();
+    assert_eq!(
+        harness.call("ok", &args, 0),
+        json!({"verified":true,"ingress":"broker"})
+    );
+    for mode in ["mismatch", "unverified", "reflected"] {
+        let error = harness.call(mode, &args, 5);
+        assert_eq!(error["error"]["code"], "unavailable");
+        assert!(!error.to_string().contains(args[4]));
+    }
+    assert_eq!(harness.calls(), "check_connection\n".repeat(4));
+}
+
 #[test]
 fn uncertain_dispatch_uses_one_receipt_lookup_without_replaying_the_write() {
     let harness = Harness::new();

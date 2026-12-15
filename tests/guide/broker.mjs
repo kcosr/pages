@@ -17,7 +17,7 @@ export async function capture({page,figure,project,folder}) {
   await button('Create token').click()
   await button('Done').click()
   await page.getByLabel('Agent token',{exact:true}).waitFor({state:'detached'})
-  const bearer = (await (await issued).json()).secret
+  const {secret:bearer,id:tokenId} = await (await issued).json()
   assert(bearer)
   // Supply the same personal request that Broker sends to the private listener.
   // The actual managed adapter and credential lifecycle run in broker_live.rs.
@@ -37,6 +37,13 @@ export async function capture({page,figure,project,folder}) {
     assert.equal(body.result.isError,false)
     return body.result.structuredContent
   }
+  const row=page.locator('.credential-row').filter({hasText:'Observation assistant'})
+  await row.getByRole('button',{name:'Test connection'}).click()
+  const command=page.getByLabel('Connection test command')
+  assert.equal(await command.inputValue(), 'pages check-connection --via broker --token-id '+tokenId+' --json')
+  assert.deepEqual(await call('check_connection',{token_id:tokenId}),{verified:true,ingress:'broker'})
+  await figure(page,'broker/test',[command,button('Copy')],['left','right'])
+  await button('Done').click()
   const receipt=await call('create_page',{
     operation_id:crypto.randomUUID(),project_id:project,parent_id:folder,
     title:'Observation log',draft_only:true,message:'Check the observation times',
@@ -46,7 +53,7 @@ export async function capture({page,figure,project,folder}) {
   assert.deepEqual(await call('get_operation',{operation_id:receipt.operation_id}),receipt)
   await page.reload()
   await figure(page,'broker/connection',[
-    page.getByText('Observation assistant',{exact:true}).locator('../..')
+    row.getByText('Observation assistant',{exact:true}),row.getByRole('button',{name:'Test connection'})
   ])
   await page.goto(receipt.review_url)
   await figure(page,'broker/proposal',[

@@ -432,6 +432,16 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
     {
         return Err(Error::forbidden());
     }
+    if op == "check_connection" {
+        // guard rechecked this credential and its ingress. Never look up the
+        // supplied ID, which could refer to another person's token.
+        let expected: Uuid = parse(&input["token_id"])?;
+        if expected != a.credential_id {
+            return Err(Error::forbidden());
+        }
+        tx.rollback().await?;
+        return Ok(json!({"verified":true,"ingress":a.ingress}));
+    }
     if op == "get_operation" {
         let result = lookup(&mut tx, a, parse(&input["operation_id"])?, None).await;
         tx.rollback().await?;
@@ -460,6 +470,7 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
             .await?
         }
         Domain::Recovery => crate::recovery::run(db, a, op, &input).await?,
+        Domain::Diagnostics => crate::monitor::diagnostics(app, db, a, &input).await?,
         Domain::Account if spec.access == Access::TeamAdmin => {
             crate::people::run(db, a, op, &input, verifier.as_deref()).await?
         }
