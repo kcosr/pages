@@ -1254,14 +1254,18 @@ async fn prefix_search_paginates_duplicate_exact_matches_and_excludes_withdrawn(
         json!({"parent_id":id(8),"title":"Read"}),
     )
     .await;
-    // Also create a hidden sibling outside Guides that matches "re".
-    call(
-        &app,
-        &ada,
-        "create_folder",
-        json!({"project_id":id(6),"title":"Remote Secret"}),
-    )
-    .await;
+    // Also create hidden siblings outside Guides that sort BEFORE ("Re"), BETWEEN
+    // ("Re 0") and AFTER ("Remote Secret") visible results to verify authorization
+    // runs before LIMIT and cannot prematurely exhaust pagination.
+    for title in ["Re", "Re 0", "Remote Secret"] {
+        call(
+            &app,
+            &ada,
+            "create_folder",
+            json!({"project_id":id(6),"title":title}),
+        )
+        .await;
+    }
     // Paginate one result at a time across both exact matches ("re") and the prefix match ("read").
     let mut cursor = Value::Null;
     let mut seen = Vec::new();

@@ -76,6 +76,9 @@ scored AS (
                      ELSE 0 END AS score
     FROM authorized a
 ),
+-- Use C collation for title_key ordering and keyset cursors so search, shared
+-- and recent queries match text_pattern_ops (~<~) deterministically in any DB
+-- locale (folder listings in children.sql follow tree_children's DB collation).
 selected AS MATERIALIZED (
     SELECT * FROM scored
     WHERE $9::uuid IS NULL

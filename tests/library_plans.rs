@@ -139,4 +139,45 @@ async fn large_authorized_library_uses_title_and_body_indexes() {
     assert!(missing["items"].as_array().unwrap().is_empty());
     let removed = measure(&app, &actor, "search_pages", query).await;
     assert_eq!(removed, json!({"items":[],"next_cursor":null}));
+    // Small-project member (personal project only, no grants in the 50k project).
+    let plan = search_plan::search_plan(&pg.runtime, actor.user_id, "re").await;
+    eprintln!(
+        "sparse small-project member, re SQL {} ms, temp blocks {}",
+        plan[0]["Execution Time"], plan[0]["Plan"]["Temp Written Blocks"]
+    );
+    let empty_broad = measure(&app, &actor, "search_pages", json!({"q":"re","limit":50})).await;
+    assert!(empty_broad["items"].as_array().unwrap().is_empty());
+    // Item-only recipient with a single direct page grant in the 50k project.
+    sqlx::query("INSERT INTO item_grants(item_id,principal_id,role) VALUES($1,$2,'viewer')")
+        .bind(id(9))
+        .bind(actor.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let plan = search_plan::search_plan(&pg.runtime, actor.user_id, "re").await;
+    eprintln!(
+        "sparse item-only recipient (1 page), re SQL {} ms, temp blocks {}",
+        plan[0]["Execution Time"], plan[0]["Plan"]["Temp Written Blocks"]
+    );
+    let sparse_broad = measure(&app, &actor, "search_pages", json!({"q":"re","limit":50})).await;
+    assert!(sparse_broad["items"].as_array().unwrap().is_empty());
+    // Item-only recipient with a single granted folder (Branch 42, 100 pages) among 50k.
+    let branch42: Uuid = sqlx::query_scalar("SELECT id FROM items WHERE title='Branch 42'")
+        .fetch_one(&pg.owner)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO item_grants(item_id,principal_id,role) VALUES($1,$2,'viewer')")
+        .bind(branch42)
+        .bind(actor.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let plan = search_plan::search_plan(&pg.runtime, actor.user_id, "re").await;
+    eprintln!(
+        "sparse item-only recipient (1 folder), re SQL {} ms, temp blocks {}",
+        plan[0]["Execution Time"], plan[0]["Plan"]["Temp Written Blocks"]
+    );
+    let sparse_folder = measure(&app, &actor, "search_pages", json!({"q":"re","limit":50})).await;
+    assert_eq!(sparse_folder["items"].as_array().unwrap().len(), 50);
+    assert!(sparse_folder["next_cursor"].is_string());
 }
