@@ -35,13 +35,13 @@ BEGIN
             sha256('csrf'::bytea),now()+interval '1 hour');
     INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,scopes,expires_at)
         VALUES (agent,owner_id,'agent','CLI',sha256('secret'::bytea),1,
-            ARRAY['submit','publish'],now()+interval '1 day');
+            ARRAY['submit','activate'],now()+interval '1 day');
     INSERT INTO credential_projects(credential_id,project_id) VALUES (agent,personal);
     INSERT INTO items(id,project_id,parent_id,kind,title,title_key,created_by,listed)
         VALUES (folder,personal,NULL,'folder','Guides','guides',owner_id,true),
             (page,personal,folder,'page','Atlas','atlas',owner_id,true),
             (other,personal,NULL,'page','Separate','separate',owner_id,true);
-    INSERT INTO item_grants(item_id,principal_id,role) VALUES (folder,team,'manager');
+    INSERT INTO item_grants(item_id,principal_id,role) VALUES (folder,team,'editor');
     INSERT INTO page_heads(page_id) VALUES (page),(other);
     INSERT INTO blobs(digest,bytes) VALUES (sha256(content),content),(sha256(unique_content),unique_content);
     INSERT INTO packages(id,page_id,manifest_hash) VALUES (pkg,page,manifest),(other_pkg,other,manifest);
@@ -50,11 +50,13 @@ BEGIN
                (pkg,'extra.html','text/html',sha256(unique_content)),
                (other_pkg,'index.html','text/html',sha256(content));
     UPDATE packages SET sealed = true;
-    INSERT INTO submissions(id,page_id,package_id,submitted_by,policy_version,state,decided_by,decided_at)
-        VALUES (sub,page,pkg,agent,1,'published',agent,now()),
-               (other_sub,other,other_pkg,agent,1,'published',agent,now());
+    INSERT INTO submissions(id,page_id,package_id,submitted_by,version_no,state)
+        VALUES (sub,page,pkg,agent,1,'activated'),
+               (other_sub,other,other_pkg,agent,1,'activated');
     INSERT INTO publications(page_id,revision_no,submission_id) VALUES (page,1,sub),(other,1,other_sub);
-    UPDATE page_heads SET live_no=1;
+    INSERT INTO activations(page_id,activation_no,version_no,activated_by)
+        VALUES (page,1,1,session_id),(other,1,1,session_id);
+    UPDATE page_heads SET live_no=1,activation_no=1;
     INSERT INTO page_text(page_id,revision_no,body,folded) VALUES (page,1,'Atlas','atlas');
     INSERT INTO share_links(id,page_id,secret_hash,restricted,snapshot_no,created_by)
         VALUES (link,page,sha256('share'::bytea),true,1,owner_id);

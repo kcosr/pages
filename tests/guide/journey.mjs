@@ -18,19 +18,23 @@ try {
   const field = await folder(seed.folder)
   const plan = await folder('Planning')
   await folder('Reports')
-  const publish = (file, title, parent) =>
+  const save = (file, title, parent) =>
     JSON.parse(
       execFileSync(
         process.env.PAGES_BINARY,
-        ['publish', file, '--json', '--name', title, '--project', project_id, '--parent', parent],
+        ['create-page', file, '--json', '--name', title, '--project', project_id, '--parent', parent],
         { encoding: 'utf8', env: { ...process.env, XDG_STATE_HOME: process.env.PAGES_FIXTURE_TMP } },
       ),
     )
-  const webb = publish('examples/webb', 'Through Webb’s eyes', field)
-  assert.equal(webb.status, 'published')
-  publish('tests/fixtures/field-guide', 'Night photography', field)
-  publish('tests/fixtures/scroll', 'Sky journal', field)
-  publish('tests/fixtures/field-guide', 'Observation planner', plan)
+  const webb = save('examples/webb', 'Through Webb’s eyes', field)
+  assert.equal(webb.status, 'saved')
+  assert.equal(webb.live_revision, null)
+  const saved = [
+    save('tests/fixtures/field-guide', 'Night photography', field),
+    save('tests/fixtures/scroll', 'Sky journal', field),
+    save('tests/fixtures/field-guide', 'Observation planner', plan),
+    webb,
+  ]
   const page = await browser.newPage({
     viewport: { width: 1480, height: 968 },
     deviceScaleFactor: 1,
@@ -40,10 +44,22 @@ try {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   const button = (name) => page.getByRole('button', { name, exact: true })
-  await page.goto(webb.viewer_url)
+  const activate = async (version) => {
+    assert.equal(version.status, 'saved')
+    await page.goto(version.version_url)
+    await button('Activate').click()
+    await button('Activate v' + version.version_no).click()
+    await page.waitForURL(origin + '/p/' + version.page_id)
+    await page.locator('iframe').waitFor()
+  }
+  await page.goto(origin)
   await page.getByLabel('Username').fill(process.env.PAGES_FIXTURE_LOGIN)
   await page.getByLabel('Password').fill(process.env.PAGES_FIXTURE_PASSWORD)
   await button('Sign in').click()
+  await button('Management menu').waitFor()
+  for (const version of saved) await activate(version)
+  // Clear the last transient confirmation before capturing the reading view.
+  await page.locator('.toast').waitFor({ state: 'hidden' })
   const frame = page.frameLocator('iframe')
   await frame.getByRole('heading', { name: 'Through Webb’s eyes' }).waitFor()
   await page.evaluate(() => document.fonts.ready)
@@ -96,39 +112,42 @@ try {
   }
   await helper.close()
   assert.equal(await child.evaluate(() => window.scrollY), scroll)
-  const page_id = (
-    await call('create_page', {
-      operation_id: crypto.randomUUID(),
-      project_id,
-      title: seed.private,
-      files: [{ path: 'index.html', text: '<main>Before publication</main>' }],
-    })
-  ).page_id
+  const first = await call('create_page', {
+    operation_id: crypto.randomUUID(),
+    project_id,
+    title: seed.private,
+    files: [{ path: 'index.html', text: '<main>First observation</main>' }],
+  })
+  const { page_id } = first
+  assert(!(await call('search_pages', { q: seed.private })).items.some((i) => i.id === page_id))
+  await activate(first)
   assert((await call('search_pages', { q: seed.private })).items.some((i) => i.id === page_id))
   const file = await call('read_page_files', { page_id, revision: 1, path: 'index.html' })
-  assert.match(Buffer.from(file.data_base64, 'base64').toString(), /Before publication/)
+  assert.match(Buffer.from(file.data_base64, 'base64').toString(), /First observation/)
   const operation_id = crypto.randomUUID()
-  const receipt = await call('update_page', {
+  const receipt = await call('create_version', {
     operation_id,
     page_id,
     expected_revision: 1,
     message: 'Verified in the field',
     files: [{ path: 'index.html', text: '<main>Observation complete</main>' }],
   })
-  assert.equal(receipt.status, 'pending')
+  assert.equal(receipt.status, 'saved')
   await button('Management menu').click()
   await page.getByRole('dialog').getByRole('button', { name: 'Drafts' }).click()
-  await page.locator('.proposal').filter({ hasText: 'Verified in the field' }).click()
+  await page.locator('.draft-row').filter({ hasText: 'Verified in the field' }).click()
   await button('Preview').click()
   await page.getByRole('dialog').frameLocator('iframe').getByText('Observation complete').waitFor()
   await button('Close dialog').click()
-  await button('Publish').click()
-  await button('Publish revision').click()
+  await button('Activate').click()
+  await button('Activate v2').click()
   await page.frameLocator('iframe').getByText('Observation complete').waitFor()
-  assert.equal((await call('get_submission', { submission_id: receipt.submission_id })).status, 'published')
-  assert.equal((await call('get_operation', { operation_id })).status, 'pending')
+  assert.equal((await call('get_submission', { submission_id: receipt.submission_id })).status, 'active')
+  assert.equal((await call('get_operation', { operation_id })).status, 'saved')
   assert.deepEqual(errors, [])
-  console.log('CLI photo essay, complete mobile help reader, SDK publication, human decision and receipt passed.')
+  console.log(
+    'CLI photo essay, complete mobile help reader, SDK versions, explicit activation and receipt passed.',
+  )
 } finally {
   await browser.close()
   await close()

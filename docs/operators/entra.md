@@ -44,7 +44,7 @@ Protect and remove the intermediate `client.pem` after verifying the conversion.
 
 Leave Graph off. To use Microsoft groups, configure the app's ID token to emit security group **object IDs** (`groupMembershipClaims` set to `SecurityGroup`). Missing or [oversized group lists](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference) remove Microsoft group access. A malformed group claim also rejects sign-in. Pages never follows links in a token to obtain additional groups.
 
-The default lifetime is `8h`. Choose a duration from `15m` to `24h`. **Never expire sign-in groups** can let removed members keep access indefinitely. A shorter lifetime clips existing deadlines from their original observation. A longer lifetime applies only to subsequent sign-ins. An agent with valid credentials can resume after its owner signs in again. Retrying a write uses the original operation ID.
+The default group lifetime is `8h`. Choose a duration from `15m` to `24h`. **Never expire sign-in groups** can let removed members keep access indefinitely. A shorter lifetime clips existing deadlines from their original observation. A longer lifetime applies only to subsequent sign-ins. If a request returns `microsoft_sign_in_required`, have the person sign in again through Pages. The same unexpired agent credential can resume once the required membership is confirmed. Retrying the exact same write uses the original operation ID.
 
 ### Membership from Microsoft Graph
 
@@ -63,6 +63,17 @@ Pages checks [the user's account](https://learn.microsoft.com/en-us/graph/api/us
 
 Pending sign-ins expire after `10m` by default (`2m` to `15m`). The default cap is 10,000 pending flows (100 to 100,000). Use whole-number durations with one unit. Session, agent credential and membership lifetimes are independent.
 
+## Assign and test access
+
+**Allow sign-in** controls admission. A group mapping alone gives no project role. A local group can include local and Microsoft users. A Microsoft group takes membership from the configured source. Use either kind of group for Viewer or Editor access at a shared project, folder or page, or as a recipient on a restricted link. Only named people can own a project.
+
+- **Viewer** grants library access to the active version. A restricted link grants view access only through that link. A live link follows the active version, including a rollback. A snapshot stays on one previously activated version.
+- **Editor** also grants source, history, inactive numbered versions and browser activation rights. Private working drafts stay with their authors. Before granting Editor to a group, check its transitive membership and the page's live links. Activation can change what a wider audience sees.
+- **Owner** can manage the whole project. A shared project can have several equal Owners. For continuity, name a second person who can sign in independently of the same admitting group. A personal project has one Owner. See [grant and membership operations](../reference/sharing.md).
+- **Agent access** depends on the person's current rights, credential scopes and authorized projects. Granting Editor through a group can make a previously authorized agent eligible to save versions there. Activation requires [additional checks](../reference/sharing.md#agent-activation-policy). Refreshing a Pages OAuth token cannot extend Microsoft group evidence.
+
+Test removal with an invited account and a group-admitted account. A removed group stops contributing to folder browsing, source access, restricted links and agent calls on the next applicable observation or expiry. Other current grants can still authorize the invited person. A person who loses their only admitting group loses admission even if named as an Owner. An Anyone link remains available to anyone with the address.
+
 ## Directory HTTP operations
 
 Use a signed-in site administrator session on the management origin. Requests below are relative to `/api/v1/admin/directory`. Send `X-CSRF-Token` for every PUT and POST. Include a fresh UUID `operation_id` in the body of each save, invitation and refresh. Reuse that ID only for an exact retry. The setup test has no operation ID.
@@ -80,7 +91,7 @@ Read the directory again with GET after a change to obtain the full updated list
 ## Handle failures and changes
 
 - **Failed or stale directory checks.** Inspect the last successful observation, next attempt and error under **Microsoft users**. Verify consent on access-denied errors. Allow Graph throttling deadlines to elapse. The worker retries transient failures with backoff and discards incomplete batches. **Access can continue on the last confirmed membership throughout an outage.** For immediate removal, disable the user or mapping locally.
-- **Disabled or missing account.** A confirmed directory block ends sessions, revokes credentials and suspends the personal project. A later enabled result clears only the directory block. Review any local disable and explicitly **Restore personal project access** as appropriate. Revoked credentials and links stay revoked.
+- **Disabled or missing account.** A confirmed directory block ends sessions, revokes credentials and suspends the personal project. A later enabled result clears only the directory block. Review any local disable and explicitly **Restore personal project access** as appropriate. Revoked credentials and links stay revoked. Shared projects retain other members’ access. A remaining Owner can remove the departing person. If every Owner is explicitly disabled or directory-blocked, use [independent recovery](recovery.md#when-someone-leaves). Expired claims and missing group membership alone never permit reassignment.
 - **Configuration change.** Editing mappings or switching sources discards pending sign-ins and prior Microsoft group evidence. Wait for Graph to check again or have users sign in again. Turning Microsoft off or changing the client revokes Microsoft-backed sessions and agent credentials.
 - **Client certificate rotation.** Register the next public certificate first. Use local administration to disable Microsoft sign-in, roll out the matching certificate and private key to all instances, restart, re-enable and verify sign-in before removing the old certificate. Allow for the revocations above. A replica with an unexpected certificate refuses startup while sign-in is enabled. Recover with the registered files.
 - **Flow key rotation.** Distribute the new key as the optional decryption key first. Once all replicas accept both keys, promote the new key and move the old key to the optional slot. Retire the old key after every replica has switched and the maximum pending lifetime of 15 minutes has elapsed.
@@ -100,7 +111,7 @@ Prepare these fixtures before starting.
 1. Turn on **Allow API tokens** in [site settings](oauth.md#optional-personal-api-tokens) on the disposable installation and verify a local recovery administrator. Register the test application. Start in sign-in group mode with lifetime `15m`. Prepare Graph consent for the second half.
 2. Put both pilot users in a child security group nested in a parent security group. Use visible groups with no alternate membership path. Assign both users to the application directly if assignment is required. Map **only the parent** in Pages. Enable it, allow sign-in and enable first-login account creation.
 3. Pre-invite the first person only. The second must be admitted through the mapped group. Keep other Microsoft accounts out of this installation.
-4. As the local recovery administrator, own a private test project with one harmless published page. Give project Viewer access to exactly the parent group and the invited user directly. Leave the page without other grants. Keep these fixtures separate from operational data.
+4. As the local recovery administrator, create a disposable **shared project** and activate one harmless page. Check that **Members** shows exactly three entries, the local administrator as its only Owner, the parent group as Viewer and the invited user as a direct Viewer. Leave the page without other grants. Keep these fixtures separate from operational data.
 5. Install the web project's locked dependencies and Playwright Chromium. From the repository root, the first command below checks the local dependency without launching a browser or contacting a tenant. Replace every placeholder before explicitly opting in.
 
 ```sh
@@ -113,7 +124,7 @@ export PAGES_ENTRA_TEST_MAPPED='<second Microsoft user object UUID>'
 export PAGES_ENTRA_TEST_PARENT='<parent group object UUID>'
 export PAGES_ENTRA_TEST_CHILD='<nested group object UUID>'
 export PAGES_ENTRA_TEST_PROJECT='<Pages shared project UUID>'
-export PAGES_ENTRA_TEST_PAGE='<Pages published page UUID>'
+export PAGES_ENTRA_TEST_PAGE='<Pages active page UUID>'
 node tests/microsoft/tenant.mjs --isolated-tenant
 ```
 

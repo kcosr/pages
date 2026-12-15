@@ -34,29 +34,20 @@ struct Rename {
     name: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Transfer {
-    project_id: Uuid,
-    access_version: i64,
-    owner_id: Uuid,
-    confirmation: Option<String>,
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum GrantRole {
     Viewer,
-    Contributor,
-    Manager,
+    Editor,
+    Owner,
 }
 
 impl GrantRole {
     fn name(&self) -> &'static str {
         match self {
             Self::Viewer => "viewer",
-            Self::Contributor => "contributor",
-            Self::Manager => "manager",
+            Self::Editor => "editor",
+            Self::Owner => "owner",
         }
     }
 }
@@ -323,65 +314,63 @@ async fn rename(db: &mut PgConnection, actor: &Actor, request: Rename) -> Result
     Ok(project.response())
 }
 
-async fn transfer(
-    app: &App,
+/// The membership form edits one set. In storage one owner is the mandatory
+/// custodian and all additional owners are user-only project member rows.
+/// Keep the current custodian when possible and never make a disabled member
+/// the successor. The caller holds the project lock and checked access_version.
+async fn update_owners(
     db: &mut PgConnection,
     actor: &Actor,
-    request: Transfer,
-    preview: bool,
-) -> Result<Value> {
+    project: &Project,
+    grants: &[Grant],
+    active: &BTreeSet<Uuid>,
+) -> Result<Uuid> {
+    let desired: BTreeSet<_> = grants
+        .iter()
+        .filter(|g| g.role == GrantRole::Owner)
+        .map(|g| g.principal_id)
+        .collect();
+    let previous: BTreeSet<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM project_owners WHERE project_id=$1")
+            .bind(project.id)
+            .fetch_all(&mut *db)
+            .await?
+            .into_iter()
+            .collect();
+    if previous == desired {
+        // The requesting owner is currently authorized and remains in the set.
+        return Ok(project.owner_id);
+    }
     actor.require_fresh()?;
-    validate(db, &[request.owner_id], true).await?;
-    let current = Target::Project(request.project_id)
-        .authorize(db, actor, Some(request.access_version))
-        .await?;
-    if current.owner_id == request.owner_id {
-        return Err(Error::bad("Choose a different owner."));
+    if desired.is_empty() || desired.is_disjoint(active) {
+        return Err(Error::conflict(
+            "last_active_owner",
+            "Keep at least one active person as project owner.",
+        ));
     }
-    // Bind the selected person and the complete ownership scope, including
-    // history, private work, and material the new owner could restore.
-    let mut impact:Value=sqlx::query_scalar(
-        "WITH tree AS MATERIALIZED (SELECT id,kind,listed,trash_id FROM items WHERE project_id=$1)
-         SELECT jsonb_build_object(
-           'new_owner_id',p.id,'new_owner_name',p.display_name,'new_owner_version',p.version,
-           'project_members',(SELECT count(*) FROM project_members WHERE project_id=$1),
-           'item_grants',(SELECT count(*) FROM item_grants g JOIN tree t ON t.id=g.item_id),
-           'pages',(SELECT count(*) FROM tree WHERE kind='page' AND listed AND trash_id IS NULL),
-           'folders',(SELECT count(*) FROM tree WHERE kind='folder' AND trash_id IS NULL),
-           'trashed',(SELECT count(*) FROM tree WHERE trash_id IS NOT NULL),
-           'revisions',(SELECT count(*) FROM publications r JOIN tree t ON t.id=r.page_id),
-           'drafts',(SELECT count(*) FROM submissions s JOIN tree t ON t.id=s.page_id WHERE s.state IN ('working','pending')),
-           'links',(SELECT count(*) FROM share_links l JOIN tree t ON t.id=l.page_id
-                WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at>statement_timestamp())),
-           'remaining_role',(SELECT m.role FROM project_members m JOIN effective_principals($3) e ON e.id=m.principal_id
-                WHERE m.project_id=$1 ORDER BY CASE m.role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END DESC LIMIT 1))
-         FROM principals p WHERE p.id=$2")
-     .bind(current.id).bind(request.owner_id).bind(actor.user_id).fetch_one(&mut *db).await?;
-    impact["project"] = current.response();
-    let scope = json!(["transfer_owner", impact]);
-    if preview {
-        if request.confirmation.is_some() {
-            return Err(Error::bad("Omit confirmation when requesting a preview."));
-        }
-        impact["confirmation"] = json!(confirmation::issue(app, actor, &scope)?);
-        return Ok(impact);
-    }
-    confirmation::verify(
-        app,
-        actor,
-        &scope,
-        request.confirmation.as_deref().unwrap_or_default(),
-    )?;
-    let project = sqlx::query_as::<_, Project>(
-        "UPDATE projects SET owner_id=$1,access_version=access_version+1 WHERE id=$2 RETURNING *",
+    let users: Vec<Uuid> = desired.iter().copied().collect();
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT FROM principals WHERE id=ANY($1) AND kind<>'user')",
     )
-    .bind(request.owner_id)
-    .bind(current.id)
-    .fetch_one(db)
-    .await?;
-    let mut response = project.response();
-    response["previous_owner_id"] = json!(current.owner_id);
-    Ok(response)
+    .bind(&users)
+    .fetch_one(&mut *db)
+    .await?
+    {
+        return Err(Error::bad("Only individual people can own projects."));
+    }
+    if desired.contains(&project.owner_id) && active.contains(&project.owner_id) {
+        return Ok(project.owner_id);
+    }
+    let next = *desired
+        .intersection(active)
+        .next()
+        .ok_or_else(Error::internal)?;
+    sqlx::query("UPDATE projects SET owner_id=$1 WHERE id=$2")
+        .bind(next)
+        .bind(project.id)
+        .execute(db)
+        .await?;
+    Ok(next)
 }
 
 async fn grants(
@@ -397,9 +386,13 @@ async fn grants(
     let p = target
         .authorize(db, actor, update.as_ref().map(|(version, _)| *version))
         .await?;
-    let version = if let Some((_, grants)) = update {
-        let ids = requested.ok_or_else(Error::internal)?;
-        let roles = grants.iter().map(|g| g.role.name()).collect::<Vec<_>>();
+    let version = if let Some((_, mut grants)) = update {
+        let mut ids = requested.ok_or_else(Error::internal)?;
+        if target.item().is_some() && grants.iter().any(|g| g.role == GrantRole::Owner) {
+            return Err(Error::bad(
+                "Ownership is available on shared projects only.",
+            ));
+        }
         let (table, column, key) = if let Some(item) = target.item() {
             ("item_grants", "item_id", item)
         } else {
@@ -415,6 +408,9 @@ async fn grants(
             let before = BTreeMap::from_iter(rows);
             for grant in &grants {
                 if !active.contains(&grant.principal_id)
+                    && !(target.item().is_none()
+                        && grant.principal_id == p.owner_id
+                        && grant.role == GrantRole::Owner)
                     && before.get(&grant.principal_id).map(String::as_str)
                         != Some(grant.role.name())
                 {
@@ -424,6 +420,16 @@ async fn grants(
                 }
             }
         }
+        let mut still_owner = true;
+        if target.item().is_none() {
+            let custodian = update_owners(db, actor, &p, &grants, &active).await?;
+            still_owner = grants
+                .iter()
+                .any(|g| g.principal_id == actor.user_id && g.role == GrantRole::Owner);
+            grants.retain(|g| g.principal_id != custodian);
+            ids.retain(|id| *id != custodian);
+        }
+        let roles = grants.iter().map(|g| g.role.name()).collect::<Vec<_>>();
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE {column}=$1 AND NOT principal_id=ANY($2)"
         ))
@@ -442,7 +448,14 @@ async fn grants(
         .bind(roles)
         .execute(&mut *db)
         .await?;
-        target.changed(db, p.id).await?
+        let version = target.changed(db, p.id).await?;
+        if !still_owner {
+            return Ok(
+                json!({"project_id":p.id,"item_id":null,"access_version":version,
+                "grants":[],"inherited":[]}),
+            );
+        }
+        version
     } else {
         p.access_version
     };
@@ -453,10 +466,13 @@ async fn grants(
             UNION SELECT f.id,f.parent_id,f.title FROM items f JOIN ancestors a ON f.id=a.parent_id
              WHERE f.project_id=$1 AND f.trash_id IS NULL
          ), entries AS (
-            SELECT p.owner_id AS principal_id,'owner' AS role,'owner' AS via,p.name AS source_name,p.id AS source_id
-            FROM projects p WHERE p.id=$1 AND $2::uuid IS NOT NULL
+            SELECT o.user_id AS principal_id,'owner' AS role,
+                   CASE WHEN $2::uuid IS NULL THEN 'direct' ELSE 'owner' END AS via,
+                   p.name AS source_name,p.id AS source_id
+            FROM project_owners o JOIN projects p ON p.id=o.project_id WHERE p.id=$1
             UNION ALL SELECT m.principal_id,m.role::text,CASE WHEN $2 IS NULL THEN 'direct' ELSE 'project' END,p.name,p.id
-            FROM project_members m JOIN projects p ON p.id=m.project_id WHERE p.id=$1
+            FROM project_members m JOIN projects p ON p.id=m.project_id
+            WHERE p.id=$1 AND m.role<>'owner' AND m.principal_id<>p.owner_id
             UNION ALL SELECT g.principal_id,g.role::text,'folder',a.title,a.id FROM item_grants g JOIN ancestors a ON g.item_id=a.id
             UNION ALL SELECT principal_id,role::text,'direct',NULL,item_id FROM item_grants WHERE item_id=$2
          )
@@ -580,7 +596,7 @@ async fn create_link(
          JOIN items i ON i.id=h.page_id JOIN submissions s ON s.id=p.submission_id
          WHERE h.page_id=$1 AND NOT EXISTS(SELECT FROM withdrawals w WHERE w.package_id=s.package_id)")
         .bind(page).bind(request.snapshot_no).fetch_optional(&mut *db).await?
-        .ok_or_else(|| Error::conflict("revision_unavailable","Select an available published revision."))?;
+        .ok_or_else(|| Error::conflict("revision_unavailable","Select an available version that has been active."))?;
     let (recipients, person_count, proof) = audience(db, actor, &request.recipient_ids).await?;
     let mut review = json!({"title":title,"page_id":page,"access_version":project.access_version,
         "restricted":request.restricted,"recipients":recipients,"person_count":person_count,
@@ -685,9 +701,6 @@ pub async fn run(
         "principals" => principals(db, actor, parse(input)?).await,
         "create_project" => create_project(db, actor, parse(input)?).await,
         "rename_project" => rename(db, actor, parse(input)?).await,
-        "transfer_owner" | "transfer_preview" => {
-            transfer(app, db, actor, parse(input)?, op == "transfer_preview").await
-        }
         "members" => {
             grants(
                 db,

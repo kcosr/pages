@@ -206,7 +206,7 @@ async fn discovery_exact_redirects_proof_and_browser_binding() {
         ("response_type", "token", "unsupported_response_type"),
         ("code_challenge_method", "plain", "invalid_request"),
         ("code_challenge", "short", "invalid_request"),
-        ("scope", "publish", "invalid_scope"),
+        ("scope", "activate", "invalid_scope"),
         ("scope", "browse browse", "invalid_scope"),
         ("scope", "admin", "invalid_scope"),
         ("resource", "https://elsewhere.test/mcp", "invalid_target"),
@@ -287,7 +287,7 @@ async fn code_exchange_is_single_use_and_bound_to_the_original_resource() {
             "http://127.0.0.1:42/oauth/callback",
             "invalid_grant",
         ),
-        ("scope", "browse submit publish", "invalid_scope"),
+        ("scope", "browse submit activate", "invalid_scope"),
         ("resource", &format!("{}/mcp", s.public), "invalid_target"),
     ] {
         let mut bad = params.clone();
@@ -382,7 +382,7 @@ async fn rotation_preserves_uploads_and_reuse_revokes_every_copy() {
     .await;
     let path = format!("uploads/{}", info["upload_id"].as_str().unwrap());
     for (key, excess) in [
-        ("scope", "browse submit publish".to_string()),
+        ("scope", "browse submit activate".to_string()),
         ("resource", format!("{}/mcp", s.public)),
     ] {
         let mut params = json!({"client_id":"pages-cli","grant_type":"refresh_token","refresh_token":first["refresh_token"]});
@@ -473,7 +473,7 @@ async fn registration_confidential_exchange_and_permanent_grant_invalidation() {
     let mut excessive = parameters(&s, &secret());
     excessive["client_id"] = json!(id);
     excessive["redirect_uri"] = json!(uri);
-    excessive["scope"] = json!("submit publish");
+    excessive["scope"] = json!("submit activate");
     let response = send(start(&s, &excessive), 303).await;
     assert_eq!(
         callback(response.headers()[header::LOCATION].to_str().unwrap())["error"],

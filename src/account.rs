@@ -22,8 +22,7 @@ struct Revoke {
 #[serde(deny_unknown_fields)]
 struct Policy {
     policy_version: i64,
-    review_new: bool,
-    review_updates: bool,
+    allow_team_activation: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,7 +118,7 @@ pub async fn run(
                  FROM projects j LEFT JOIN items i ON j.id=i.project_id
                  LEFT JOIN packages p ON p.page_id=i.id LEFT JOIN package_files f ON f.package_id=p.id
                  LEFT JOIN blobs b ON b.digest=f.digest
-                 WHERE j.owner_id=$1 AND j.suspended_at IS NULL GROUP BY j.id ORDER BY j.name,j.id")
+                 WHERE EXISTS (SELECT FROM project_owners po WHERE po.user_id=$1 AND po.project_id=j.id) AND j.suspended_at IS NULL GROUP BY j.id ORDER BY j.name,j.id")
                  .bind(a.user_id).fetch_all(&mut *db).await?;
             let (reserved, open): (i64, i64) = sqlx::query_as(
                 "SELECT coalesce(sum(total_bytes),0)::bigint,count(*)
@@ -158,18 +157,19 @@ pub async fn run(
         _ => a.require_admin()?,
     }
     match op {
-        "publishing_policy" | "set_publishing_policy" => {
-            if op == "set_publishing_policy" {
+        "activation_policy" | "set_activation_policy" => {
+            if op == "set_activation_policy" {
+                a.require_fresh()?;
                 let p: Policy = parse(input)?;
-                let updated=sqlx::query("UPDATE site SET review_new=$1,review_updates=$2,policy_version=policy_version+1 WHERE policy_version=$3")
-                  .bind(p.review_new).bind(p.review_updates).bind(p.policy_version).execute(&mut *db).await?.rows_affected();
+                let updated=sqlx::query("UPDATE site SET allow_team_activation=$1,policy_version=policy_version+1 WHERE policy_version=$2")
+                  .bind(p.allow_team_activation).bind(p.policy_version).execute(&mut *db).await?.rows_affected();
                 if updated == 0 {
                     return Err(stale());
                 }
             } else if input != &json!({}) {
                 return Err(Error::bad("Unexpected policy filter."));
             }
-            Ok(sqlx::query_scalar("SELECT jsonb_build_object('policy_version',policy_version,'review_new',review_new,'review_updates',review_updates) FROM site").fetch_one(db).await?)
+            Ok(sqlx::query_scalar("SELECT jsonb_build_object('policy_version',policy_version,'allow_team_activation',allow_team_activation) FROM site").fetch_one(db).await?)
         }
         "settings" | "set_settings" => {
             if op == "set_settings" {

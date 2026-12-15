@@ -4,15 +4,16 @@ CREATE TABLE share_links (
     secret_hash hash32 NOT NULL UNIQUE,
     restricted boolean NOT NULL,
     snapshot_no bigint,
-    -- A live link needs a published v1. A snapshot needs that exact publication.
-    required_no bigint GENERATED ALWAYS AS (coalesce(snapshot_no, 1)) STORED,
+    -- The first activation may be any version, including v2 or later.
+    listed boolean NOT NULL DEFAULT true CHECK (listed),
     created_by uuid NOT NULL REFERENCES users,
     created_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz,
     revoked_at timestamptz,
     UNIQUE (id, restricted),
     UNIQUE (page_id, id, restricted),
-    FOREIGN KEY (page_id, required_no) REFERENCES publications (page_id, revision_no),
+    FOREIGN KEY (page_id, listed) REFERENCES page_heads (page_id, listed),
+    FOREIGN KEY (page_id, snapshot_no) REFERENCES publications (page_id, revision_no),
     CHECK (expires_at > created_at)
 );
 CREATE INDEX active_links ON share_links (page_id) WHERE revoked_at IS NULL;

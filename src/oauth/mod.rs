@@ -18,14 +18,7 @@ use std::collections::HashSet;
 use url::Url;
 
 pub(crate) use authorize::{bind_browser, clear_browser};
-const SCOPES: [&str; 6] = [
-    "browse",
-    "source",
-    "submit",
-    "publish",
-    "publish_shared",
-    "organize",
-];
+const SCOPES: [&str; 5] = ["browse", "source", "submit", "activate", "organize"];
 const LIFETIME: i64 = 900;
 
 pub(crate) fn check_scopes(scopes: &[String]) -> Result<()> {
@@ -33,11 +26,10 @@ pub(crate) fn check_scopes(scopes: &[String]) -> Result<()> {
     if set.is_empty()
         || set.len() != scopes.len()
         || !set.iter().all(|s| SCOPES.contains(s))
-        || set.contains("publish_shared") && !set.contains("publish")
-        || set.contains("publish") && !set.contains("submit")
+        || set.contains("activate") && !set.contains("submit")
     {
         return Err(Error::bad(
-            "Choose valid, distinct permissions. Publish requires Submit and shared publication requires Publish.",
+            "Choose valid, distinct permissions. Activate requires Submit.",
         ));
     }
     Ok(())

@@ -41,7 +41,8 @@ const publication = {
   path,
   parent_id: folder.id,
   live_no: 3,
-  allowed_actions: ['view', 'history', 'submit', 'review', 'rename', 'move', 'trash', 'withdraw', 'share'],
+  activation_no: 5,
+  allowed_actions: ['view', 'history', 'submit', 'activate', 'rename', 'move', 'trash', 'withdraw', 'share'],
 }
 const draft = {
   title: publication.title,
@@ -49,6 +50,10 @@ const draft = {
   submission_id: 'working',
   status: 'working',
   base_revision: 3,
+  base_activation: 5,
+  activation_no: 5,
+  version_no: null,
+  agent: false,
   live_revision: 3,
   author: 'Ada',
   credential: 'Editor',
@@ -111,8 +116,8 @@ export async function install(page: Page, options: { team?: boolean; apiTokens?:
           active_public_links: 0,
           active_api_tokens: options.apiTokens ? 3 : 0,
         })
-      case '/admin/publishing-policy':
-        return respond({ policy_version: 1, review_new: false, review_updates: true })
+      case '/admin/activation-policy':
+        return respond({ policy_version: 1, allow_team_activation: false })
       case '/admin/groups':
         return respond({
           items: [
@@ -167,21 +172,39 @@ export async function install(page: Page, options: { team?: boolean; apiTokens?:
       case '/account/connections':
         return respond({ items: [] })
       case '/editor/drafts':
-        return respond({ ...draft, status: 'working', title: body.title })
-      case '/editor/drafts/working/submit':
-        return respond({ ...draft, status: 'pending' })
-      case '/submissions/working/review':
+        return respond({ ...draft, status: 'working', title: body.title ?? draft.title })
+      case '/editor/drafts/working/version':
         return respond({
           ...draft,
-          status: 'pending',
-          can_review: true,
-          can_publish: true,
-          preconditions: { manifest_hash: 'hash', live_revision: 3 },
-          audience: { shared: false, live_links: 0, grants: [], grant_count: 0 },
-          files: [{ change: 'changed', path: 'index.html', size: 20, new_text: '<h1>Example</h1>' }],
+          version_no: 1,
+          base_revision: null,
+          live_revision: body.activate ? 1 : null,
+          base_activation: 0,
+          activation_no: body.activate ? 1 : 0,
+          status: body.activate ? 'active' : 'saved',
         })
-      case '/submissions/working/publish':
-        return respond({ ...draft, status: 'published', published_revision: 4 })
+      case '/submissions/working/version':
+        return respond({
+          ...draft,
+          status: 'saved',
+          version_no: 1,
+          live_revision: null,
+          base_revision: null,
+          base_activation: 0,
+          activation_no: 0,
+          can_activate: true,
+          can_discard: true,
+          audience: { shared: false, live_links: 0, grants: [], grant_count: 0 },
+          files: [{ change: 'added', path: 'index.html', size: 16, new_text: '<h1>Example</h1>' }],
+        })
+      case '/pages/guide/activations':
+        return respond({
+          ...draft,
+          status: 'active',
+          version_no: body.version_no,
+          live_revision: body.version_no,
+          activation_no: body.expected_activation + 1,
+        })
       case '/views':
         return respond({
           url: 'https://render.example.test/v/fixture/index.html',

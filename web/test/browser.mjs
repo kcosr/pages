@@ -324,18 +324,21 @@ async function exercise(name, remote) {
       },
     })
     assert(upload.ok())
-    const publication = await upload.json()
-    assert.equal(publication.status, 'published')
-    const pageAddress = origin + '/p/' + publication.page_id
-    const shell = await page.goto(pageAddress)
+    const version = await upload.json()
+    assert.equal(version.status, 'saved')
+    assert.equal(version.viewer_url, null)
+    const pageAddress = origin + '/p/' + version.page_id
+    const shell = await page.goto(version.version_url)
     assert(shell.headers()['content-security-policy'].includes('frame-src ' + content))
     assert.equal(shell.headers()['x-frame-options'], 'DENY')
     await page.getByLabel('Username').fill(owner)
     await page.getByLabel('Password').fill(password)
+    await button(page, 'Sign in').click()
+    await button(page, 'Activate').click()
     const html = page.waitForResponse(
       (r) => r.url().startsWith(content + '/v/') && r.url().endsWith('/index.html'),
     )
-    await button(page, 'Sign in').click()
+    await button(page.getByRole('dialog'), 'Activate v1').click()
     const entry = await html
     assert(entry.ok())
     checkPolicy(entry.headers())
@@ -387,7 +390,7 @@ async function exercise(name, remote) {
     await expect(page.getByRole('complementary')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('complementary')).toHaveCount(0)
-    const history = button(page, 'Revision history')
+    const history = button(page, 'Version history')
     await expect(history).toBeEnabled()
     await history.focus()
     await page.keyboard.press('Enter')

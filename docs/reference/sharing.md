@@ -1,52 +1,74 @@
 # Project and sharing HTTP reference
 
-The management API uses `/api/v1` and a signed-in browser session. Send the session's `X-CSRF-Token` header on writes and preview requests. Include a fresh UUID `operation_id` in each mutation body and reuse it only to retry that exact request. Omit `operation_id` and `confirmation` when requesting a preview. An agent credential cannot manage access or create links.
-
-A signed `confirmation` is valid for five minutes in the session that requested it. Always show the preview to the person approving the change. If a request returns HTTP 409 with `preview_stale`, obtain a new preview and review it before proceeding.
+All routes below use `/api/v1` on the management origin and a signed-in browser session. Send the session's `X-CSRF-Token` on writes and preview requests. Include a fresh UUID `operation_id` in each mutation body and reuse it only to retry that exact request. Omit `operation_id` and `confirmation` when requesting a preview. An agent credential cannot manage access, set policy or create links.
 
 ## Projects and grants
 
-A project owns a tree. Each person has a private **My pages** root. A team project has one named owner and optional members. Both kinds allow explicit folder and page grants in multi-user mode. Administrators can provision projects and groups. Project content and sharing still require the corresponding project authority.
+Each person owns one private **My pages** project. A shared project has one or more named Owners with equal authority. In multi-user mode an Owner can share individual folders and pages in either kind of project. Site administrators can provision projects and groups. They need independent permission to see or manage project content.
+
+| Role | What it allows |
+| --- | --- |
+| `viewer` | Browse authorized folders and open the active version. |
+| `editor` | Viewer access, plus creating pages and folders, reading available source and version history, saving versions, activating or reactivating versions and organizing within [move limits](library.md#organize). |
+| `owner` | Editor access, plus project membership, grants, links, activation policy, withdrawal, Trash, recovery and changes to the audience. Only named people can own a project. |
+
+The strongest active role wins across project membership, direct grants, groups and ancestor folders. A weaker direct grant cannot limit an inherited role. A folder grant flows to its descendants. A recipient with only an item grant can open it through **Shared with me** without seeing private ancestor names or siblings. Removing a role leaves any other independent rights intact.
+
+**Editor access includes inactive numbered versions and their files.** A private working draft remains visible only to its author with continuing edit rights. An author or Owner can discard a numbered version before its first activation. A link recipient has no library role by virtue of that link.
 
 | Endpoint | Request and result |
 | --- | --- |
-| `GET /principals?q=astro&item_id={id}` | Owners supply one active item or shared `project_id`. Only administrators can omit both for user management. Search 2–200 characters of a display name. Returns up to 12 eligible matches with `id`, `kind` and `display_name`. Local login names are private. Lookup limits across replicas are 30 requests per session per minute and 120 per person per ten minutes. |
-| `POST /projects` | Administrator provides `name` and an enabled person's `owner_id`. Returns project ID and versions. |
-| `PATCH /projects/{id}` | Team owner supplies `name` and `access_version`. |
-| `POST /projects/{id}/transfer-owner-preview` | Current team owner supplies a different enabled person's `owner_id` and the current `access_version`. Returns the intended owner, project versions, counts of content, grants and active links, the former owner's `remaining_role` or null, and `confirmation`. |
-| `POST /projects/{id}/transfer-owner` | Send the same two fields plus the reviewed `confirmation` and `operation_id`. Sign-in must be within five minutes for both requests. Existing grants and links remain. The former owner can lose project access. |
-| `GET /projects/{id}/members` | Team owner retrieves direct project membership and current `access_version`. |
-| `GET /projects/{id}/audit` | Project owner retrieves recent project activity, including membership changes. |
-| `GET /items/{id}/grants` | Owner retrieves direct `grants`, read-only `inherited` entries and the project's current `access_version`. Inherited entries identify the source through `via` (owner, project or folder), `source_id` and `source_name`. |
-| `PUT /projects/{id}/members` or `PUT /items/{id}/grants` | Owner submits the complete replacement list with its expected access version. Each recipient appears once. An empty list removes the direct grants at this scope. |
-| `GET /items/{id}/access` | Inspect your effective role and access sources. The owner can add `user_id` to inspect another person's access. |
+| `GET /principals?q=astro&item_id={id}` | Owners supply one listed `item_id` or shared `project_id`. Only administrators can omit both, for example to select a first Owner. Search 2–200 characters of a display name. Returns up to 12 eligible matches with `id`, `kind` and `display_name`. Local login names are private. Limits across replicas are 30 requests per session per minute and 120 per person per ten minutes. |
+| `POST /projects` | An administrator supplies `name` and an enabled person's `owner_id`. Returns the shared project ID and versions. |
+| `PATCH /projects/{id}` | A shared project Owner supplies `name` and `access_version`. |
+| `GET /projects/{id}/members` | A shared project Owner gets all direct `grants`, including **every Owner**, and the current `access_version`. Use this list to edit membership. The project's `owner_id` identifies one custodian and gives that person no extra privileges. |
+| `GET /projects/{id}/audit` | Any current Owner gets recent project activity, including changes to membership, policy, grants, groups and links. |
+| `GET /items/{id}/grants` | An Owner gets direct `grants`, read-only `inherited` entries and the project's current `access_version`. Inherited entries identify the source through `via` (owner, project or folder), `source_id` and `source_name`. |
+| `PUT /projects/{id}/members` | Send the complete replacement membership, including Owners. People can have any role. Groups can be Viewers or Editors. |
+| `PUT /items/{id}/grants` | Replace the direct assignments on this listed page or folder. People and groups can be Viewers or Editors. An empty list removes all direct grants at this scope. |
+| `GET /items/{id}/access` | Inspect your effective role and its sources. An Owner can add `user_id` to inspect another person's access. |
 
-For example, grant one person Viewer and one group Manager by sending this body to the folder's grants endpoint.
+## Change shared ownership
+
+Read the current membership, keep each desired recipient once and send only `principal_id` and `role` per direct entry. For example, this body for `PUT /projects/{id}/members` keeps the first Owner, adds a second person as an Owner and assigns Editor to a group. Anyone omitted loses their direct project role.
 
 ```json
 {
   "operation_id": "26fc25c4-3895-4b51-ac1e-fd3896ca4b71",
   "access_version": 3,
   "grants": [
-    {"principal_id": "3dfab545-1ba5-494e-8914-895c5484b9cb", "role": "viewer"},
-    {"principal_id": "df15f831-661a-4819-ba34-ec2e9efb96b3", "role": "manager"}
+    {"principal_id": "3dfab545-1ba5-494e-8914-895c5484b9cb", "role": "owner"},
+    {"principal_id": "437f9166-de86-4ee8-a7dd-4e9f993e79a2", "role": "owner"},
+    {"principal_id": "df15f831-661a-4819-ba34-ec2e9efb96b3", "role": "editor"}
   ]
 }
 ```
 
-Assignable roles in ascending order are `viewer`, `contributor` and `manager`. The strongest active grant wins across the project, folders, the item itself and groups. Folder access flows down the tree. An item-only recipient can browse that subtree from **Shared with me** without seeing private ancestors or siblings. Removing a direct grant leaves any independent rights intact.
+An Owner can remove or demote themselves. Changes to the Owner set require sign-in within five minutes. A stale session gets HTTP 403 `reauthenticate`. Removing the last active Owner returns HTTP 409 `last_active_owner`. A grant marked `disabled: true` can be retained unchanged or removed. Duplicates, invalid roles and new or changed assignments to disabled recipients fail the whole write.
 
-The access version applies to the entire project. If another action changed it, a write returns HTTP 409 with `access_conflict`. Read again and check the current audience before submitting a new operation. Send only `principal_id` and `role` for each direct entry. A grant marked `disabled: true` can be kept unchanged or removed. Adding or changing a disabled recipient, duplicating a recipient or assigning an invalid role fails the entire request.
+All changes share the project's `access_version`. On HTTP 409 `access_conflict`, read the list again, reconcile the changes and submit a new operation. After giving up ownership, the caller receives the updated version with empty `grants` and `inherited` arrays. Their remaining access depends on the resulting roles. Membership edits preserve existing item grants, links and versions. If all Owners have been disabled or directory-blocked, use [operator recovery](../operators/recovery.md#when-someone-leaves).
+
+## Agent activation policy
+
+An Editor or Owner can activate an available version in a browser. Agent credentials have narrower rights. Saving a version alone leaves the active version unchanged. An agent can activate only a version saved by that same credential, before its first activation and while the page's activation counter still matches its base. The person needs current edit rights, the credential needs the project and both `submit` and `activate`, and the effective policy must be `allow`. See [agent operations](agents.md).
+
+| GET or PUT endpoint | Request and result |
+| --- | --- |
+| `/admin/activation-policy` | An administrator reads or updates `policy_version` and `allow_team_activation`. The default `false` blocks agent activation throughout shared projects. Personal projects are independent of this setting. |
+| `/projects/{id}/activation-policy` | An Owner reads or updates `policy` and `access_version`. Choose `human` (default) or `allow`. |
+| `/items/{id}/activation-policy` | An Owner reads or updates `policy` and `access_version`. Choose `inherit` (default), `human` or `allow`. Available for folders, listed pages and new pages with a saved version. |
+
+PUT requires a fresh sign-in within five minutes and `operation_id`. Responses for a project or item include the stored `policy`, nearest explicit `source`, resulting `effective` policy, `team_blocked`, `project_id`, nullable `item_id` and current `access_version`. A page override takes precedence over its folders and project. The site setting can still block agents on shared projects. Enabling that setting makes existing `allow` rules effective, so check them before enabling it. These rules also apply when a personal project has live links or item grants.
 
 ## View-only links
 
-Only the owner may issue, inspect or revoke a page link. Links never confer library, source management or history access. A viewer can inspect any file delivered to their browser. Keep secrets out of published packages.
+Any Owner can issue, inspect or revoke a link for a page that has been active. Links confer no library, source management or history access. A viewer can inspect files delivered to their browser. Keep secrets out of page packages.
 
-1. Use `GET /pages/{page_id}/links` to retrieve `access_version` and link metadata, including recipients, revision, expiry and revocation time.
-2. Use `POST /pages/{page_id}/link-preview` with the five fields shown below. This example shares a fixed revision with one group and no expiry.
-3. Check `title`, `revision`, `restricted`, `recipients`, `person_count` and `expires_at`. Named groups have a current `member_count`. Only site administrators see their eligible `members`. The total counts each person once. An unrestricted audience has no named recipients and anyone with the link can read it.
-4. Send the same body plus the returned `confirmation` and a new `operation_id` to `POST /pages/{page_id}/links`. A change to a group's eligible members invalidates the preview even if the count stays the same.
-5. Copy the returned `url` immediately. The secret is present only in that first response, in the URL fragment after `/s#`. If it is lost, revoke the link and issue another.
+1. Use `GET /pages/{page_id}/links` to retrieve `access_version` and link metadata, including recipients, snapshot version, expiry and revocation time.
+2. Use `POST /pages/{page_id}/link-preview` with the five fields shown below. This example shares version 3 with one group and no expiry.
+3. Check `title`, `revision`, `restricted`, `recipients`, `person_count` and `expires_at`. Named groups have a current `member_count`. Only site administrators see their eligible `members`. The total counts each person once.
+4. Send the same body plus the returned `confirmation` and a fresh `operation_id` to `POST /pages/{page_id}/links`. The confirmation lasts five minutes in that session. A change to a group's eligible membership invalidates the preview even if the count stays the same. On HTTP 409 `preview_stale`, obtain and check a new preview.
+5. Copy the returned `url` immediately. The secret appears only in that first response, in the fragment after `/s#`. If lost, revoke the link and issue another.
 6. Use `POST /links/{link_id}/revoke` with `operation_id` and a current `access_version` to stop future opens and invalidate tickets. Previously downloaded copies can remain.
 
 ```json
@@ -59,8 +81,11 @@ Only the owner may issue, inspect or revoke a page link. Links never confer libr
 }
 ```
 
-Both `snapshot_no` and `expires_at` are required. The interface suggests a fixed revision and a 30-day expiry. Set `snapshot_no` to an available published revision or to null for a live link that automatically follows future publications. Use a future RFC 3339 timestamp for `expires_at` or null to choose no expiry. A restricted link requires multi-user mode and a signed-in current recipient, directly or through an eligible group. Forwarding the address alone grants no additional access.
+Both `snapshot_no` and `expires_at` are required. The interface suggests a fixed version and a 30-day expiry. Set `expires_at` to a future RFC 3339 timestamp or null for no expiry.
 
-With public sharing enabled, set `restricted` to `false` and send an empty `recipient_ids` array to let anyone with the link view the page. This works in single-user mode too. Turning public sharing off revokes existing public links permanently. Enabling it again permits new links.
+- **Snapshot** uses the version number of an Active or Previously active version. Inactive, discarded and withdrawn versions are unavailable. The link stays fixed through future activations.
+- **Live** uses `snapshot_no: null`. Each new open follows the active version, including a return to an older version. An open tab keeps its original package. If renewal reports `revision_changed`, reload to see the new version.
+- **Restricted** requires multi-user mode, named recipients and a signed-in person who currently qualifies directly or through an eligible group. A forwarded link alone gives no access. Group changes can add or remove readers.
+- **Anyone** requires public sharing enabled, `restricted: false` and an empty `recipient_ids` array. Anyone with the link can read it, including in single-user mode. Turning public sharing off revokes existing public links permanently.
 
-See the [library reference](library.md) for browsing and how moves, project transfers and Trash affect access.
+Withdrawal blocks every version using the affected package on that page. Pages revokes snapshots of those versions and live links when the affected package is active. Activating a clean version does not revive revoked links. See the [library reference](library.md#organize) for moves, cross-project transfers and Trash.

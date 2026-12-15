@@ -324,7 +324,7 @@ impl Package {
             body: body.into(),
         }
     }
-    async fn publish(&self, api: &Api<'_>, sequence: usize) -> (Uuid, Duration) {
+    async fn upload_and_activate(&self, api: &Api<'_>, sequence: usize) -> (Uuid, Duration) {
         let start = Instant::now();
         let begin = api
             .post(
@@ -346,14 +346,25 @@ impl Package {
         let sealed = start.elapsed();
         let submission =
             json!({"project_id":api.project,"upload_id":uid,"title":format!("Bundle {sequence}")});
-        let receipt = api.post("/pages", submission).await;
+        let version = api.post("/pages", submission).await;
+        assert_eq!(version["status"], "saved");
+        assert!(version["live_revision"].is_null());
+        let saved = start.elapsed();
+        let page = version["page_id"].as_str().unwrap();
+        let receipt = api
+            .post(
+                &format!("/pages/{page}/activations"),
+                json!({"version_no":version["version_no"],"expected_activation":0}),
+            )
+            .await;
         let elapsed = start.elapsed();
-        assert_eq!(receipt["status"], "published");
+        assert_eq!(receipt["status"], "active");
         eprintln!(
-            "UPLOAD stage={:?} seal={:?} submit={:?}",
+            "UPLOAD stage={:?} seal={:?} save={:?} activate={:?}",
             staged - reserved,
             sealed - staged,
-            elapsed - sealed
+            saved - sealed,
+            elapsed - saved
         );
         (
             receipt["page_id"].as_str().unwrap().parse().unwrap(),
@@ -461,24 +472,24 @@ async fn concurrent(
             let start = Instant::now();
             let input = json!({
                 "files":[{"path":"index.html","text":format!("<p>New {page}</p>")}],
-                "expected_revision":1, "draft_only":true
+                "expected_revision":1
             });
             let proposal = author
-                .post(&format!("/pages/{page}/submissions"), input)
+                .post(&format!("/pages/{page}/versions"), input)
                 .await;
             let saved = start.elapsed();
-            assert_eq!(proposal["status"], "pending");
+            assert_eq!(proposal["status"], "saved");
             let target = format!(
                 "/submissions/{}",
                 proposal["submission_id"].as_str().unwrap()
             );
-            let review = owner.get(&format!("{target}/review")).await;
+            let detail = owner.get(&format!("{target}/version")).await;
             let inspected = start.elapsed();
-            let preconditions = json!({"preconditions":review["preconditions"]});
-            let published = owner
-                .post(&format!("{target}/publish"), preconditions)
+            let activation = json!({"version_no":detail["version_no"],"expected_activation":detail["activation_no"]});
+            let active = owner
+                .post(&format!("/pages/{page}/activations"), activation)
                 .await;
-            assert_eq!(published["status"], "published");
+            assert_eq!(active["status"], "active");
             (saved, inspected - saved, start.elapsed() - inspected)
         })
         .buffer_unordered(4)
@@ -490,15 +501,15 @@ async fn concurrent(
     reset(admin).await;
     let (changes, reads) = observe(&pg.runtime, async { tokio::join!(updates, browsing) }).await;
     report(
-        "parallel submit",
+        "parallel save",
         &changes.iter().map(|v| v.0).collect::<Vec<_>>(),
     );
     report(
-        "parallel review",
+        "parallel version detail",
         &changes.iter().map(|v| v.1).collect::<Vec<_>>(),
     );
     report(
-        "parallel publish",
+        "parallel activation",
         &changes.iter().map(|v| v.2).collect::<Vec<_>>(),
     );
     report("parallel folder", &reads);
@@ -587,6 +598,10 @@ async fn pages_http_performance() {
         .execute(&pg.runtime)
         .await
         .unwrap();
+    sqlx::query("UPDATE projects SET agent_activation='allow' WHERE NOT shared")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
     let host = Host::start(&pg).await;
     let reader = host.session(&pg, 2).await;
     series(
@@ -606,12 +621,12 @@ async fn pages_http_performance() {
     reset(&mut admin).await;
     for n in 0..3 {
         let package = Package::new(n as u64);
-        let (page, elapsed) = package.publish(&agent, n).await;
+        let (page, elapsed) = package.upload_and_activate(&agent, n).await;
         bundles.push(elapsed);
         uploaded = Some((page, package));
     }
     let (large, package) = uploaded.unwrap();
-    report("25 MiB upload+publish", &bundles);
+    report("25 MiB upload, save and activate", &bundles);
     metrics(&mut admin, "uploads").await;
     wal(&pg, &start, "three uploads").await;
 

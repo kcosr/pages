@@ -185,20 +185,19 @@ pub async fn prepare(
     if !matches!(
         op,
         "create_page"
-            | "update_page"
+            | "create_version"
             | "editor_save"
-            | "seal_upload"
-            | "restore_revision"
             | "editor_get"
-            | "editor_submit"
-            | "publish"
-            | "review"
+            | "editor_version"
+            | "seal_upload"
+            | "activate_version"
+            | "version_detail"
     ) {
         return Ok(None);
     }
     if matches!(
         op,
-        "editor_save" | "editor_get" | "editor_submit" | "publish" | "review"
+        "editor_save" | "editor_get" | "editor_version" | "version_detail"
     ) {
         actor.require_session()?;
     }
@@ -213,14 +212,11 @@ pub async fn prepare(
     } else {
         None
     };
-    let index_text: bool = sqlx::query_scalar("SELECT index_text FROM site")
-        .fetch_one(&app.pool)
-        .await?;
-    let extract = index_text
-        && matches!(
-            op,
-            "create_page" | "update_page" | "restore_revision" | "publish"
-        );
+    let extract = (op == "activate_version"
+        || (op == "editor_version" && input["activate"] == true))
+        && sqlx::query_scalar::<_, bool>("SELECT index_text FROM site")
+            .fetch_one(&app.pool)
+            .await?;
     let (source, manifest, data) = if let Some(files) = input.get("files") {
         if input.get("upload_id").is_some() {
             return Err(Error::bad("Choose files or upload_id."));
@@ -234,36 +230,36 @@ pub async fn prepare(
         };
         (Source::Upload(id), manifest, data)
     } else {
-        let package: Option<Uuid> = if op == "restore_revision" {
-            require_scope(actor, "source")?;
-            let page: Uuid = parse(&input["page_id"])?;
-            let revision: i64 = parse(&input["revision"])?;
-            sqlx::query_scalar(
-                "SELECT s.package_id FROM publications p JOIN items i ON p.page_id=i.id
-                JOIN submissions s ON p.submission_id=s.id WHERE p.page_id=$1 AND p.revision_no=$2
-                AND ($3 OR i.project_id=ANY($4)) AND item_role($5,i.project_id,i.id)>=3
-                AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE package_id=s.package_id)",
-            )
-            .bind(page)
-            .bind(revision)
-            .bind(actor.session)
-            .bind(&actor.projects)
-            .bind(actor.user_id)
-            .fetch_optional(&app.pool)
-            .await?
-        } else if matches!(op, "editor_get" | "editor_submit" | "publish" | "review") {
-            let id: Uuid = parse(&input["submission_id"])?;
+        let package: Option<Uuid> = if matches!(
+            op,
+            "activate_version" | "version_detail" | "editor_get" | "editor_version"
+        ) {
+            let (submission, page, no): (Option<Uuid>, Option<Uuid>, Option<i64>) =
+                if op == "activate_version" {
+                    (
+                        None,
+                        Some(parse(&input["page_id"])?),
+                        Some(parse(&input["version_no"])?),
+                    )
+                } else {
+                    (Some(parse(&input["submission_id"])?), None, None)
+                };
             sqlx::query_scalar(
                 "SELECT s.package_id FROM submissions s JOIN items i ON s.page_id=i.id
-                JOIN credentials c ON s.submitted_by=c.id
-                WHERE s.id=$1
-                  AND NOT (s.state='superseded' AND s.review_reason='editor' AND s.review_requested_at IS NULL)
-                  AND (c.user_id=$2 AND item_role($2,i.project_id,i.id)>=2
-                  OR (s.state<>'working' AND item_role($2,i.project_id,i.id)>=3))
-                AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE package_id=s.package_id)",
+                 JOIN credentials c ON s.submitted_by=c.id
+                 WHERE (s.id=$1 OR (s.page_id=$2 AND s.version_no=$3)) AND s.state<>'discarded'
+                 AND item_role($4,i.project_id,i.id)>=3 AND
+                    (($5 AND (s.state<>'working' OR c.user_id=$4))
+                     OR (NOT $5 AND s.submitted_by=$6 AND i.project_id=ANY($7) AND s.state='saved'))
+                 AND NOT EXISTS(SELECT FROM withdrawals WHERE package_id=s.package_id)",
             )
-            .bind(id)
+            .bind(submission)
+            .bind(page)
+            .bind(no)
             .bind(actor.user_id)
+            .bind(actor.session)
+            .bind(actor.credential_id)
+            .bind(&actor.projects)
             .fetch_optional(&app.pool)
             .await?
         } else {

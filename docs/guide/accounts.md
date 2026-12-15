@@ -12,11 +12,11 @@ If your client supports [signing in with Pages](oauth.md), connect it in your br
 
 **API tokens are off by default.** An administrator can [allow API tokens in Site settings](accounts.md#control-access-and-search-across-the-site). When they are off you can still inspect and revoke existing tokens.
 
-Suppose an agent needs to read **Through Webb’s eyes**, edit its files and send you a proposal. Give the agent a separate token for this job. Choose a name you will recognize when you need to replace it.
+Suppose an agent needs to read **Through Webb’s eyes**, edit its files and save a new version. Give the agent a separate token for this job. Choose a name you will recognize when you need to replace it.
 
 1. Open **Account and tokens** and find **API tokens**. Choose **New token**. Enter a **Token name**, such as **Field guide updates**.
 2. Set **Expiry in days** from 1 to 90. If you see **Projects**, choose just the projects this agent needs.
-3. Under **Permissions**, select **Browse folders and titles**, **Read published source and history** and **Submit drafts**. With these settings, a person must publish the agent's proposals.
+3. Under **Permissions**, select **Browse folders and titles**, **Read source and version history** and **Save versions**. This token can save versions for an editor to inspect and activate.
 4. Choose **Create token**. If you selected multiple projects, check the scope before confirming.
 
 ![Create API token dialog with the name, expiry, permissions and Create token highlighted.](images/accounts/permissions.png)
@@ -34,10 +34,9 @@ If you lost the value or the request timed out, open **Account and tokens** agai
 ### When to grant more permissions
 
 - **Create folders** lets the agent organize new pages in locations where you can create folders.
-- **Publish immediately when policy permits** lets an agent publish without waiting for review when both your role and the site policy allow it.
-- **Publish to shared audiences** also allows eligible immediate updates to shared pages and live links. Check the audience before enabling this permission.
+- **Activate own versions** lets an agent make a separate request to activate a new version it saved using this credential. It also needs **Save versions**, Editor access or higher and an [activation policy](accounts.md#choose-where-an-agent-can-activate) that allows it.
 
-Your current permissions still apply. Test the connection by asking the agent to list the allowed project. Then [submit a page](publishing.md) and check **Drafts**. If the agent cannot connect, check the site setting, expiry, project selection and permissions.
+Your current permissions still apply. Test the connection by asking the agent to list the allowed project. Then [save a version](publishing.md) and check **Drafts**. If the agent cannot connect, check the site setting, expiry, project selection and permissions.
 
 ## Replace or revoke a token
 
@@ -45,7 +44,7 @@ If a token was exposed, revoke it immediately. For a planned replacement, create
 
 When the field guide is complete, choose **Revoke** beside **Field guide updates**.
 
-1. Select **Security incident** if someone else may have used it. This also blocks publication of pending proposals made with that token. Leave it clear for routine replacement.
+1. Select **Security incident** if someone else may have used it. This also blocks the first activation of any version saved with that token. Check [version history](versions.md) for anything already active that needs withdrawal. Leave it clear for routine replacement.
 2. Choose **Revoke token**. Existing clients using it lose access.
 
 ![Revoke dialog with the security incident option and final Revoke token button.](images/accounts/revoke.png)
@@ -72,39 +71,44 @@ Look for **Revoked** and the time beside the old name. If you revoked the wrong 
 
 If you use Microsoft sign-in, manage your password with your organization. If you forget your local password, contact your Pages operator. To leave a shared device, save your work, open the **Management menu** and choose **Sign out** beside your name. Check that the sign-in screen appears. Signing out leaves app connections and API tokens active. [Disconnect an app](oauth.md#disconnect-an-app) or revoke a token separately.
 
-## Decide which agent submissions need review
+## Choose where an agent can activate
 
-Administrators can open **Settings** and choose **Publishing**. Under **Agent publishing**, a checked box requires a person to review and publish that kind of submission.
+The default is **People only**. With this setting you can let agents save versions and keep the final decision in Pages. Changing the policy leaves the current page and existing versions untouched.
 
-1. Check **New pages** to hold first publications for review.
-2. Check **Updates to existing pages** to hold changes, including restores. Check both boxes to review all agent publications.
-3. Read the summary and select **Save publishing policy**. Existing drafts stay in review.
+1. Open **My pages** at the top level and choose **Agent activation**. For a shared project, open its root as an Owner. If prompted, sign in again and repeat the change within five minutes.
+2. To let a suitably authorized agent activate a version it saved, select **People and authorized agents** and choose **Save policy**. This applies wherever folders and pages inherit the project policy.
 
-![Agent publishing settings with review required for updates and the Save publishing policy button.](images/accounts/policy.png)
+![My pages activation policy dialog with the agent option selected and Save policy marked.](images/accounts/policy.png)
 
-*This setup permits eligible new pages (1) and requires review of updates (2). Save the policy (3) to apply it to future submissions.*
+*Choose who may activate (1), then save the project policy (2). A credential still needs its own activation permission.*
 
-Clearing a box allows immediate publication only when the agent also has the necessary permissions. An agent can still submit a draft deliberately. Check the next submission's receipt to see whether it was published or queued.
+To keep one page under human control, open it and choose **Page actions → Agent activation**. Choose **People only** and **Save policy**. For a whole folder use **Folder actions → Agent activation**. The nearest explicit choice wins. Select **Inherit from parent** to remove an exception. Check the current policy again after moving a page.
+
+![A page’s policy dialog with People only selected while its parent allows agent activation.](images/accounts/override.png)
+
+*Override an inherited choice (1) and save the exception (2). Reopen the dialog to check the result.*
+
+In a shared project a [site setting](teams.md#allow-agent-activation-in-shared-projects) can block agents across the project. It leaves personal libraries under their own owners’ control.
 
 ## Control access and search across the site
 
-Scroll down to **Site settings**. These choices affect the whole installation.
+Administrators can open **Management menu → Settings → Site settings**. These choices affect the whole installation.
 
 1. **Allow API tokens** lets people create and use manual tokens. Turning this off pauses existing tokens. If you enable it again, unexpired, unrevoked tokens work again. OAuth connections are independent.
 2. **Allow anyone with the link** lets owners issue public viewing links. Turning it off revokes existing public links. Turning it back on does not restore them.
-3. **Index published page text** adds a text option to [library search](search.md). Use **Refresh index progress** to check how many published pages are ready.
+3. **Index active page text** adds a text option to [library search](search.md). Use **Refresh index progress** to check how many active pages are ready.
 4. **Enable Empty Trash** lets owners permanently remove all trashed items from an owned project after signing in again and confirming the selection. Enabling this control alone leaves the contents untouched.
 5. Choose **Save site settings**. Review the number of affected tokens or links and confirm any access changes.
 
 ![Site settings with API tokens, public links, text indexing, Empty Trash and the save button marked.](images/accounts/site.png)
 
-*Choose the controls (1–4) and save them together (5). The separate publishing policy above has its own save button.*
+*Choose the controls (1–4) and save them together (5).*
 
 If prompted, choose **Sign in again**, return to the setting and repeat the action within five minutes. If another administrator changed the settings, reload and check the current choices before saving again.
 
 ## Check storage and upload limits
 
-In **Account and tokens** open **Storage and uploads** to see the space used by each project you own. Revisions, private drafts and items in Trash count toward the limit, including unchanged files in each new package. Current upload reservations count separately. Finish an upload or wait for its reservation to expire before retrying.
+In **Account and tokens** open **Storage and uploads** to see the space used by each project you own. Versions, private drafts and items in Trash count toward the limit, including unchanged files in each new package. Current upload reservations count separately. Finish an upload or wait for its reservation to expire before retrying.
 
 ![Open storage panel with the owner’s project, active reservations and Refresh storage button.](images/accounts/storage.png)
 

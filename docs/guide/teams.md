@@ -1,6 +1,6 @@
 # Set up a team and a shared project
 
-A **group** is a list of people. A **project** contains folders and pages. Here Ada creates a group called **Night observers** and gives its members permission to submit drafts in **Night sky**. Ravi joins through the group. Ada's personal **Field guides** folder stays private.
+A **group** is a list of people. A **project** contains folders and pages. Here Ada creates a group called **Night observers** and gives its members Editor access in **Night sky**. Ravi joins through the group. Ada's personal **Field guides** folder stays private.
 
 Your operator must first enable multiple users. A site administrator can create users, groups and projects. A project owner controls its membership. If you only see **My pages**, open **Library** and check for the project selector. Ask the administrator to confirm that your account has access.
 
@@ -36,25 +36,24 @@ Open **Settings → Projects**.
 3. Choose **Create project**. Ada now sees **Night sky** under **Your shared projects**. If you chose someone else as owner, ask that person to set access.
 
 ![Shared project form showing Night sky as the project name and Ada selected as its owner.](images/teams/project.png)
-*The owner is one person. Creating a project leaves its initial library empty.*
+*Ada is the first Owner. She can add others once the project exists.*
 
 ## Give the group a role
 
 As the owner, select **Manage** beside the project. You can also open its root in **Library** and choose **Members**.
 
 1. In **Add a person or group**, search for and select **Night observers**.
-2. Choose **Contributor** for the group. Check that the result says **group**.
+2. Choose **Editor** for the group. Check that the result says **group**.
 3. Choose **Save access**. Members now have that role across the project.
 
-![Project Members dialog showing the Night observers group with Contributor selected and the Save access button.](images/teams/members.png)
+![Project Members dialog showing the Night observers group with Editor selected and the Save access button.](images/teams/members.png)
 *Adding a person directly also works. Access through other groups continues to apply.*
 
 | Role | What it allows |
 | --- | --- |
-| Viewer | Browse and read published pages. |
-| Contributor | Also read published source and history, create drafts and submit work. |
-| Manager | Also review and publish work, create folders and organize content within the same audience. |
-| Owner | Also control access and links, trash and restore content, and transfer shared ownership. |
+| Viewer | Browse and read active pages. |
+| Editor | Also read source and history, edit, save and activate versions, create folders and organize content within the same audience. |
+| Owner | Also control membership, sharing, agent activation and Trash. Only individual accounts can be Owners. |
 
 If someone needs just one folder or page, [share that item](sharing.md). Project roles apply throughout the project. A narrower direct role on a page cannot reduce inherited access.
 
@@ -67,10 +66,10 @@ If someone needs just one folder or page, [share that item](sharing.md). Project
 ![Owner view of Night sky showing the project selector, Members button and Shared with me navigation.](images/teams/switch.png)
 *The heading confirms which project will receive a new page or folder.*
 
-Ask Ravi to open **Library** in his own session. He can select **Night sky** (1) and check his **contributor** role below the listing (2). He can start a **New page** and submit it for review. The owner manages membership.
+Ask Ravi to open **Library** in his own session. He can select **Night sky** (1) and check his **editor** role below the listing (2). He can start a **New page** and save or activate a version. Only Owners manage membership.
 
-![Ravi's separate session with Night sky selected and contributor shown beneath the empty library.](images/teams/contributor.png)
-*The group membership gives Ravi contributor access even without a direct entry for him.*
+![Ravi's separate session with Night sky selected and editor shown beneath the empty library.](images/teams/editor.png)
+*The group membership gives Ravi editor access even without a direct entry for him.*
 
 On a phone, tap the panel icon at the upper left. Use the project selector (1) or **Shared with me** (2) and close the panel to return to the page. With a keyboard, use Tab to reach the selector, arrow keys to choose a project and Escape to close an open dialog.
 
@@ -95,27 +94,42 @@ Use **Account and tokens** to change your own password. An operator handles pass
 
 ## Review project activity
 
-As the project owner, choose **Members** and expand **Project activity**. Open a recent change to see who made it and which people, groups or roles changed. In **Night sky**, the group gained the contributor role. Use **Refresh activity** to check for newer changes. To verify a person's access today, use the [access check](sharing.md) on a page or folder.
+As the project owner, choose **Members** and expand **Project activity**. Open a recent change to see who made it and which people, groups or roles changed. In **Night sky**, the group gained the editor role. Use **Refresh activity** to check for newer changes. To verify a person's access today, use the [access check](sharing.md) on a page or folder.
 
-![Recent project activity expanded to show the Night observers group gaining contributor access.](images/teams/activity.png)
+![Recent project activity expanded to show the Night observers group gaining editor access.](images/teams/activity.png)
 *Under Project activity (1), expand the membership change (2) to see who gained access.*
 
-## Rename a project or transfer ownership
+## Share ownership
 
-Only the owner can do this. Open the shared project's **Members → Project settings**.
+A shared project can have multiple Owners. Each can change access, manage Trash and set the agent activation policy for the entire project. Your personal library has one Owner.
 
-1. Check **Project name**. To rename the project, edit this field and select **Rename project**.
-2. To transfer control, search **New owner** using at least two characters of the person's display name. Select the intended person.
-3. Choose **Review transfer**. If your last sign-in was more than five minutes ago, sign in again and reopen the project.
+1. Open the shared project in **Library**. Choose **Members** and check Ada’s role. To rename a project, choose **Project settings**, edit **Project name** and select **Rename project**.
+2. Under **Add a person or group**, choose **Ravi Shah** by name. Select **Owner** on his individual row. The group can remain an Editor.
+3. Select **Save access**. If your last sign-in was more than five minutes ago, sign in again and repeat the change.
 
-![Project settings dialog with the project name, new owner search and Review transfer action outlined.](images/teams/ownership.png)
-*Check the project name (1), choose the new owner (2) and review the transfer (3).*
+![Members dialog showing both Ada and Ravi Shah as Owners alongside the Night observers group.](images/teams/ownership.png)
+*Keep Ada as Owner (1), choose Owner for Ravi (2) and select Save access (3).*
 
-Verify the recipient and project. Review pages, folders, history, drafts, Trash, grants and links. The new owner can change access and restore items. Existing links and grants stay in place. Check what access you will keep. Choose **Back** if you need to change anything. If the review expires or the project changes, review it again before confirming.
+Check every name and role in **Change project owners?**. Choose **Back** to revise the list or **Save owner changes** to apply all changes together. Ask Ravi to reopen **Night sky** and verify that **Members** is available.
 
-![Ownership transfer review showing the project contents, warning that Ada will lose access, and Transfer to Ravi Shah button.](images/teams/transfer.png)
-*After checking the project (1) and the warning about your own access (2), choose Transfer to Ravi Shah (3).*
+![Confirmation naming Ravi Shah and showing his change to Owner before saving.](images/teams/owners.png)
+*Verify who gains or loses control (1) before confirming the membership changes (2).*
 
-After **Ownership transferred** appears, Ravi sees the owner role and can manage members. In this example Ada needs a separate grant to keep working in Night sky.
+To hand over responsibility, give the new person ownership, then lower your own role or remove your entry. Leave at least one enabled Owner. If you remove your own ownership, only another Owner can restore it. Other grants still count. If no Owner is available, ask an administrator about [ownership recovery](recovery.md).
 
-A personal library stays with its owner. If the current owner is unavailable, ask an administrator about [ownership recovery](recovery.md).
+![Owner change confirmation warning Ada she will lose ownership if she becomes an Editor.](images/teams/demote.png)
+*Read the warning about your own access (1). Use Back (2) to revise the change or Save owner changes (3) to proceed.*
+
+## Allow agent activation in shared projects
+
+By default only people can activate versions in shared projects. Owners can choose a project, folder or page policy using **Agent activation**. A site-wide restriction takes priority. The warning below tells Ravi that Pages will keep his preference and use it if the restriction is lifted.
+
+![Shared project policy with the authorized agents option selected and a site restriction warning.](images/teams/blocked.png)
+*Check the selected policy (1), read the restriction (2) and save the preference (3) only if it should apply when allowed.*
+
+An administrator can open **Settings → Site settings**. Under **Agent activation**, select **Allow agent activation in shared projects** and **Save activation policy**. Existing choices to allow agents can take effect immediately, so check them with the project Owners first.
+
+![An administrator enabling agent activation for shared projects and preparing to save the site policy.](images/teams/policy.png)
+*Allow the project Owners’ choices to take effect (1) and save this policy separately (2).*
+
+Each Owner can [choose where agents may activate](accounts.md#choose-where-an-agent-can-activate). An agent still needs explicit activation permission, Editor access or higher and a separate activation request for its own new version. Clearing the site checkbox and saving blocks further agent activations in shared projects. Personal libraries keep their own settings.

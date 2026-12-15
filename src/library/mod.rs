@@ -35,21 +35,20 @@ pub async fn role(
 fn as_role(rank: i32) -> Role {
     match rank {
         1 => Role::Viewer,
-        2 => Role::Contributor,
-        3 => Role::Manager,
+        3 => Role::Editor,
         4 => Role::Owner,
         _ => Role::None,
     }
 }
 
-/// Eligible for management from Closed drafts. This never grants access by
-/// itself. The caller must establish the project owner and hold the project
-/// lock for any mutation. Include already trashed items for restoration.
-pub async fn rejected_only(db: &mut PgConnection, page: Uuid) -> Result<bool> {
+/// Only a numbered version makes an unlisted page visible to an owner.
+/// A discarded working copy is still private. Callers check ownership and
+/// lock the project before trashing or restoring a matching page.
+pub async fn unlisted_saved(db: &mut PgConnection, page: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM page_heads h JOIN submissions s ON s.page_id=h.page_id
-            WHERE h.page_id=$1 AND h.live_no IS NULL AND s.state='rejected')
-         AND NOT EXISTS (SELECT FROM submissions WHERE page_id=$1 AND state IN ('pending','working'))",
+            WHERE h.page_id=$1 AND h.live_no IS NULL AND s.version_no IS NOT NULL
+            AND s.state IN ('saved','discarded'))",
     )
     .bind(page)
     .fetch_one(db)

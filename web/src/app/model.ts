@@ -1,7 +1,8 @@
 import { createContext, useContext, type RefObject } from 'react'
+import type { PolicyTarget } from '../access/ActivationPolicy'
 import type { Session } from './api'
 
-export type Role = 'viewer' | 'contributor' | 'manager' | 'owner'
+export type Role = 'viewer' | 'editor' | 'owner'
 export type Segment = { kind: 'project' | 'folder'; id: string; title: string }
 export type Project = {
   id: string
@@ -21,6 +22,7 @@ export type Item = {
   project_id: string | null
   parent_id: string | null
   live_no: number | null
+  activation_no: number
   role: Role
   path: Segment[]
   changed_at: string
@@ -38,8 +40,11 @@ export type Batch = Pick<Item, 'title' | 'id' | 'kind' | 'parent_id'> & {
 }
 export type Destination = { project_id: string | null; parent_id: string | null; title: string }
 export type TrashItem = Pick<Item, 'id' | 'project_id' | 'title' | 'version'>
+export type HistoryTarget = Pick<Item, 'id' | 'title' | 'live_no' | 'live_withdrawn' | 'allowed_actions'>
 export type Modal =
-  | { type: 'actions' | 'rename' | 'access' | 'share' | 'history'; item: Item }
+  | { type: 'policy'; target: PolicyTarget }
+  | { type: 'history'; item: HistoryTarget }
+  | { type: 'actions' | 'rename' | 'access' | 'share'; item: Item }
   | { type: 'trash'; item: TrashItem }
   | { type: 'move'; item: Item; destination?: Destination }
   | { type: 'folder'; destination: Destination }
@@ -52,6 +57,7 @@ export type Path = {
   type: string
   revision: number | undefined
   source?: string
+  copy?: string
   parent?: string
   project?: string
 }
@@ -60,9 +66,11 @@ export function parsePath(): Path {
   const params = new URLSearchParams(location.search)
   // Keep resource identifiers opaque and confined to a single path segment.
   const fields = [id, params.get('draft'), params.get('folder'), params.get('project')]
+  const version = params.get('version')
   const valid =
+    (version === null || (!params.has('draft') && /^[a-zA-Z0-9_-]+$/.test(version))) &&
     fields.every((field) => field == null || /^[a-zA-Z0-9_-]+$/.test(field)) &&
-    (!['p', 'projects', 'folders', 'review'].includes(type ?? '') || !!id) &&
+    (!['p', 'projects', 'folders', 'versions'].includes(type ?? '') || !!id) &&
     (!detail ||
       (type === 'p' &&
         (detail === 'edit' ||
@@ -75,6 +83,7 @@ export function parsePath(): Path {
     url: location.pathname + location.search,
     id: id ?? '',
     revision: detail === 'history' ? Number(revision) : undefined,
+    copy: version ?? undefined,
     source: params.get('draft') ?? undefined,
     parent: params.get('folder') ?? undefined,
     project: params.get('project') ?? undefined,
@@ -88,7 +97,7 @@ export const destination = (folder: Item): Destination => ({
   parent_id: folder.id,
   title: folder.title,
 })
-export const can = (resource: Item | Project | null | undefined, action: string) =>
+export const can = (resource: Pick<Item, 'allowed_actions'> | null | undefined, action: string) =>
   Boolean(resource?.allowed_actions.includes(action))
 export type Workspace = {
   session: Session
@@ -100,6 +109,7 @@ export type Workspace = {
   selected: Item | null
   go: (path: string, replace?: boolean, titleFilter?: string) => void
   refresh: (message?: string) => void
+  showActive: (pageId: string, number: number, replace?: boolean) => void
   updateSession: () => Promise<void>
   logout: () => Promise<void>
   message: (text: string) => void

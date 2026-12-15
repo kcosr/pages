@@ -20,68 +20,95 @@ pub(super) struct Draft {
     pub status: String,
     pub base_revision: Option<i64>,
     pub live_revision: Option<i64>,
-    pub published_revision: Option<i64>,
+    pub version_no: Option<i64>,
+    pub activation_no: i64,
+    pub base_activation: i64,
     pub submitted_at: DateTime<Utc>,
     pub blocked: bool,
     pub withdrawn: bool,
-    pub can_review: bool,
+    pub is_owner: bool,
     pub author_authorized: bool,
     pub live_withdrawn: bool,
+    pub submitted_by: Uuid,
+    expected_version: i64,
     project_visible: bool,
     parent_id: Option<Uuid>,
     title: String,
     author: String,
     credential: String,
+    pub agent: bool,
+    policy_allows: bool,
     message: String,
-    review_reason: Option<String>,
-    decision_note: Option<String>,
 }
 
 impl Draft {
     pub(super) fn json(&self, app: &App, actor: &Actor) -> Value {
         let origin = &app.config.management_origin;
-        let review =
-            (self.status == "pending").then(|| format!("{origin}/review/{}", self.submission_id));
+        let version_url = self
+            .version_no
+            .map(|_| format!("{origin}/versions/{}", self.submission_id));
         let viewer = (self.live_revision.is_some() && !self.live_withdrawn)
             .then(|| format!("{origin}/p/{}", self.page_id));
+        let available = !self.withdrawn && self.status != "discarded";
+        let own = self.user_id == actor.user_id;
+        let can_activate = available
+            && match self.status.as_str() {
+                "saved" => {
+                    !self.blocked
+                        && (actor.session
+                            || (actor.credential_id == self.submitted_by
+                                && actor.has("activate")
+                                && self.base_activation == self.activation_no
+                                && self.policy_allows))
+                }
+                "previous" => actor.session,
+                _ => false,
+            };
         json!({
-            "project_id":self.project_visible.then_some(self.project_id), "parent_id":self.parent_id,
+            "project_id":self.project_visible.then_some(self.project_id),"parent_id":self.parent_id,
             "page_id":self.page_id,"title":self.title,"submission_id":self.submission_id,
             "status":self.status,"author":self.author,"credential":self.credential,"message":self.message,
-            "base_revision":self.base_revision,"published_revision":self.published_revision,"live_revision":self.live_revision,
-            "submitted_at":self.submitted_at,"review_reason":self.review_reason,"manifest_hash":self.manifest_hash,
-            "decision_note":self.decision_note,"can_review":self.can_review && self.status=="pending",
-            "can_edit":actor.session && self.user_id==actor.user_id && !self.withdrawn,
-            "review_url":review,"viewer_url":viewer,"withdrawn":self.withdrawn
+            "base_revision":self.base_revision,"base_activation":self.base_activation,
+            "version_no":self.version_no,"live_revision":self.live_revision,"activation_no":self.activation_no,
+            "submitted_at":self.submitted_at,"manifest_hash":self.manifest_hash,"agent":self.agent,
+            "can_edit":actor.session && available,"can_activate":can_activate,
+            "can_discard":actor.session && self.status=="saved" && (own || self.is_owner),
+            "can_manage_policy":actor.session && self.is_owner,"can_withdraw":actor.session && self.is_owner,
+            "can_trash":actor.session && self.is_owner && self.live_revision.is_none() && self.version_no.is_some(),
+            "expected_version":self.expected_version,"live_withdrawn":self.live_withdrawn,
+            "version_url":version_url,"viewer_url":viewer,"withdrawn":self.withdrawn
         })
     }
 }
 
-// Keep visibility checks in this same query for lists, direct links and
-// mutation responses. A published history view is a different authorization.
+// Private editing is session-only, even for an agent acting for the author.
+// A numbered version can be inspected by an editor. Agent status requests
+// remain limited to submissions on behalf of the agent's user.
 const DRAFT:&str="SELECT i.project_id,i.id AS page_id,s.id AS submission_id,s.package_id,
-    encode(pkg.manifest_hash,'hex') AS manifest_hash,c.user_id,s.state::text AS status,
-    s.base_no AS base_revision,h.live_no AS live_revision,p.revision_no AS published_revision,
-    coalesce(s.review_requested_at,s.submitted_at) AS submitted_at, (a.disabled_at IS NOT NULL OR e.blocked_at IS NOT NULL
+    encode(pkg.manifest_hash,'hex') AS manifest_hash,c.user_id,s.submitted_by,c.kind<>'session' AS agent,
+    CASE WHEN s.state='activated' THEN CASE WHEN h.live_no=s.version_no THEN 'active' ELSE 'previous' END
+         ELSE s.state::text END AS status, i.version AS expected_version,
+    s.base_no AS base_revision,h.live_no AS live_revision,s.version_no,s.base_activation,h.activation_no,
+    s.submitted_at, (a.disabled_at IS NOT NULL OR e.blocked_at IS NOT NULL
        OR coalesce(c.revocation_reason='security',false)) AS blocked,
     EXISTS(SELECT 1 FROM withdrawals WHERE package_id=s.package_id) AS withdrawn,
-    (access.role>=3 AND $2) AS can_review,
-    (item_role(c.user_id,i.project_id,i.id)>=2) AS author_authorized,
+    (access.role=4) AS is_owner,
+    CASE WHEN $2 THEN false ELSE effective_activation_policy(i.project_id,i.id)='allow' END AS policy_allows,
+    (item_role(c.user_id,i.project_id,i.id)>=3) AS author_authorized,
     EXISTS(SELECT 1 FROM publications lp JOIN submissions ls ON ls.id=lp.submission_id
       JOIN withdrawals w ON w.package_id=ls.package_id WHERE lp.page_id=i.id AND lp.revision_no=h.live_no) AS live_withdrawn,
     item_role($1,i.project_id,NULL)>0 AS project_visible,
     CASE WHEN i.parent_id IS NOT NULL AND item_role($1,i.project_id,i.parent_id)>0 THEN i.parent_id END AS parent_id,
-    i.title,a.display_name AS author,c.label AS credential,s.message,s.review_reason,s.decision_note
+    i.title,a.display_name AS author,c.label AS credential,s.message
     FROM submissions s JOIN credentials c ON c.id=s.submitted_by
     JOIN principals a ON a.id=c.user_id LEFT JOIN entra_users e ON e.user_id=c.user_id
     JOIN items i ON s.page_id=i.id JOIN page_heads h ON h.page_id=i.id
-    JOIN packages pkg ON s.package_id=pkg.id LEFT JOIN publications p ON p.submission_id=s.id
+    JOIN packages pkg ON s.package_id=pkg.id
     CROSS JOIN LATERAL (SELECT item_role($1,i.project_id,i.id) AS role OFFSET 0) access
-    WHERE ($2 OR i.project_id=ANY($3::uuid[]))
-      AND i.trash_id IS NULL AND access.role>=2
-      AND (c.user_id=$1 OR ($2 AND access.role>=3 AND s.state<>'working'))
-      AND ($2 OR s.state<>'working')
-      AND NOT (s.state='superseded' AND s.review_reason='editor' AND s.review_requested_at IS NULL)";
+    WHERE ($2 OR (i.project_id=ANY($3::uuid[]) AND c.user_id=$1))
+      AND i.trash_id IS NULL AND access.role>=3
+      AND (s.version_no IS NOT NULL OR ($2 AND c.user_id=$1 AND s.state='working'))
+      AND (s.state<>'discarded' OR c.user_id=$1 OR ($2 AND access.role=4))";
 
 pub(super) async fn draft(db: &mut PgConnection, actor: &Actor, id: Uuid) -> Result<Draft> {
     require_scope(actor, "submit")?;
@@ -107,14 +134,13 @@ struct Filter {
 async fn drafts(app: &App, db: &mut PgConnection, actor: &Actor, input: &Value) -> Result<Value> {
     actor.require_session()?;
     let filter: Filter = parse(input)?;
-    let status = filter.status.as_deref().unwrap_or("pending");
+    let status = filter.status.as_deref().unwrap_or("all");
     let condition = match status {
-        "pending" => "s.state='pending'",
+        "all" => "s.state IN ('working','saved')",
+        "saved" => "s.state='saved'",
         "working" => "s.state='working'",
-        "closed" => {
-            "s.state IN ('published','rejected','superseded') AND s.review_reason IS NOT NULL"
-        }
-        _ => return Err(Error::bad("Choose pending, working or closed.")),
+        "discarded" => "s.state='discarded' AND access.role=4",
+        _ => return Err(Error::bad("Choose working, saved, discarded or all.")),
     };
     let limit = i64::from(filter.limit.unwrap_or(50).clamp(1, 100));
     let mac = confirmation::signer(
@@ -131,8 +157,8 @@ async fn drafts(app: &App, db: &mut PgConnection, actor: &Actor, input: &Value) 
         })
         .transpose()?;
     let mut rows:Vec<Draft>=sqlx::query_as(&format!("{DRAFT} AND {condition} AND ($4::uuid IS NULL OR i.project_id=$4)
-        AND ($5::uuid IS NULL OR i.id=$5) AND ($6::timestamptz IS NULL OR (coalesce(s.review_requested_at,s.submitted_at),s.id)<($6,$7))
-        ORDER BY coalesce(s.review_requested_at,s.submitted_at) DESC,s.id DESC LIMIT $8"))
+        AND ($5::uuid IS NULL OR i.id=$5) AND ($6::timestamptz IS NULL OR (s.submitted_at,s.id)<($6,$7))
+        ORDER BY s.submitted_at DESC,s.id DESC LIMIT $8"))
         .bind(actor.user_id).bind(actor.session).bind(&actor.projects)
         .bind(filter.project_id).bind(filter.page_id).bind(start.map(|p|p.0)).bind(start.map(|p|p.1))
         .bind(limit+1).fetch_all(db).await?;
@@ -165,18 +191,30 @@ pub(super) async fn publication(
 async fn source(db: &mut PgConnection, actor: &Actor, page: Uuid) -> Result<()> {
     require_scope(actor, "source")?;
     let project = project_for(db, page, "page").await?;
-    required_role(db, actor, project, Some(page), Role::Contributor).await?;
-    let listed: bool = sqlx::query_scalar("SELECT listed FROM page_heads WHERE page_id=$1")
-        .bind(page)
-        .fetch_one(db)
-        .await?;
-    listed.then_some(()).ok_or_else(Error::missing)
+    required_role(db, actor, project, Some(page), Role::Editor).await?;
+    let visible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM submissions WHERE page_id=$1 AND state IN ('saved','activated'))")
+        .bind(page).fetch_one(db).await?;
+    if !visible {
+        return Err(Error::missing());
+    }
+    Ok(())
 }
 
-async fn revisions(app: &App, db: &mut PgConnection, actor: &Actor, r: Revisions) -> Result<Value> {
+async fn history(
+    app: &App,
+    db: &mut PgConnection,
+    actor: &Actor,
+    r: Revisions,
+    events: bool,
+) -> Result<Value> {
     source(db, actor, r.page_id).await?;
     let limit = i64::from(r.limit.unwrap_or(50).clamp(1, 100));
-    let mac = confirmation::signer(app, actor, "revisions", &json!(r.page_id))?;
+    let mac = confirmation::signer(
+        app,
+        actor,
+        if events { "activations" } else { "versions" },
+        &json!(r.page_id),
+    )?;
     let cursor: Option<i64> = r
         .cursor
         .map(|s| {
@@ -184,22 +222,37 @@ async fn revisions(app: &App, db: &mut PgConnection, actor: &Actor, r: Revisions
                 .ok_or_else(|| Error::bad("Invalid revision cursor."))
         })
         .transpose()?;
-    let mut rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object(
-         'revision',p.revision_no,'submission_id',s.id,'author',a.display_name,'publisher',d.display_name,
-         'published_at',p.published_at,'message',CASE WHEN w.package_id IS NULL THEN s.message END,
-         'withdrawn',w.package_id IS NOT NULL,'restore_revision',s.restore_no,'manifest_hash',encode(pkg.manifest_hash,'hex'))
-         FROM publications p JOIN submissions s ON p.submission_id=s.id
+    let sql = if events {
+        "SELECT jsonb_build_object('activation_no',e.activation_no,'version_no',e.version_no,
+          'actor',a.display_name,'credential',c.label,'agent',c.kind<>'session','activated_at',e.activated_at)
+         FROM activations e JOIN credentials c ON c.id=e.activated_by JOIN principals a ON a.id=c.user_id
+         WHERE e.page_id=$1 AND ($2::bigint IS NULL OR e.activation_no<$2)
+         ORDER BY e.activation_no DESC LIMIT $3"
+    } else {
+        "SELECT jsonb_build_object(
+         'revision',s.version_no,'submission_id',s.id,'author',a.display_name,'credential',c.label,
+         'agent',c.kind<>'session','submitted_at',s.submitted_at,'message',CASE WHEN w.package_id IS NULL THEN s.message END,
+         'withdrawn',w.package_id IS NOT NULL,'manifest_hash',encode(pkg.manifest_hash,'hex'),
+         'status',CASE WHEN h.live_no=s.version_no THEN 'active' WHEN s.state='activated' THEN 'previous' ELSE 'saved' END,
+         'activation_no',h.activation_no,'live_revision',h.live_no)
+         FROM submissions s JOIN page_heads h ON s.page_id=h.page_id
          JOIN packages pkg ON s.package_id=pkg.id LEFT JOIN withdrawals w ON w.package_id=pkg.id
          JOIN credentials c ON c.id=s.submitted_by JOIN principals a ON c.user_id=a.id
-         JOIN credentials r ON r.id=s.decided_by JOIN principals d ON r.user_id=d.id
-         WHERE p.page_id=$1 AND ($2::bigint IS NULL OR p.revision_no<$2)
-         ORDER BY p.revision_no DESC LIMIT $3")
-        .bind(r.page_id).bind(cursor).bind(limit+1).fetch_all(db).await?;
+         WHERE s.page_id=$1 AND s.state IN ('saved','activated') AND ($2::bigint IS NULL OR s.version_no<$2)
+         ORDER BY s.version_no DESC LIMIT $3"
+    };
+    let mut rows: Vec<Value> = sqlx::query_scalar(sql)
+        .bind(r.page_id)
+        .bind(cursor)
+        .bind(limit + 1)
+        .fetch_all(db)
+        .await?;
     let next = if rows.len() > limit as usize {
         rows.pop();
-        let revision = rows.last().ok_or_else(Error::internal)?["revision"]
-            .as_i64()
-            .ok_or_else(Error::internal)?;
+        let revision = rows.last().ok_or_else(Error::internal)?
+            [if events { "activation_no" } else { "revision" }]
+        .as_i64()
+        .ok_or_else(Error::internal)?;
         Some(confirmation::encode(mac, &revision)?)
     } else {
         None
@@ -277,26 +330,36 @@ pub(super) async fn handle(
 ) -> Result<Value> {
     match op {
         "drafts" => drafts(app, db, actor, input).await,
-        "list_revisions" => revisions(app, db, actor, parse(input)?).await,
+        "list_versions" | "activations" => {
+            history(app, db, actor, parse(input)?, op == "activations").await
+        }
         "read_page_files" => {
             let r: Files = parse(input)?;
             source(db, actor, r.page_id).await?;
-            let (package, blocked) = publication(db, r.page_id, parse(&input["revision"])?).await?;
-            if blocked {
-                return Err(Error::missing());
-            }
+            let package = sqlx::query_scalar(
+                "SELECT s.package_id FROM submissions s
+                WHERE s.page_id=$1 AND s.version_no=$2 AND s.state IN ('saved','activated')
+                AND NOT EXISTS (SELECT FROM withdrawals w WHERE w.package_id=s.package_id)",
+            )
+            .bind(r.page_id)
+            .bind(parse::<i64>(&input["revision"])?)
+            .fetch_one(&mut *db)
+            .await?;
             files(db, package, r.path, r.offset, r.limit).await
         }
         "submission_files" | "editor_files" => {
             actor.require_session()?;
             let r: DraftFiles = parse(input)?;
             let d = draft(db, actor, r.submission_id).await?;
-            if d.withdrawn || (op == "editor_files") != (d.status == "working") {
+            if d.withdrawn
+                || d.status == "discarded"
+                || (op == "editor_files") != (d.status == "working")
+            {
                 return Err(Error::missing());
             }
             files(db, d.package_id, r.path, r.offset, r.limit).await
         }
-        "get_submission" | "editor_get" | "review" => {
+        "get_submission" | "editor_get" | "version_detail" => {
             if op != "get_submission" {
                 actor.require_session()?;
             }
@@ -312,8 +375,8 @@ pub(super) async fn handle(
                 }
                 value["files"] = json!(manifest(db, d.package_id).await?);
                 value["warnings"] = json!(prepared.ok_or_else(stale)?.warnings);
-            } else if op == "review" {
-                decisions::review(db, actor, &d, &mut value, prepared).await?;
+            } else if op == "version_detail" {
+                activation::detail(db, actor, &d, &mut value, prepared).await?;
             }
             Ok(value)
         }

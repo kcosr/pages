@@ -5,7 +5,7 @@ SET LOCAL search_path = pages;
 DO $deployment$
 BEGIN
     IF NOT EXISTS (
-        SELECT FROM site WHERE NOT multi_user AND NOT public_links AND NOT allow_api_tokens
+        SELECT FROM site WHERE NOT multi_user AND NOT public_links AND NOT allow_api_tokens AND NOT allow_team_activation
         AND NOT microsoft_enabled AND NOT directory_enabled
         AND tenant_id IS NULL AND client_id IS NULL
     ) THEN
@@ -137,16 +137,26 @@ BEGIN
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
     BEGIN
+        INSERT INTO project_members (project_id, principal_id, role) VALUES (other_library, team, 'owner');
+        RAISE EXCEPTION 'A group became a project owner';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    BEGIN
         INSERT INTO local_members (group_id, user_id) VALUES (team, person);
         RAISE EXCEPTION 'An external group accepted manual membership';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
 
-    -- Two private proposals can have the same title before publication.
+    -- Two pages can have the same title before activation.
     INSERT INTO items (id, project_id, kind, title, title_key, created_by, listed)
         VALUES (page_a, library, 'page', 'Star atlas', 'star atlas', person, false),
                (page_b, library, 'page', 'STAR ATLAS', 'star atlas', person, false);
     INSERT INTO page_heads (page_id) VALUES (page_a), (page_b);
+    BEGIN
+        INSERT INTO item_grants (item_id, principal_id, role) VALUES (page_a, person, 'owner');
+        RAISE EXCEPTION 'A page grant assigned project ownership';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
     BEGIN
         UPDATE items SET parent_id = page_a WHERE id = page_b;
         RAISE EXCEPTION 'A page became a folder';
@@ -179,52 +189,72 @@ BEGIN
     END;
     INSERT INTO credentials (id, user_id, kind, label, secret_hash, security_version, scopes, expires_at)
         VALUES (agent, person, 'agent', 'Test CLI', sha256('mock token'::bytea), 1,
-                ARRAY['submit','publish'], now() + interval '1 day');
+                ARRAY['submit','activate'], now() + interval '1 day');
     INSERT INTO credential_projects (credential_id, project_id) VALUES (agent, library), (agent, other_library);
     BEGIN
         INSERT INTO credentials (user_id, kind, label, secret_hash, security_version, scopes, expires_at)
             VALUES (person, 'agent', 'Incomplete authority', sha256('bad scope'::bytea), 1,
-                    ARRAY['submit','publish_shared'], now() + interval '1 day');
-        RAISE EXCEPTION 'Shared publishing was granted without publish';
+                    ARRAY['activate'], now() + interval '1 day');
+        RAISE EXCEPTION 'Activation was granted without submit';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
     INSERT INTO credentials (id, user_id, kind, label, secret_hash, security_version, scopes, expires_at)
         VALUES (agent2, person, 'agent', 'Replacement', sha256('second'::bytea), 1,
-                ARRAY['submit','publish'], now() + interval '1 day');
+                ARRAY['submit','activate'], now() + interval '1 day');
     INSERT INTO credential_projects (credential_id, project_id) VALUES (agent2, library);
     INSERT INTO credentials (id, user_id, kind, label, secret_hash, security_version, csrf_hash, expires_at)
         VALUES (browser, person, 'session', 'Test session', sha256('mock cookie'::bytea), 1,
                 sha256('mock csrf'::bytea), now() + interval '1 hour');
-    INSERT INTO submissions (id, page_id, package_id, submitted_by, policy_version, review_reason)
-        VALUES (draft, page_a, bundle, agent, 1, 'policy');
+    INSERT INTO submissions (id, page_id, package_id, submitted_by, version_no, state)
+        VALUES (draft, page_a, bundle, agent, 1, 'saved');
     BEGIN
         INSERT INTO publications (page_id, revision_no, submission_id) VALUES (page_a, 1, draft);
-        RAISE EXCEPTION 'A pending submission became a publication';
+        RAISE EXCEPTION 'A saved version was recorded as active';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
     BEGIN
-        UPDATE submissions SET state = 'published', decided_at = now(), decided_by = agent WHERE id = draft;
-        RAISE EXCEPTION 'An agent credential approved its own gated submission';
-    EXCEPTION WHEN foreign_key_violation THEN NULL;
+        INSERT INTO submissions (page_id, package_id, submitted_by, version_no, state)
+            VALUES (page_a, bundle, browser, 1, 'saved');
+        RAISE EXCEPTION 'A version number was reused on the same page';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    BEGIN
+        UPDATE submissions SET version_no = 2 WHERE id = draft;
+        RAISE EXCEPTION 'A saved version was renumbered';
+    EXCEPTION WHEN check_violation THEN NULL;
     END;
     BEGIN
         INSERT INTO share_links (page_id, secret_hash, restricted, snapshot_no, created_by)
-            VALUES (page_a, sha256('pending'::bytea), false, 1, person);
-        RAISE EXCEPTION 'A link pinned an unpublished revision';
+            VALUES (page_a, sha256('inactive'::bytea), false, 1, person);
+        RAISE EXCEPTION 'A link pinned a never-activated version';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
     BEGIN
         INSERT INTO share_links (page_id, secret_hash, restricted, created_by)
             VALUES (page_a, sha256('too soon'::bytea), false, person);
-        RAISE EXCEPTION 'A live link targeted an unpublished page';
+        RAISE EXCEPTION 'A live link targeted a never-activated page';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
     SET CONSTRAINTS ALL DEFERRED;
-    UPDATE submissions SET state = 'published', decided_at = now(), decided_by = browser WHERE id = draft;
+    UPDATE submissions SET state = 'activated' WHERE id = draft;
     INSERT INTO publications (page_id, revision_no, submission_id) VALUES (page_a, 1, draft);
+    INSERT INTO activations (page_id, activation_no, version_no, activated_by)
+        VALUES (page_a, 1, 1, browser);
     UPDATE items SET listed = true WHERE id = page_a;
-    UPDATE page_heads SET live_no = 1 WHERE page_id = page_a;
+    UPDATE page_heads SET live_no = 1, activation_no = 1 WHERE page_id = page_a;
     SET CONSTRAINTS ALL IMMEDIATE;
+    BEGIN
+        INSERT INTO activations (page_id, activation_no, version_no, activated_by)
+            VALUES (page_a, 1, 1, agent);
+        RAISE EXCEPTION 'An activation number was reused';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO activations (page_id, activation_no, version_no, activated_by)
+            VALUES (page_a, 2, 2, browser);
+        RAISE EXCEPTION 'An activation targeted a missing version';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
     BEGIN
         UPDATE items SET listed = true WHERE id = page_b;
         RAISE EXCEPTION 'A duplicate active root title was accepted';
@@ -232,12 +262,12 @@ BEGIN
     END;
     BEGIN
         UPDATE items SET listed = true, title = 'Comets', title_key = 'comets' WHERE id = page_b;
-        RAISE EXCEPTION 'An unpublished page entered the library';
+        RAISE EXCEPTION 'A never-activated page entered the library';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
     BEGIN
-        UPDATE submissions SET state = 'rejected' WHERE id = draft;
-        RAISE EXCEPTION 'A terminal decision was changed';
+        UPDATE submissions SET state = 'discarded' WHERE id = draft;
+        RAISE EXCEPTION 'An activated version was discarded';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
     INSERT INTO page_text (page_id, revision_no, body, folded) VALUES (page_a, 1, 'Star atlas', 'star atlas');
@@ -276,7 +306,7 @@ BEGIN
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
     BEGIN
-        UPDATE page_heads SET live_no = 1 WHERE page_id = page_b;
+        UPDATE page_heads SET live_no = 1, activation_no = 1 WHERE page_id = page_b;
         RAISE EXCEPTION 'A different page used the revision';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;

@@ -76,8 +76,8 @@ macro_rules! entry {
             scope: $scope,
             minimum_role: $role,
             write,
-            // These can replace a live package if policy permits immediately.
-            destructive: matches!(stringify!($name), "update_page" | "restore_revision"),
+            // Only activation changes the package readers receive.
+            destructive: stringify!($name) == "activate_version",
             credential_classes: &["session", "agent", "oauth"],
             idempotency: match method {
                 "GET" => "read",
@@ -127,7 +127,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             "viewer",
             schema::<Search>(),
             out::list(out::item()),
-            "Search authorized titles. Set include_text to search indexed published text when enabled."
+            "Search authorized titles. Set include_text to search indexed active content when enabled."
         ),
         entry!(
             get_page,
@@ -136,35 +136,35 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             "browse",
             "viewer",
             schema::<Page>(),
-            out::item(),
-            "Read visible metadata and current revision by stable page ID."
+            out::page(),
+            "Read visible metadata, the active version (live_no) and the activation counter (activation_no)."
         ),
         entry!(
-            list_revisions,
+            list_versions,
             GET,
-            "/pages/{page_id}/revisions",
+            "/pages/{page_id}/versions",
             "source",
-            "contributor",
+            "editor",
             schema::<Revisions>(),
-            out::list(out::publication()),
-            "List publication history for this page."
+            out::list(out::version()),
+            "List numbered versions of a page. The revision field identifies the version."
         ),
         entry!(
             read_page_files,
             GET,
             "/pages/{page_id}/files",
             "source",
-            "contributor",
+            "editor",
             schema::<Files>(),
             out::files(),
-            "List a published manifest or read a file by path and byte offset at one revision."
+            "List a manifest or read a file by path and offset. Set revision to the exact version number."
         ),
         entry!(
             start_upload,
             POST,
             "/uploads",
             "submit",
-            "contributor",
+            "editor",
             schema::<StartUpload>(),
             out::upload(),
             "Reserve an upload using a sorted manifest of paths, sizes and lowercase SHA-256 digests."
@@ -174,7 +174,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             GET,
             "/uploads/{upload_id}",
             "submit",
-            "contributor",
+            "editor",
             schema::<Upload>(),
             out::upload(),
             "Inspect this credential's upload and received chunk indexes."
@@ -184,7 +184,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             PUT,
             "/uploads/{upload_id}/chunks/{index}",
             "submit",
-            "contributor",
+            "editor",
             schema::<Chunk>(),
             out::upload(),
             "Write a zero-based chunk of concatenated manifest bytes as base64. Repeat only identical bytes."
@@ -194,57 +194,57 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             POST,
             "/uploads/{upload_id}/seal",
             "submit",
-            "contributor",
+            "editor",
             schema::<Seal>(),
             out::upload(),
-            "Verify the staged package for a single submission."
+            "Verify the staged package for one new version."
         ),
         entry!(
             create_page,
             POST,
             "/pages",
             "submit",
-            "contributor",
+            "editor",
             package_schema::<Create>(false),
-            out::receipt(),
-            "Create a page from files or a sealed upload. Check status before reporting publication."
+            out::receipt(&["saved"]),
+            "Create a page with an inactive first version from files or a sealed upload. Activation is separate."
         ),
         entry!(
-            update_page,
+            create_version,
             POST,
-            "/pages/{page_id}/submissions",
+            "/pages/{page_id}/versions",
             "submit",
-            "contributor",
+            "editor",
             package_schema::<Update>(true),
-            out::receipt(),
-            "Submit a complete replacement. Pending drafts leave the live revision unchanged."
+            out::receipt(&["saved"]),
+            "Save a complete inactive version. Set expected_revision to the active version number or null if none."
         ),
         entry!(
-            restore_revision,
+            activate_version,
             POST,
-            "/pages/{page_id}/restores",
-            "source+submit",
-            "manager",
-            schema::<Restore>(),
-            out::receipt(),
-            "Propose an earlier publication as a new revision, subject to the current review policy."
+            "/pages/{page_id}/activations",
+            "activate",
+            "editor",
+            schema::<Activate>(),
+            out::receipt(&["active"]),
+            "Make your saved version active if permitted. Use the current activation_no for expected_activation, including 0 before the first activation."
         ),
         entry!(
             get_submission,
             GET,
             "/submissions/{submission_id}",
             "submit",
-            "contributor",
+            "editor",
             schema::<Submission>(),
             out::submission(),
-            "Check current status of an authorized submission."
+            "Check the current status and activation counter of a saved version by submission ID."
         ),
         entry!(
             get_operation,
             GET,
             "/operations/{operation_id}",
             "submit|organize",
-            "contributor",
+            "editor",
             schema::<Operation>(),
             out::operation(),
             "Look up the original receipt by operation ID before retrying an uncertain write."
@@ -254,7 +254,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             POST,
             "/folders",
             "organize",
-            "manager",
+            "editor",
             schema::<Folder>(),
             out::folder(),
             "Create one folder under an authorized project root or folder."
@@ -271,13 +271,13 @@ pub fn snapshot() -> Value {
     json!({"version":1,"credentials":["session","agent","oauth"],"operations":tools()})
 }
 
-/// A successful submission may still need review.
+/// Describe the result of this operation without implying that saving changes the active version.
 pub fn summary(data: &Value) -> String {
     match data["status"].as_str() {
-        Some("pending") => "Draft submitted. Open the review URL to publish.".to_owned(),
-        Some("published") => format!("Published v{}", data["published_revision"]),
-        Some("rejected") => "Draft rejected.".to_owned(),
-        Some("superseded") => "Draft superseded.".to_owned(),
+        Some("saved") => format!("Saved v{} without activation.", data["version_no"]),
+        Some("active") => format!("Activated v{}.", data["version_no"]),
+        Some("previous") => format!("Version {} was previously active.", data["version_no"]),
+        Some("discarded") => "Version discarded.".to_owned(),
         Some("removed") => "Removed.".to_owned(),
         _ if data["items"].is_array() => {
             format!("{} results.", data["items"].as_array().unwrap().len())

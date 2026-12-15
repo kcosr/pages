@@ -1,4 +1,4 @@
-//! The README installation and example publication, from an empty database.
+//! The README installation and example activation, from an empty database.
 //! Run under `cargo test --locked --release --test quickstart` to exercise
 //! the optimized executable and its embedded web assets.
 #[path = "support/postgres.rs"]
@@ -64,7 +64,7 @@ async fn request(builder: RequestBuilder) -> reqwest::Response {
 // redirects local, forwarding cookies only to the original management host.
 async fn authorize(cli: Command, client: &Client, origin: &str, cookie: &str, session: &Value) {
     let mut login = tokio::process::Command::from(cli)
-        .args(["login", "--scope", "browse,submit,publish", "--no-browser"])
+        .args(["login", "--scope", "browse,submit,activate", "--no-browser"])
         .stderr(Stdio::piped())
         .stdout(Stdio::null())
         .kill_on_drop(true)
@@ -103,7 +103,7 @@ async fn authorize(cli: Command, client: &Client, origin: &str, cookie: &str, se
     assert_eq!(details["resource"], format!("{origin}/api/v1"));
     let mut scopes: Vec<String> = serde_json::from_value(details["scopes"].clone()).unwrap();
     scopes.sort();
-    assert_eq!(scopes, ["browse", "publish", "submit"]);
+    assert_eq!(scopes, ["activate", "browse", "submit"]);
     let result: Value = request(
         client
             .post(&consent)
@@ -129,7 +129,7 @@ async fn authorize(cli: Command, client: &Client, origin: &str, cookie: &str, se
 }
 
 #[tokio::test]
-async fn fresh_owner_publishes_the_readme_example() {
+async fn fresh_owner_saves_and_activates_the_readme_example() {
     let db = fixture::Postgres::empty().await;
     let home = tempfile::tempdir().unwrap();
     let dir = home.path();
@@ -230,7 +230,7 @@ async fn fresh_owner_publishes_the_readme_example() {
             .header("cookie", &cookie)
             .header("x-csrf-token", session["csrf_token"].as_str().unwrap())
     };
-    // Both commands run with only a URL and a private, disposable home.
+    // CLI commands use only a URL and a private, disposable home.
     let cli = || {
         let mut cmd = pages(dir);
         cmd.current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -259,12 +259,58 @@ async fn fresh_owner_publishes_the_readme_example() {
         connections[0]["project_ids"],
         json!([session["project_id"]])
     );
+    // The team-wide switch is unavailable until an operator enables multiple users.
+    assert_eq!(
+        client
+            .get(format!("{origin}/api/v1/admin/activation-policy"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    // The personal project owner opts in to agent activation.
+    let policy_url = format!(
+        "{origin}/api/v1/projects/{}/activation-policy",
+        session["project_id"].as_str().unwrap()
+    );
+    let policy: Value = request(client.get(&policy_url).header("cookie", &cookie))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(policy["effective"], "human");
+    let allowed: Value=request(client.put(&policy_url)
+        .header("origin", &origin)
+        .header("cookie",&cookie)
+        .header("x-csrf-token",session["csrf_token"].as_str().unwrap())
+        .json(&json!({"operation_id":uuid::Uuid::new_v4(),"access_version":policy["access_version"],"policy":"allow"})))
+        .await.json().await.unwrap();
+    assert_eq!(allowed["effective"], "allow");
     let name = "Through Webb’s eyes";
-    let result = run(cli().args(["publish", "examples/webb", "--name", name, "--json"]));
+    let result = run(cli().args(["create-page", "examples/webb", "--name", name, "--json"]));
+    let saved: Value = serde_json::from_slice(&result).unwrap();
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["version_no"], 1);
+    assert_eq!(saved["can_activate"], true);
+    assert_eq!(saved["activation_no"], 0);
+    assert!(saved["live_revision"].is_null());
+    let page = saved["page_id"].as_str().unwrap();
+    let result = run(cli().args([
+        "activate-version",
+        "--page",
+        page,
+        "--version",
+        "1",
+        "--expected-activation",
+        "0",
+        "--json",
+    ]));
     let receipt: Value = serde_json::from_slice(&result).unwrap();
-    assert_eq!(receipt["status"], "published");
-    assert_eq!(receipt["published_revision"], 1);
-    let page = receipt["page_id"].as_str().unwrap();
+    assert_eq!(receipt["status"], "active");
+    assert_eq!(receipt["live_revision"], 1);
+    assert_eq!(receipt["activation_no"], 1);
     let viewer = receipt["viewer_url"].as_str().unwrap();
     assert_eq!(viewer, format!("{origin}/p/{page}"));
     let shell = request(client.get(viewer).header("cookie", &cookie))

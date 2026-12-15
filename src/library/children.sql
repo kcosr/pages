@@ -15,7 +15,7 @@ project_row AS MATERIALIZED (
     SELECT p.id, p.name, p.shared, p.owner_id, p.tree_version, p.access_version,
            CASE WHEN p.owner_id = $1 THEN 4
                 WHEN cfg.multi_user THEN coalesce((
-                    SELECT max(CASE pm.role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END)
+                    SELECT max(CASE pm.role WHEN 'owner' THEN 4 WHEN 'editor' THEN 3 ELSE 1 END)
                     FROM project_members pm JOIN subjects s ON s.id = pm.principal_id
                     WHERE pm.project_id = p.id
                 ), 0)
@@ -41,7 +41,7 @@ ancestors(id, parent_id, title, depth, seen) AS (
 ),
 ancestor_grants AS MATERIALIZED (
     SELECT a.id, a.depth,
-           max(CASE g.role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END) AS rank
+           max(CASE g.role WHEN 'owner' THEN 4 WHEN 'editor' THEN 3 ELSE 1 END) AS rank
     FROM ancestors a
     JOIN item_grants g ON g.item_id = a.id
     JOIN subjects s ON s.id = g.principal_id
@@ -103,7 +103,7 @@ selected AS MATERIALIZED (
 ),
 child_grants AS (
     SELECT c.id,
-           max(CASE g.role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END) AS rank
+           max(CASE g.role WHEN 'owner' THEN 4 WHEN 'editor' THEN 3 ELSE 1 END) AS rank
     FROM selected c
     JOIN item_grants g ON g.item_id = c.id
     JOIN subjects s ON s.id = g.principal_id

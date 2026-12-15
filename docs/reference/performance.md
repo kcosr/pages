@@ -1,6 +1,6 @@
 # Local performance and recovery measurements
 
-Use this workload to check a change against the [pilot latency budgets](../../design/storage.md#performance-gates). Run it on the intended host and network before sizing a deployment. All reported figures here come from loopback on one shared development host.
+Use this workload to check a change against the [pilot latency budgets](../../design/storage.md#performance-gates). Run it on the intended host and network before sizing a deployment. The commands exercise the current version and activation model. The recorded release measurements below come from an earlier build on a shared development host.
 
 ## Reproduce the workload
 
@@ -20,20 +20,27 @@ PAGES_PERF_BROWSER=1 cargo test --locked --release --jobs 8 \
 
 Omit `PAGES_PERF_BROWSER` to skip the Chromium portion. Add `PAGES_PERF_EXPLAIN=1` for complete PostgreSQL JSON plans of the synthetic searches. The [plan test](../../tests/library_plans.rs) verifies indexed execution and access isolation. The [HTTP workload](../../tests/performance.rs) fails on bad responses, missing results, asset mismatches or recovery errors. Timing measurements are descriptive. Percentiles use nearest rank.
 
-## Environment and data
-
-Measured 15 December 2026 on an AMD EPYC 7543P with 32 logical CPUs and 125 GiB RAM visible to the container. CPU and memory had no additional cgroup quota. Other builds and tests shared the host. Linux 4.18.0-553.173.1.el8_10.x86_64 used fuse-overlayfs for temporary storage. Versions were Rust 1.99.1, Node 24.18.0, Chromium 153.0.8010.12 and PostgreSQL 16.16.
+## Current workload
 
 The release test runs the management and content HTTP routers on separate local listeners, with four Tokio workers, one eight-connection runtime pool and a separate cluster administrator connection for counters. PostgreSQL uses verified TLS, 12 MiB shared buffers, a 40-connection limit and JIT off. The clients use authenticated sessions or a scoped agent credential. HTTP timing includes routing, authorization, transactions and reading responses. Login, package generation, client pre-hashing, periodic maintenance, proxies, WAN and identity-provider calls are outside the timing.
 
 1. Measure a new reader’s empty personal root and a zero-hit title search.
-2. Upload three distinct 25 MiB packages as the owner’s agent. Each has an HTML entry point and 50 CSS assets containing deterministic high-entropy comments. The timed operation reserves an upload, transfers bytes, seals and publishes. Check that only one is visible to the reader after a grant.
-3. Seed [50,000 published pages](../../tests/performance/library.sql) below a shared folder with 500 branches. Their identical small files share one blob. The fixture dates those old submissions before the rate-limit window, retains normal constraints and triggers, then runs `VACUUM ANALYZE`. A separate branch extends 12 folders deep. A private sibling duplicates the rare title.
+2. Allow agent activation in the fixture’s personal project. Upload three distinct 25 MiB packages as the owner’s agent. Each contains HTML and 50 CSS assets with deterministic high-entropy comments. Measure upload, sealing, saving v1 and explicit activation. Check that the save leaves the page inactive and only one of the three pages becomes visible to the reader after a grant.
+3. Seed [50,000 active pages](../../tests/performance/library.sql) below a shared folder with 500 branches. Each starts with version 1 and activation 1. Their identical small files share one blob. The fixture dates those old submissions before the rate-limit window, retains normal constraints and triggers, then runs `VACUUM ANALYZE`. A separate branch extends 12 folders deep. A private sibling duplicates the rare title.
 4. Browse through one group, then [add 1,000 overlapping groups](../../tests/performance/groups.sql). Each also grants one branch. This gives the reader 1,001 memberships with 2,002 item grants and no project membership in the owner’s personal project. The default folder query returns the first 50 of 100 children.
-5. During 160 folder reads with eight requests in flight, run four publication workflows concurrently. Each submits a draft, reads a review as the human owner and publishes with the reviewed preconditions. Verify 20 distinct second revisions.
+5. During 160 folder reads with eight requests in flight, update 20 pages with four changes in flight. For each page, the agent saves v2. The human owner reads the inactive version details and explicitly activates it with the current activation counter. Measure each step separately. Verify all 20 pages have v2 active.
 6. Restart PostgreSQL, reconnect and measure the first view and 20 subsequent fresh views. Each starts with a ticket and HTML request, then downloads all 50 CSS files with up to six requests at once. The client checks every byte. Operating-system file caches stay warm. The first view is cold at the database and connection level only.
+7. Stop the private cluster, encrypt a physical backup, restore into an empty directory, invalidate restored access and verify package hashes, file counts and active versions.
 
-## HTTP service results
+**Functional check on 15 December 2026.** The versioned workload passed on an isolated PostgreSQL 16.16 cluster with the unoptimized test build. All three uploads, 20 second-version activations, HTTP reads, file comparisons, encrypted backup and restore checks passed. That run omitted Chromium. Use the optimized command above to collect release timings.
+
+## Historical release baseline
+
+The measurements in the rest of this document predate separate saves and activations. The measured build combined initial submission and publication, then used a review decision for updates. The historical tables retain the operation names and timings from those trials. Run the current workload for comparable measurements of saves, version details, activation, database growth and recovery on the versioned schema.
+
+Measured 15 December 2026 on an AMD EPYC 7543P with 32 logical CPUs and 125 GiB RAM visible to the container. CPU and memory had no additional cgroup quota. Other builds and tests shared the host. Linux 4.18.0-553.173.1.el8_10.x86_64 used fuse-overlayfs for temporary storage. Versions were Rust 1.99.1, Node 24.18.0, Chromium 153.0.8010.12 and PostgreSQL 16.16.
+
+### HTTP service results
 
 All requests and result checks passed. Times are milliseconds. With three upload samples, the nearest-rank p95 is the slowest observed upload. The cold row records a single restart. Neither offers a stable estimate of tail latency.
 
@@ -61,7 +68,7 @@ All requests and result checks passed. Times are milliseconds. With three upload
 
 The folder API stayed within its 100 ms p95 budget, including concurrent publication. Staging each large package took 722–761 ms, sealing took 619–730 ms, and the final submission took 207–228 ms.
 
-## Browser response times
+### Browser response times
 
 The [Chromium script](../../tests/performance/browser.mjs) operates the built UI at 1280 × 840 with reduced motion. It measures from a folder button click or the start of a settled search request through the first full animation frame after visible rows appear. Search excludes the input debounce. The test checks for 50 folder rows, one selective search result and 50 broad search results, with no browser exceptions or failed responses.
 
@@ -79,9 +86,9 @@ A test-only `Server-Timing` header isolates the application handler. Its p95 was
 
 For a paired diagnostic, add `PAGES_PERF_NODELAY=1` alongside `PAGES_PERF_BROWSER=1`. A second local listener enables `TCP_NODELAY` for that trial alone. Folder p95 was 439 ms with either setting. Rare and broad search p95 changed from 429 and 353 ms to 446 and 471 ms. The comparison gave no reason to change the listener defaults. Other builds and browser suites shared the host. Repeat browser measurements on the pilot network with a dedicated client to separate host scheduling from transfer and rendering delays.
 
-A final check with the default listener and current guide build again passed all response and recovery checks. The browser p95s were 221 ms for folders, 162 ms for rare search and 324 ms for broad search. The corresponding server handlers measured 55, 21 and 226 ms. Concurrent folder HTTP p95 was 74 ms. The complete warm 25 MiB view reached 156 ms at p95.
+A final check with the default listener and that trial’s guide build again passed all response and recovery checks. The browser p95s were 221 ms for folders, 162 ms for rare search and 324 ms for broad search. The corresponding server handlers measured 55, 21 and 226 ms. Concurrent folder HTTP p95 was 74 ms. The complete warm 25 MiB view reached 156 ms at p95.
 
-## Query count, plans and pool pressure
+### Query count, plans and pool pressure
 
 `pg_stat_statements` counters cover the runtime database role, including transaction commands, authorization, savepoints, recent visits and any connection checks. The test resets them between series. Counts describe top-level calls. Database execution totals can exceed elapsed time when queries overlap.
 
@@ -99,7 +106,7 @@ The benchmark runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` with the same candi
 
 The broad prefix matched almost the entire collection. It wrote 619 temporary blocks per execution, about 4.8 MiB. The other two plans had no temporary writes. For a deployment with frequent broad searches, monitor temporary storage and concurrent pool use before adjusting work memory.
 
-## Recovery rehearsal
+### Recovery rehearsal
 
 The cluster generated 84,346,776 bytes of write-ahead log during the three large uploads, 303,219,624 bytes for the initial publication seed and 263,448 bytes during concurrent reads and publication. These are changes in the cluster WAL insert position, including any concurrent work in that isolated cluster.
 

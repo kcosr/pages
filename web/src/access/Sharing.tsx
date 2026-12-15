@@ -47,7 +47,7 @@ type Grant = {
   principal_id: string
   display_name: string
   kind: Principal['kind']
-  role: Exclude<Role, 'owner'>
+  role: Role
   disabled: boolean
 }
 type Inherited = Omit<Grant, 'role'> & {
@@ -135,11 +135,80 @@ function Roles({
   item?: Item
   project?: Project
 }) {
-  const { refresh, open } = useApp()
+  const { refresh, open, session, go } = useApp()
   const [entries, set] = useState(initial.grants)
   const [inspect, show] = useState<Principal>()
+  const [confirming, confirm] = useState(false)
   const action = useAction()
   const changed = JSON.stringify(entries) !== JSON.stringify(initial.grants)
+  const originals = initial.grants.filter((g) => g.role === 'owner')
+  const owners = entries.filter((g) => g.role === 'owner')
+  const promoted = owners.filter((g) => !originals.some((prev) => prev.principal_id === g.principal_id))
+  const demoted = originals.filter((g) => !owners.some((next) => next.principal_id === g.principal_id))
+  const ownerChange = !!project && (promoted.length > 0 || demoted.length > 0)
+  const losesControl = demoted.some((g) => g.principal_id === session.user_id)
+  const lastOwner = !!project && !owners.some((g) => !g.disabled)
+  function save() {
+    return action.run(async () => {
+      await mutate(
+        path,
+        {
+          access_version: initial.access_version,
+          grants: entries.map(({ principal_id, role }) => ({ principal_id, role })),
+        },
+        'PUT',
+      )
+      open(null)
+      if (losesControl) go('/')
+      refresh('Access updated')
+    })
+  }
+  if (confirming && ownerChange)
+    return (
+      <div className="stack">
+        <h3>Change project owners?</h3>
+        <p>
+          Owners can manage membership, sharing and Trash for the whole project. All your membership changes will
+          be saved together.
+        </p>
+        {[...promoted, ...demoted].map((person) => (
+          <div className="stack compact" key={person.principal_id}>
+            <strong>
+              {person.display_name}
+              {person.principal_id === session.user_id && ' (you)'}
+            </strong>
+            <small>{person.principal_id}</small>
+            <span>
+              {initial.grants.find((g) => g.principal_id === person.principal_id)?.role ?? 'No membership'} →{' '}
+              {entries.find((g) => g.principal_id === person.principal_id)?.role ?? 'No membership'}
+            </span>
+          </div>
+        ))}
+        {losesControl && (
+          <p className="notice error">You will lose owner access. Only another owner can give it back to you.</p>
+        )}
+        <small>Owner changes require a sign-in within the last five minutes.</small>
+        <ErrorNotice error={action.error} />
+        <div className="actions">
+          <button
+            disabled={action.busy}
+            onClick={() => {
+              action.clear()
+              confirm(false)
+            }}
+          >
+            Back
+          </button>
+          <button
+            className={'primary' + (losesControl ? ' danger' : '')}
+            disabled={action.busy || lastOwner}
+            onClick={save}
+          >
+            Save owner changes
+          </button>
+        </div>
+      </div>
+    )
   return (
     <div className="stack">
       <small>
@@ -177,8 +246,8 @@ function Roles({
                 }
               >
                 <option value="viewer">Viewer</option>
-                <option value="contributor">Contributor</option>
-                <option value="manager">Manager</option>
+                <option value="editor">Editor</option>
+                {project && g.kind === 'user' && <option value="owner">Owner</option>}
               </select>
               <IconButton
                 label={'Remove ' + g.display_name}
@@ -193,8 +262,14 @@ function Roles({
         )}
       </div>
       <small>
-        Viewers can read. Contributors can also view source and submit work. Managers can publish and organize.
+        Viewers can read active pages. Editors can also organize pages, edit source and activate versions.
+        {project && ' Owners manage access and Trash. Only individual users can be owners.'}
       </small>
+      {lastOwner && (
+        <p role="alert" className="notice error">
+          Keep at least one active owner. Choose another owner before removing the last one.
+        </p>
+      )}
       {entries.some((g) => g.disabled) && (
         <small>
           Disabled entries have no effect. Keep them unchanged or remove them to prevent future access.
@@ -237,21 +312,8 @@ function Roles({
         <button
           type="button"
           className="primary"
-          disabled={!changed || action.busy}
-          onClick={() =>
-            action.run(async () => {
-              await mutate(
-                path,
-                {
-                  access_version: initial.access_version,
-                  grants: entries.map(({ principal_id, role }) => ({ principal_id, role })),
-                },
-                'PUT',
-              )
-              open(null)
-              refresh('Access updated')
-            })
-          }
+          disabled={!changed || action.busy || lastOwner}
+          onClick={() => (ownerChange ? confirm(true) : save())}
         >
           Save access
         </button>
@@ -301,8 +363,8 @@ function ShareLinks({ item }: { item: Item }) {
   const [secret, show] = useState('')
   const path = '/pages/' + item.id + '/links'
   const links = useRead<Links>(path)
-  const history = useList<{ revision: number; withdrawn: boolean }>(
-    snapshot ? '/pages/' + item.id + '/revisions' : null,
+  const history = useList<{ revision: number; withdrawn: boolean; status: string }>(
+    snapshot ? '/pages/' + item.id + '/versions' : null,
   )
   const action = useAction()
   const access_version = links.data?.access_version
@@ -350,17 +412,18 @@ function ShareLinks({ item }: { item: Item }) {
         )}
         {choices.snapshot_no === null ? (
           <p className="notice">
-            Live · v{result.revision} now. Every future publication automatically updates this link.
+            Live · v{result.revision} now. This link follows the active version, even when an older version is
+            activated.
           </p>
         ) : (
-          <p>Snapshot · v{result.revision}. New publications leave this link unchanged.</p>
+          <p>Snapshot · v{result.revision}. This link always opens this version.</p>
         )}
         <strong>
           {choices.expires_at
             ? 'Expires ' + new Date(choices.expires_at).toLocaleString()
             : 'No expiry · revoke the link to end access'}
         </strong>
-        <small>Viewers can save copies of the published files. The link adds no library entry.</small>
+        <small>Viewers can save copies of the files. The link adds no library entry.</small>
         <ErrorNotice error={action.error} />
         <div className="actions">
           <button
@@ -463,16 +526,16 @@ function ShareLinks({ item }: { item: Item }) {
               value={snapshot ? 'snapshot' : 'live'}
               onChange={(e) => setSnapshot(e.target.value === 'snapshot')}
             >
-              <option value="live">Live · latest published</option>
-              <option value="snapshot">Snapshot · fixed revision</option>
+              <option value="live">Live · active version</option>
+              <option value="snapshot">Snapshot · fixed version</option>
             </select>
           </label>
           {snapshot && (
             <label>
-              Revision
+              Version
               <select value={revision} onChange={(e) => setRevision(Number(e.target.value))}>
                 {history.items
-                  .filter((r) => !r.withdrawn)
+                  .filter((r) => !r.withdrawn && r.status !== 'saved')
                   .map((r) => (
                     <option key={r.revision} value={r.revision}>
                       v{r.revision}
@@ -484,7 +547,7 @@ function ShareLinks({ item }: { item: Item }) {
           {history.more}
         </div>
         {snapshot && history.status}
-        {!snapshot && <small>Live links automatically show each new publication.</small>}
+        {!snapshot && <small>Live links follow the active version.</small>}
         <label>
           Expiry (local time)
           <input
@@ -507,7 +570,8 @@ function ShareLinks({ item }: { item: Item }) {
               action.busy ||
               !links.data ||
               (restricted && !recipients.length) ||
-              (snapshot && !history.items.some((r) => r.revision === revision && !r.withdrawn))
+              (snapshot &&
+                !history.items.some((r) => r.revision === revision && !r.withdrawn && r.status !== 'saved'))
             }
           >
             <Link2 />
@@ -559,85 +623,11 @@ function ShareLinks({ item }: { item: Item }) {
   )
 }
 
-type OwnershipReview = {
-  confirmation: string
-  new_owner_name: string
-  new_owner_id: string
-  pages: number
-  folders: number
-  trashed: number
-  revisions: number
-  drafts: number
-  links: number
-  item_grants: number
-  project_members: number
-  remaining_role: Role | null
-}
 function ProjectSettings({ project }: { project: Project }) {
-  const { open, go, refresh } = useApp()
+  const { open, refresh } = useApp()
   const [name, setName] = useState(project.name)
-  const [owner, setOwner] = useState<Principal>()
   const action = useAction()
   const url = '/projects/' + project.id
-  const [review, preview] = useState<OwnershipReview>()
-  if (review)
-    return (
-      <div className="stack">
-        <h3>Review ownership transfer</h3>
-        <p>
-          Give <strong>{review.new_owner_name}</strong> full control of <strong>{project.name}</strong>.
-        </p>
-        <small>{review.new_owner_id}</small>
-        <div className="block stack compact">
-          <span>
-            Pages · {review.pages} &nbsp; Folders · {review.folders}
-          </span>
-          <span>
-            Revisions · {review.revisions} &nbsp; Drafts · {review.drafts} &nbsp; Items in Trash · {review.trashed}
-          </span>
-          <span>
-            Project grants · {review.project_members} &nbsp; Direct grants · {review.item_grants} &nbsp; Active
-            links · {review.links}
-          </span>
-        </div>
-        <p>Existing grants and links stay active. The new owner can change access and restore items from Trash.</p>
-        <p className="notice error">
-          {review.remaining_role
-            ? 'Your remaining project role is ' + review.remaining_role + '.'
-            : 'You lose project access. Separate item grants may still apply.'}
-        </p>
-        <ErrorNotice error={action.error} />
-        <div className="actions">
-          <button
-            className="border"
-            disabled={action.busy}
-            onClick={() => {
-              action.clear()
-              preview(undefined)
-            }}
-          >
-            Back
-          </button>
-          <button
-            className="danger border"
-            disabled={action.busy}
-            onClick={() =>
-              action.run(async () => {
-                await mutate(url + '/transfer-owner', {
-                  access_version: project.access_version,
-                  owner_id: review.new_owner_id,
-                  confirmation: review.confirmation,
-                })
-                go('/')
-                refresh('Ownership transferred')
-              })
-            }
-          >
-            Transfer to {review.new_owner_name}
-          </button>
-        </div>
-      </div>
-    )
   return (
     <div className="stack">
       <label>
@@ -657,30 +647,6 @@ function ProjectSettings({ project }: { project: Project }) {
       >
         Rename project
       </button>
-      <h3>Transfer ownership</h3>
-      <Picker projectId={project.id} usersOnly pick={setOwner} label="New owner" except={[project.owner_id]} />
-      <small>Sign in again if your last sign-in was more than five minutes ago.</small>
-      {owner && (
-        <div className="stack compact">
-          <strong>{owner.display_name}</strong>
-          <button
-            className="border"
-            disabled={action.busy}
-            onClick={() =>
-              action.run(async () => {
-                preview(
-                  await post<OwnershipReview>(url + '/transfer-owner-preview', {
-                    access_version: project.access_version,
-                    owner_id: owner.id,
-                  }),
-                )
-              })
-            }
-          >
-            Review transfer
-          </button>
-        </div>
-      )}
       <ErrorNotice error={action.error} />
     </div>
   )

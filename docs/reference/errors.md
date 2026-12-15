@@ -6,10 +6,12 @@ Look up codes by topic in [authentication and requests](#requests-and-authentica
 
 ## Recover a write
 
-1. Keep the original operation UUID, files, destination, flags and expected revision. The request ID traces one attempt. The operation ID identifies the change across attempts.
+1. Keep the original operation UUID, files, destination, flags and preconditions. The request ID traces one attempt. The operation ID identifies the change across attempts.
 2. Use the same account and an authorized credential for the resource to look up the receipt. Run `pages receipt --operation "$OPERATION_ID" --json`, send `GET /api/v1/operations/{operation_id}` or call `get_operation`.
-3. If a receipt exists, use its result. A `pending` submission awaits review. Check its current status with `pages status --submission "$SUBMISSION_ID" --json` or `get_submission`. A `published` result records the revision that went live. A receipt can show `removed` after permanent deletion.
+3. If a receipt exists, use its result. A `saved` receipt confirms creation of an inactive version. An `active` receipt records a switch to that version at a particular `activation_no`. A receipt can show `removed` after permanent deletion.
 4. A missing receipt can mean that access changed. Verify the account, token resource, scopes and current permissions. If still authorized and the receipt is absent, retry the exact original request with the same operation ID. Stop if the result stays uncertain. Resolve the first attempt before using a new UUID for a changed request.
+
+**Saving and activating are separate agent writes.** Keep both UUIDs. Check the current state with `pages status --submission "$SUBMISSION_ID" --json` or `get_submission`. A saved version may now be `active`, `previous` or `discarded`. Replaying a successful activation returns its original receipt even if someone has since rolled back. It never switches the page again.
 
 The CLI keeps unresolved writes under `$XDG_STATE_HOME/pages/pending` or `$HOME/.local/state/pages/pending`. Keep those records during recovery. A replacement token with sufficient permissions for the same person can recover a final submission receipt. Active uploads and their reservation and seal receipts require the original credential.
 
@@ -39,6 +41,10 @@ HTTP/1.1 429 Too Many Requests
 HTTP/1.1 409 Conflict
 
 {"error":{"code":"title_unavailable","message":"Choose a different name in this folder.","request_id":"624878b8-7024-4055-9a62-ea6ab1408203","retryable":false}}
+
+HTTP/1.1 409 Conflict
+
+{"error":{"code":"activation_conflict","message":"The active version changed or the target is already active. Refresh before activating.","request_id":"624878b8-7024-4055-9a62-ea6ab1408208","retryable":false}}
 
 HTTP/1.1 409 Conflict
 
@@ -78,7 +84,7 @@ Agent commands with `--json` write one success result to stdout. On failure, std
 
 | Agent exit | Meaning |
 | --- | --- |
-| 0 | Success, including a proposal pending review |
+| 0 | Success, including a saved version that is still inactive |
 | 2 | Usage error or status 400, 413 or 415 |
 | 3 | Status 401, 403 or 404 |
 | 4 | Status 409 |
@@ -98,10 +104,10 @@ The CLI preserves reported Pages 4xx errors. Network failures, invalid replies a
 
 | Code | HTTP | How to respond |
 | --- | --- | --- |
-| `invalid_request` | 400 | Check required fields, UUIDs, values and duplicate keys against `pages contracts`. Send mutation fields in the JSON body. For MCP, check the protocol header and omit session IDs. |
+| `invalid_request` | 400 | Confirm the route in `pages contracts`. Check required fields, UUIDs, values and duplicate keys against the [agent schemas](../../tests/mcp-fixtures/agent-contracts.json). Send mutation fields in the JSON body. For MCP, check the protocol header and omit session IDs. |
 | `unauthorized` | 401 | Check the bearer, expiry and revocation. Use one bearer with no cookies. OAuth access tokens must match the REST or MCP resource. A site can disable personal API tokens. |
 | `forbidden` | 403 | Check credential scope, project selection, current role and site policy. For browser writes, reload to renew the session's CSRF token and verify the configured origin. |
-| `not_found` | 404 | Confirm the path, ID and current access. Pages also hides inaccessible resources. A sharing link may have expired or been revoked. |
+| `not_found` | 404 | Confirm the path, ID and current access. Pages also hides inaccessible resources. Agents can look up submissions on behalf of their own account. To read another author's numbered versions, use `source` with current edit access. Private working drafts remain inaccessible to agents. Check a sharing link for expiry or revocation. |
 | `password_incorrect` | 403 | Check the current password before changing it. |
 | `reauthenticate` | 403 | Sign in again. Review and complete the sensitive action within five minutes. |
 | `method_not_allowed` | 405 | Check the verb in the [operation map](agents.md#operation-map). Use POST for MCP. |
@@ -123,7 +129,7 @@ Authorization, token and revocation responses use OAuth error names. For example
 | `invalid_client` | HTTP 401 at a token endpoint. Check the registered ID, enabled state and client authentication. Use the confidential client’s secret only on the server. |
 | `unsupported_response_type` | Send `response_type=code` to the authorization endpoint. Use query parameters for the callback. |
 | `unsupported_grant_type` | Use `authorization_code` for the first exchange or `refresh_token` to rotate a token pair. |
-| `invalid_scope` | Request distinct space-separated scopes the registration permits. Include `submit` with `publish` and both with `publish_shared`. |
+| `invalid_scope` | Request distinct space-separated scopes allowed by the registration. The choices are `browse`, `source`, `submit`, `activate` and `organize`. Include `submit` whenever requesting `activate`. |
 | `invalid_target` | Use the exact management origin followed by `/api/v1` for REST or `/mcp` for MCP throughout the grant. |
 | `invalid_grant` | A code or refresh token may have expired, been revoked or already been used. Check the callback and PKCE verifier, then start a new authorization. A confirmed replay of a code or rotated refresh token revokes the connection. |
 | `temporarily_unavailable` | HTTP 429 when a [request limit](../operators/oauth.md#check-the-installation) is reached. Sign in to Pages first to use your own allowance if the anonymous queue is busy. If already signed in, wait for your limit to reset or finish an existing request. |
@@ -133,28 +139,39 @@ For OAuth `invalid_request`, check duplicate or missing fields, S256 PKCE, the r
 
 ## Library, sharing and publishing
 
-For conflicts, reload the current state and compare it with your planned change. Review changed audiences or content again. Use a fresh operation ID if you change the request. See the [library](library.md), [sharing](sharing.md) and [viewer](viewer.md) references.
+For conflicts, reload the current state and compare it with your planned change. Check the audience and the content before retrying. Use a fresh operation ID if you change the request. See the [library](library.md), [sharing](sharing.md) and [viewer](viewer.md) references.
+
+**Which number changed?** Run `pages get --page "$PAGE_ID" --json` for active page metadata. For a page awaiting its first activation, check the saved version's status. Use `pages list-versions --page "$PAGE_ID" --json` with `source` access to inspect history. The [version and activation model](../../design/publishing.md#versions-and-activation) distinguishes three checks.
+
+| Action | Precondition | Example after someone activates v1, then v2, then v1 again |
+| --- | --- | --- |
+| Save a new version | Current active number, `expected_revision` | `--expected-active-version 1`. Use `none` before first activation. |
+| Activate a version | Current activation counter, `expected_activation` | `--expected-activation 3`. An agent's version must also have been saved against counter 3. |
+| Rename or move | Item's current `version` | Reload the item. Its concurrency value is independent of the active version and activation counter. |
 
 | Code | HTTP | How to respond |
 | --- | --- | --- |
-| `title_unavailable` | 409 | Choose a different sibling name. A reserved name may belong to an item you cannot see. |
+| `title_unavailable` | 409 | Choose a different sibling name. A reserved name may belong to an item you cannot see. If this happens on first activation, rename the saved page and try again. |
 | `already_exists` | 409 | Check for an existing entry before creating another. |
 | `version_conflict` | 409 | Reload the affected item or record and apply your edit to its current version. |
 | `reference_changed` | 409 | Reload related records and select an available target. |
-| `access_conflict` | 409 | Review current membership, grants and ownership before saving. |
+| `access_conflict` | 409 | Reload the project's `access_version`. Review membership, grants, ownership and agent activation rules before saving. |
+| `last_active_owner` | 409 | Keep at least one active person as Owner of a shared project. Add an active replacement before or while removing the last Owner. Groups can grant Viewer or Editor access. |
 | `preview_stale` | 409 | Generate a new preview, check its impact and confirm again. |
-| `owner_required` | 403 | Moving the item changes inherited access. Ask the project owner to review and perform the move. |
+| `owner_required` | 403 | The move changes inherited access or effective agent activation policy. Ask a project Owner to inspect and perform the move. |
 | `folder_cycle` | 409 | Choose a destination outside the folder and its descendants. |
 | `same_folder` | 409 | Choose a different destination or leave the item where it is. |
-| `transfer_blocked` | 409 | Resolve pending drafts, active uploads and nested Trash batches in the subtree before transferring it. |
+| `transfer_blocked` | 409 | Resolve never-activated versions, working drafts, active uploads and nested Trash batches in the subtree before transferring it. |
 | `trash_empty` | 409 | Refresh Trash. There is nothing left to empty. |
-| `revision_conflict` | 409 | Read the latest live revision, reconcile edits and submit against that revision. Preserve any unsaved local changes. |
-| `revision_changed` | 409 | Reload the viewer to open the current revision. |
-| `revision_unavailable` | 409 | Choose an available published revision for the link. |
-| `review_stale` | 409 | Reopen the review and recheck the proposal, current revision and audience before deciding. |
-| `author_blocked` | 409 | Account blocks, security revocations, app disconnection and client disablement can prevent approval. Ask an authorized author to submit again with a valid credential. |
+| `revision_conflict` | 409 | Preserve your changes, compare them with the active version and reapply them. A working draft can also be stale after a rollback. Save the reconciled draft against the current page before creating a version. |
+| `version_changed` | 409 | Reload the specific working draft or version and verify its state and manifest hash. Check whether another session replaced the draft before saving or discarding. |
+| `activation_conflict` | 409 | Check whether the target is already active. If the counter changed, compare the selected version with the current page. An agent cannot activate a version based on an earlier counter, even after a rollback. Ask an editor to decide or save reconciled content as a new version. |
+| `activation_denied` | 403 | Agents may activate only a never-activated version saved by the same credential. Check `submit` and `activate`, current edit access and the nearest page, folder or project rule. Shared projects also require the site setting to allow agent activation. A person with edit access can activate an eligible version or roll back. |
+| `author_blocked` | 403 | A disabled or blocked author or a security revocation of the submitting credential prevents first activation. Resolve the block or have an authorized editor inspect the content and save a new version. Routine sign-out or token rotation leaves human activation available. |
+| `revision_changed` | 409 | Reload the viewer to open the current active version. |
+| `revision_unavailable` | 409 | Select an available version that has been active for the snapshot link. |
 | `package_changed` | 409 | Reload the page and verify the selected package and target before retrying. |
-| `package_withdrawn` | 409 | Select an available package or submit a clean replacement. |
+| `package_withdrawn` | 409 | Select a safe version or save a corrected package. Withdrawal applies to identical packages on the same page, including copies under other numbers. |
 | `index_changed` | 409 | Search indexing changed during the operation. Refresh and try again. |
 
 ## Uploads and storage
@@ -168,7 +185,7 @@ Check the [package rules and upload sequence](packages.md). Reservations last 30
 | `upload_busy` | 429 | All transfer slots are busy. Wait and reduce simultaneous uploads. |
 | `upload_quota` | 429 | Finish outstanding uploads or wait for expiry. Each person can have 16 outstanding uploads totaling up to 256 MiB across credentials. |
 | `upload_timeout` | 408 | The byte stream stalled. Restart the same transfer with the same upload ID and identical bytes while it remains valid. |
-| `upload_expired` | 409 | Check the final submission receipt. Once you confirm nothing committed, start a new upload. A fresh CLI publication needs a new operation UUID to reserve new staging. |
+| `upload_expired` | 409 | Check the final submission receipt. Once you confirm nothing committed, start a new upload. Use a fresh operation UUID when saving with the replacement upload. |
 | `chunk_conflict` | 409 | The same index already holds different bytes. Verify the original inputs and start a new upload. |
 | `upload_incomplete` | 409 | Check `get_upload`, send missing chunks and seal again. |
 | `upload_unsealed` | 409 | Seal the complete upload and verify its manifest before submitting. |
@@ -205,7 +222,7 @@ Interactive Microsoft sign-in failures can redirect to `/?auth_error=microsoft`.
 
 | Code | HTTP or equivalent | How to respond |
 | --- | --- | --- |
-| `settings_changed` | 409 | Reload site settings and compare changes before saving again. |
+| `settings_changed` | 409 | Reload site settings and compare changes before saving again. Use the current `policy_version` for the shared project activation setting or `access_version` for general site settings. |
 | `last_administrator` | 409 | Keep an active local recovery administrator. Set up and verify another local administrator before removing access. |
 | `resume_unavailable` | 409 | Verify the owner's account and suspended personal library before resuming sharing. |
 | `recovery_closed` | 409 | Inspect the existing recovery decision. |

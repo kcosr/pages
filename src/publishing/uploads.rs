@@ -74,14 +74,14 @@ impl Staged {
                 actor,
                 row.project_id,
                 row.parent_id.or(row.target_page_id),
-                Role::Contributor,
+                Role::Editor,
             )
             .await?;
             return Ok(row);
         }
         // Preserve exact lock order (projects FOR SHARE before uploads FOR UPDATE)
         // and error precedence (actor scope, upload expiry/consumption, suspended
-        // project, then contributor role) in two queries instead of four.
+        // project, then Editor role) in two queries instead of four.
         let (project_id, expired, consumed, active_project): (Uuid, bool, bool, bool) =
             sqlx::query_as(
                 "SELECT u.project_id, u.expires_at<=clock_timestamp(), u.consumed_by IS NOT NULL,
@@ -134,12 +134,11 @@ impl Staged {
         .await?;
         let role = match locked.rank {
             1 => Role::Viewer,
-            2 => Role::Contributor,
-            3 => Role::Manager,
+            3 => Role::Editor,
             4 => Role::Owner,
             _ => return Err(Error::missing()),
         };
-        if role < Role::Contributor {
+        if role < Role::Editor {
             return Err(Error::forbidden());
         }
         if locked.staged.expired {

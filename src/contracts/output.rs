@@ -56,6 +56,16 @@ pub(super) fn item() -> Value {
     i
 }
 
+pub(super) fn page() -> Value {
+    let mut item = item();
+    item["properties"]["activation_no"] = number();
+    item["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("activation_no"));
+    item
+}
+
 pub(super) fn project() -> Value {
     object(
         &[
@@ -83,22 +93,28 @@ pub(super) fn list(row: Value) -> Value {
     )
 }
 
-pub(super) fn publication() -> Value {
+pub(super) fn version() -> Value {
     object(
         &[
             "revision",
             "submission_id",
             "author",
-            "publisher",
-            "published_at",
+            "credential",
+            "agent",
+            "submitted_at",
             "message",
             "withdrawn",
-            "restore_revision",
             "manifest_hash",
+            "status",
+            "activation_no",
+            "live_revision",
         ],
         json!({
-            "revision":number(),"author":text(),"publisher":text(),"manifest_hash":text(),"restore_revision":nullable("integer"), "published_at":text(),"submission_id":id(),
-            "message":nullable("string"),"withdrawn":{"type":"boolean"}
+            "revision":number(), "submission_id":id(), "author":text(), "credential":text(),
+            "agent":{"type":"boolean"}, "submitted_at":text(), "message":nullable("string"),
+            "withdrawn":{"type":"boolean"}, "manifest_hash":text(),
+            "status":{"enum":["saved","active","previous"]},
+            "activation_no":number(), "live_revision":nullable("integer")
         }),
     )
 }
@@ -135,43 +151,53 @@ pub(super) fn upload() -> Value {
 
 pub(super) fn submission() -> Value {
     object(
-        &["page_id", "submission_id", "status"],
+        &[
+            "page_id",
+            "submission_id",
+            "status",
+            "version_no",
+            "activation_no",
+            "base_revision",
+            "base_activation",
+            "can_activate",
+            "live_revision",
+            "manifest_hash",
+            "version_url",
+            "viewer_url",
+            "author",
+            "credential",
+            "agent",
+        ],
         json!({
-            "page_id":id(),"submission_id":id(),"status":text(),"message":nullable("string"),
-            "project_id":nullable("string"),"parent_id":nullable("string"),"title":text(),"submitted_at":text(),
-            "author":text(),"credential":text(),"decision_note":nullable("string"),"can_review":{"type":"boolean"},
-            "can_edit":{"type":"boolean"},"withdrawn":{"type":"boolean"},
-            "review_reason":nullable("string"),"manifest_hash":text(),
-            "base_revision":nullable("integer"),"published_revision":nullable("integer"),
-            "live_revision":nullable("integer"),"viewer_url":nullable("string"),"review_url":nullable("string")
+            "page_id":id(),"submission_id":id(),"status":{"enum":["saved","active","previous","discarded"]},
+            "message":nullable("string"),"project_id":nullable("string"),"parent_id":nullable("string"),
+            "title":text(),"submitted_at":text(),"author":text(),"credential":text(),"agent":{"type":"boolean"},
+            "withdrawn":{"type":"boolean"},"manifest_hash":text(),"version_no":number(),"activation_no":number(),
+            "base_revision":nullable("integer"),"base_activation":number(),"live_revision":nullable("integer"),
+            "live_withdrawn":{"type":"boolean"},"expected_version":number(),
+            "can_edit":{"type":"boolean"},"can_activate":{"type":"boolean"},
+            "can_discard":{"type":"boolean"},"can_manage_policy":{"type":"boolean"},
+            "can_withdraw":{"type":"boolean"},"can_trash":{"type":"boolean"},
+            "viewer_url":nullable("string"),"version_url":text()
         }),
     )
 }
-pub(super) fn receipt() -> Value {
+
+pub(super) fn receipt(statuses: &[&str]) -> Value {
     let mut s = submission();
     s["properties"]["operation_id"] = id();
     s["properties"]["upload_id"] = id();
     s["properties"]["warnings"] = array(text());
-    s["properties"]["status"] = json!({"enum":["pending","published"]});
-    s["required"] = json!([
-        "operation_id",
-        "manifest_hash",
-        "base_revision",
-        "review_reason",
-        "warnings",
-        "page_id",
-        "submission_id",
-        "status",
-        "live_revision",
-        "published_revision",
-        "viewer_url",
-        "review_url"
-    ]);
+    s["properties"]["status"] = json!({"enum":statuses});
+    s["required"]
+        .as_array_mut()
+        .unwrap()
+        .extend(["operation_id", "warnings"].map(Value::from));
     s
 }
 
 pub(super) fn operation() -> Value {
     // Receipts include all write kinds and the post-purge tombstone.
-    json!({"type":"object","anyOf":[receipt(),folder(),upload(),
+    json!({"type":"object","anyOf":[receipt(&["saved","active"]),folder(),upload(),
         object(&["status"],json!({"status":{"const":"removed"}}))]})
 }

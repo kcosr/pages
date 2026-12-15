@@ -8,7 +8,9 @@
 
 Implement the entire project in one continuous sequence from 01 through 16. The numbered changes are review boundaries. Completing personal publishing is an intermediate test. The project is complete when one build passes the full workflow in 16, including Microsoft Entra, OAuth clients, sharing, indexed content search, browser editing and recovery.
 
-**One end-to-end story.** Kevin asks an agent to publish **Through Webb’s eyes** in **My pages / Field guides**. The agent returns a working private URL. Kevin reads the interactive article, filters titles and opens its folder from the breadcrumb. The agent submits an update. Kevin compares, previews and publishes it. The operator enables multiple users. Kevin shares the guide with a project, verifies what a colleague can find, edits it in the browser, and shares a snapshot. A Microsoft group change removes access. Kevin grants an MCP client access to this project. Its update yields a pending result. Kevin reviews the change, restores an earlier version, withdraws unsafe content, recovers from Trash and verifies the library after a database restore.
+**One end-to-end story.** An agent saves **Through Webb’s eyes** in **My pages / Field guides**. Its version URL opens an interactive preview. The owner activates v1 and reads the article, filters titles and opens its folder from the breadcrumb. The agent saves an update as v2. The owner tries v2 while readers see v1, then activates it. The operator enables multiple users. The owner shares the guide with a project, adds a second Owner, verifies what a colleague can find, edits it in the browser and shares a snapshot. A Microsoft group change removes access. An OAuth MCP client reads two numbered versions and creates a third. It activates v3 only if the person, connection and current policy permit that separate action. The owner switches back to an earlier version, withdraws exposed content, restores it from Trash and verifies the library after a database restore.
+
+**Current model.** The [versions workstream](DESIGN.md#versions-and-activation) revises the original milestone scope. The historical branch names remain in the table. Use the current commands, role matrix and acceptance checks below for new work. Earlier test evidence is tied to its own commit.
 
 **Complete in code, configurable in deployment.** Default to [single-user mode](design/access.md#single-user-mode) with one local owner. Multi-user mode adds teams and optional Microsoft integration using the same executable and schema. OAuth is available in both modes. Personal API tokens start disabled. Public links, body indexing and permanent removal have independent controls. Build, document and test each enabled and disabled path. A configuration switch is never a reason to omit implementation or tests.
 
@@ -25,17 +27,17 @@ The team worked concurrently against a shared service and integrated the modules
 | `pages/01-foundation` | Repository, build, operation registry, README and guide tooling | Build, config and documentation tests |
 | `pages/02-postgres` | Complete database, migrations, privileges and test harness | Schema, race and recovery tests |
 | `pages/03-identity` | Local sign-in, scoped credentials, policy engine | Principal and credential matrix |
-| `pages/04-publishing` | Packages, HTTP writes, CLI, receipts and immutable revisions | Idempotent multi-file publish and draft |
+| `pages/04-publishing` | Packages, HTTP writes, CLI, receipts and immutable revisions | Idempotent multi-file version saves |
 | `pages/05-viewer` | Real isolated content origin and stable iframe | Browser security and full-height interaction tests |
 | `pages/06-library` | Navigation, title search, tree and reversible Trash | Navigation, visibility and move races |
-| `pages/07-review` | Human decisions, policy, history and withdrawal | Four settings, concurrency and restoration |
+| `pages/07-review` | Version history, activation and withdrawal | Effective policy, concurrency and rollback |
 | `pages/08-mcp` | Direct authenticated MCP tools | Tool parity and denial tests |
 | `pages/09-projects` | Shared projects, groups, inherited roles and administration | Multi-principal visibility tests |
 | `pages/10-links` | Restricted and public live and snapshot links | Revocation and forwarding tests |
 | `pages/11-entra` | Single-tenant OIDC, claims, Graph and offboarding | Signed fixtures and offline tenant procedure check |
 | `pages/12-oauth` | OAuth for REST, MCP and the CLI, client administration and personal grants | Two accounts, both client types, restricted scopes, resource binding and revocation |
 | `pages/13-content-search` | Complete authorized title and text search | Backfill, invalidation and result isolation |
-| `pages/14-editor` | In-browser file editing, draft save, preview and publish | Multi-file edits, competing versions and reload |
+| `pages/14-editor` | In-browser file editing, draft save, preview and activation | Multi-file edits, competing versions and reload |
 | `pages/15-lifecycle` | Cross-project transfer, owner recovery and controlled Empty Trash | Impact preview, rollback and retention checks |
 | `pages/16-acceptance` | Integrated distribution, illustrated guide, runbooks, upgrades and full acceptance | Same final build tested in all profiles and guide walkthroughs verified |
 
@@ -70,7 +72,7 @@ src/
   contracts/             typed inputs, receipts, errors and schema generation
   auth/                  local login, sessions, OAuth, personal API tokens, OIDC and Graph
   access/                effective roles, audiences and action checks
-  operations/            projects, tree, packages, review, search and sharing
+  operations/            projects, tree, packages, versions, search and sharing
   postgres/              connection pool, transactions, queries, migrations
   http/                  management API, auth callbacks, content host
   mcp/                   protocol lifecycle and tool projection
@@ -81,7 +83,7 @@ web/
   src/app/               routes, navigation, authenticated client
   src/library/           tree, search, folder listing and Trash
   src/viewer/            stable frame, history and focus mode
-  src/review/            inbox, package comparison and decisions
+  src/versions/          drafts, package comparison and activation
   src/access/            sharing, memberships, account and settings
   src/help/              bundled guide, search, figure zoom and contextual links
 tests/                   database, service, protocol and browser fixtures
@@ -119,13 +121,13 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 | 001 | Private schema, migration ledger and baseline verification, required `pg_trgm` check, types including editor working state, singleton settings including `multi_user` defaulting to false, search and retention controls and counters |
 | 002 | Principals, users, local and Entra groups, login flows, directory evidence, refresh scheduling, administrative versions and security state |
 | 003 | Projects including suspension, grants, tree, title indexes, recents, deferrable item and batch references, credentials, OAuth clients, consent requests, token rotation and project scopes |
-| 004 | Heads, blobs with creation time, manifests, seal guard, editor replacement lineage, working and pending decisions, withdrawal and deferrable publication cycles |
+| 004 | Heads, blobs with creation time, manifests, seal guard, editor replacement lineage, private drafts, immutable versions and activation history, withdrawal and deferrable publication cycles |
 | 005 | Links, recipients, tickets, text projection, uploads with target, transferable receipt references, operator recovery requests and audit |
 | 006 | Purge confirmations, constrained transfer, purge and blob collection routines, runtime privileges, restricted mutation columns, indexes and catalog verification baseline |
 
 - Use a dedicated database, non-superuser migration owner and independent runtime connection. Run embedded versioned migrations with SQLx. Keep a single owner-maintained ledger with checksums, release operation IDs and database completion times. Treat 001–006 as one initial baseline while unpublished. Edit these definitions together before the first release. Freeze their checksums once released, then add only new migrations. Verify an empty database, stopped upgrade, repeated verification and incompatible schema. Before `serve`, check role, writable endpoint, server version, encoding, extension, version order, checksums, pending changes, triggers, constraints and grants.
 - Implement the lock order, authenticated operation key, conditional updates, transaction-local audit and unknown-commit handling described in [storage](design/storage.md#transaction-boundaries). Define a Rust transaction helper that accepts the operation and actor. Send success receipts only after commit. No network I/O within the transaction.
-- Port the [35 negative cases](design/checks.sql) to real integration tests. Use the operator role for installation changes and the runtime role for application operations. Verify runtime cannot update `site.multi_user`. Add permission-denied tests for manifest and blob changes, audit deletion, submission retargeting, access to migration metadata and direct mutation of a prior publication.
+- Port the [40 negative cases](design/checks.sql) to real integration tests. Use the operator role for installation changes and the runtime role for application operations. Verify runtime cannot update `site.multi_user`. Add permission-denied tests for manifest and blob changes, audit deletion, submission retargeting, access to migration metadata and direct mutation of a prior publication.
 
 **Gate.** Run on PostgreSQL 16 and the intended deployment version with separate roles and verified TLS. Two writers, lost connections, rollback, attempted direct edits and a schema mismatch must each produce the documented result. Before continuing, execute the [combined constraint test](design/interfaces.md#production-schema-details) for editor save and replacement, transfer with leftover uploads, restore, purge, concurrent file reuse and restricted-role privileges. Exercise upgrade and rollback with a synthetic forward migration in a test-only fixture. No historical production version exists yet.
 
@@ -143,20 +145,20 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 
 ## 04 · Publish one page from the CLI
 
-**Depends on** 03. **Outputs** are direct package upload, validated immutable submissions and durable publication receipts.
+**Depends on** 03. **Outputs** are direct package upload, validated immutable versions and durable receipts.
 
 - Implement a bounded file walker, manifest serialization, media type policy, author warnings, inline text and binary inputs, streaming upload, digest verification, staging expiry and quota reservation. Test single HTML, JSON and module assets, symlinks, duplicate names, oversize files, corrupted chunks, omitted entry point and interrupted streams.
-- Build `submit` with explicit create, update and restore operations. Resolve the target, evaluate the two administrator flags plus role and publication scopes, persist the proposal and either finish as pending or append one publication. Use [the decision table](DESIGN.md#administrator-setting) and [submission rules](design/publishing.md#publication-and-review). Do not publish any content if a transaction fails.
-- Keep the original operation UUID locally until the result is certain. Record only non-secret retry metadata. Print the stable viewer URL for published content and the review URL for a draft. Include both where an older live page exists. Provide `--json` for agents.
+- Implement `create_page` and `create_version` as inactive saves. Keep saving and activation as separate agent operations. Resolve the target, check the expected base, allocate a permanent number and persist the immutable version. Apply [activation policy](DESIGN.md#activation-policy) only on an explicit activation. See the [write rules](design/publishing.md#versions-and-activation).
+- Keep the original operation UUID locally until the result is certain. Record only non-secret retry metadata. Return the version URL and, when active content exists, the viewer URL. Provide `--json` for agents.
 - Implement source, manifest and history reads with exact revision IDs and bounded file responses. Resolve titles only for navigation. Revisions always target a stable page ID.
 
-**Gate.** A clean database receives a single document and a multi-file package. An update returns a draft under default policy. Verify that the previous publication, live URL and assets stay unchanged. Exercise operation replay, changed input with the same key, token rotation and stale bases.
+**Gate.** A clean database receives a single document and a multi-file package. An update returns a saved inactive version under every policy. Verify that the previous publication, live URL and assets stay unchanged. Exercise operation replay, changed input with the same key, token rotation and stale bases.
 
 ## 05 · Build the isolated viewer
 
 **Depends on** 04. **Outputs** are a dedicated content listener and first real browser view.
 
-- Implement ticket issuance for current, historical and pending content with disjoint authorization requirements. Resolve each file by ticket and normalized relative path. Enforce the [viewer contract](design/publishing.md#content-delivery) on entry points, subdocuments, images and direct URLs. Verify expiry and grant status before returning any bytes. Restrict the management origin to trusted handlers.
+- Implement ticket issuance for current, previous, saved and private working content with disjoint authorization requirements. Resolve each file by ticket and normalized relative path. Enforce the [viewer contract](design/publishing.md#content-delivery) on entry points, subdocuments, images and direct URLs. Verify expiry and grant status before returning any bytes. Restrict the management origin to trusted handlers.
 - Keep the iframe mounted for one selected view. Stable parent layout uses the available dynamic viewport height, a toolbar row and a remaining-height viewer with zero minimum layout height. Give scrolling to the iframe. Maintain the frame when pinning, showing panels, entering focus or resizing. Preserve the current view when a new revision becomes available.
 - Implement ticket renewal from the trusted shell, a short metadata refresh on focus and an explicit reload offer when the head changes. On permission failure stop issuing bytes, remove the preview and show an appropriate error. Keep public link views free of the library, history and account UI.
 - Automate separate real HTTPS origins with synthetic certificates, real file response headers, same-site management login, credential-free asset reads, active HTML and SVG, blocked parent DOM and storage, local submit events, blocked form POST, unavailable external scripts and attempted navigation. Include browser Back and Forward inside linked package documents.
@@ -174,32 +176,33 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 
 **Gate.** Browser tests cover pointer, touch and keyboard navigation, focus trapping and escape, empty states, breadcrumb click-through, short and multiword searches, duplicate locations and no stale suggestions after a revoke. Confirm that private drafts never reserve visible names. Test a nested independent trash batch and a race between move and grant change.
 
-## 07 · Complete human review and history
+## 07 · Versions, activation and history
 
-**Depends on** 04–06. **Outputs** are the review inbox, explicit publish or reject, site policy settings, history and emergency withdrawal.
+**Depends on** 04–06. **Outputs** are the Drafts list, previews, version history, explicit activation, policy settings and withdrawal.
 
-- Show pending submissions by page and time with the responsible user, credential, message, current audience and base. Include added, removed and changed files, bounded text diff, binary metadata and lint warnings. Load preview only on request. Never render package HTML as review markup. Evaluate the [Dispatch diff candidate](design/reuse.md#agent-dispatch).
-- Implement conditional decisions using the exact reviewed submission and versions. Require current Manager or Owner authority. Publish atomically, supersede competitors and preserve rejections. Explain a stale draft and allow comparison with the current version. Preserve the first approved page ID when resolving a first-publication naming conflict.
-- Implement versioned administrator controls for new pages and updates. Display effective behavior for eligible agents and explain the additional shared-audience scope. Record settings changes in the audit stream. Test all four modes with a Contributor, a private publisher, a shared publisher and insufficiently scoped tokens.
-- Add revision preview, restore as a new submission, watch for an updated head and offer reload. Build an owner withdrawal preview and confirmed action. Ensure the same package can no longer be served through history, downloads, previews, links or a repeated restore. Test clean replacement of a withdrawn head.
+- List private working copies for the author and inactive versions for Editors and Owners. Show the responsible person, connection, message, current audience and base. Include file additions and removals, bounded text diffs, access to full text, binary metadata and warnings. Run a preview only on request, using the content origin.
+- Allow people with edit rights to activate or reactivate by number after confirmation. Recheck the page’s activation counter and authorization. Preserve competing saves. Handle a sibling title conflict by renaming the unlisted page. Record the actor and time of each change. Rollback adds a history event without copying content or consuming another version number.
+- Default project policies to human activation. Support inheritance and explicit overrides at folder and page level. Owners control policy within their project. A site switch caps shared projects only. Record policy edits, grants and activation in the audit stream.
+- Agents may activate only a new version saved by that same connection against the current activation. Require its project, Editor or Owner rights, `submit` and `activate`, and current permission at the destination. Test policy changes, moves, revoked users, different credentials and competing activations.
+- Show an offer to reload when the active version changes. A confirmed Owner withdrawal blocks all deliveries of the package on the page. Allow a clean replacement.
 
-**Intermediate check.** Run the private publish, review, history and recovery flow from a clean install. Repeat it after a server restart. Compete two reviews and a restore against an update. Verify status and receipts, compare manifests across versions and inspect the audit trail. No draft can be approved through any agent credential.
+**Intermediate check.** Test an inactive first save, activation, a second inactive save, concurrent activation, rollback and withdrawal after restarting the service. Check that the next allocated number remains unique. Verify that source grants can read the files of saved, active and previously active versions by number but never a working draft. Confirm live links, snapshots and search follow their distinct rules.
 
 ## 08 · Expose direct MCP
 
 **Depends on** 07. **Outputs** are one remote MCP endpoint, client configuration, conformance tests and an authoring guide.
 
 - Implement the chosen protocol lifecycle, authenticated capability discovery, origin checks, bounded JSON, schema validation and scoped tools. Bind each tool to its operation definition. Require its exact parameter names and output schema. No direct SQL in handlers.
-- Add small inline HTML and binary submissions, staged chunk transport for larger packages and scoped operation status lookup. Include a machine-readable distinction between pending and published, plus warnings and next action. Provide examples using environment references for secrets.
+- Add small inline HTML and binary submissions, staged chunk transport for larger packages and scoped operation status lookup. Include a machine-readable distinction between saved and active, plus warnings and next action. Provide examples using environment references for secrets.
 - Generate one parity test per tool. Compare the normalized HTTP result, MCP result, resulting rows, effective permissions and audit events. Ensure HTTP cannot bypass a restriction applied to a tool. A scoped token sees only allowed tool definitions. Test invocation of an undisclosed tool by name.
 
-**Gate.** With a real remote MCP client, publish, search, fetch source, update, review in the UI and observe the final state. Reject mixed credentials, a guessed human decision tool, an unsupported protocol, an inaccessible ID, a changed request under the same operation key and a replay after revocation.
+**Gate.** With a real remote MCP client, save, activate, search, fetch source, update, preview in the UI and observe the final state. Reject mixed credentials, a guessed session-only tool, an unsupported protocol, an inaccessible ID, a changed request under the same operation key and a replay after revocation.
 
 ## 09 · Add shared projects and local groups
 
 **Depends on** 07. **Outputs** are membership administration, item-level grants and a visible explanation of effective access.
 
-- In multi-user mode implement shared project creation, named ownership and controlled transfer. Build site user and local group management, direct project and item grants, filtered principal picker, **Shared with me** and access-source display. Keep personal projects free of project members. Separate administrator permissions from content ownership.
+- In multi-user mode implement shared project creation, multiple equal named Owners and last-owner protection. Build site user and local group management, direct project and item grants, filtered principal picker, **Shared with me** and access-source display. Keep personal projects free of project members. Separate administrator permissions from content ownership.
 - Add the recursive visibility query, scope-filtered direct shares, group and grant indexes and redacted paths. Apply the same visibility filter to search, recents, draft counts, history, upload status and opening an asset. Make project, folder and page version increments part of every access change.
 - Build a fixture with Ada's private project, the Astronomy team, two shared projects, a direct grant overlapping a group, a disabled user and an outsider. Exercise additions, removals, self-demotion, loss of group membership, scoped agent tokens and last-owner recovery.
 
@@ -209,7 +212,7 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 
 **Depends on** 05, 07 and 09. **Outputs** are an owner sharing dialog, safe link redemption and audience lifecycle.
 
-- Restrict named recipients to multi-user installations. Test single-user publication with public links both disabled and enabled, including review safeguards for live links. Add direct and group recipients, restricted and anonymous modes, live or snapshot selection, expiry, explicit audience confirmation, copy-once and revoke. Keep anonymous sharing disabled until enabled by an administrator. Link secrets use high-entropy random values with only digests at rest.
+- Restrict named recipients to multi-user installations. Test single-user publication with public links both disabled and enabled, including activation and rollback through live links. Add direct and group recipients, restricted and anonymous modes, live or snapshot selection, expiry, explicit audience confirmation, copy-once and revoke. Keep anonymous sharing disabled until enabled by an administrator. Link secrets use high-entropy random values with only digests at rest.
 - Preserve restricted link intent across sign-in without putting a secret in provider requests, server access logs or referrers. Redeem into the specific authorized view. No share endpoint returns source management, draft metadata, history lists or navigation rights.
 - Test snapshot immutability, live publication changes, forwarding to the wrong person, revocation during reads, expiry, recipient deletion, disabled owner, Trash, restore, withdrawal and turning public sharing off then on.
 
@@ -238,7 +241,7 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 - Issue short-lived access tokens and rotating refresh tokens. Serialize refresh, revoke the grant on reuse and preserve the credential identity for active uploads. Test logout, disconnect, client disable during consent, re-enablement, expiry, user disable and password reset. Exercise cross-instance revocation.
 - Implement `pages login` and `pages logout` with a loopback callback, per-origin credential storage and safe retries. Verify account selection, discovery, a complete multi-file package, upload recovery after refresh and receipts after a lost reply. Exercise optional personal API tokens separately with the site setting on and off.
 
-**Gate.** A local owner authorizes the CLI and publishes a private package. An OAuth MCP client submits an update for human review and retrieves the result. A second user cannot access the first person’s private work. Disconnect prevents further use. Exercise the same authorization rules through REST.
+**Gate.** A local owner authorizes the CLI and publishes a private package. An OAuth MCP client saves an update, then retrieves its status after human activation. A second user cannot access the first person’s private work. Disconnect prevents further use. Exercise the same authorization rules through REST.
 
 ## 13 · Finish indexed content search
 
@@ -249,7 +252,7 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 - Reuse the same authorization and ranking query across UI, HTTP, CLI and MCP. The narrow tree filter always uses titles. Main results offer **Include page text** when available, show matching excerpts and prioritize title hits. Keep content-only hits out of unrelated title filters.
 - On publish, restore, transfer, withdrawal, permission change, Trash and recovery ensure there is no stale result window. Test changing group roles while paginating and typing a second query before the first completes.
 
-**Gate.** A unique phrase exists across a current page, rejected proposal, older version, snapshot link and a private sibling. Only current authorized results appear. Repeat after removal, overage, withdrawal and indexing disable. Track query plans with realistic grant joins and test for snippets from inaccessible content.
+**Gate.** A unique phrase exists across a current page, inactive version, older version, snapshot link and a private sibling. Only current authorized results appear. Repeat after removal, overage, withdrawal and indexing disable. Track query plans with realistic grant joins and test for snippets from inaccessible content.
 
 ## 14 · Deliver the browser editor
 
@@ -257,10 +260,10 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 
 - Add **New page**, **Edit source** and **Continue draft** for authorized people. Load a file tree with path, type, digest and size. Fetch UTF-8 text on demand. Provide find, undo, add, rename, delete with confirmation, binary replacement, asset preview and path errors. Preserve unchanged bytes. Protect the required entry point and show package limits and lint warnings.
 - Maintain a working copy in the management origin. Use an accessible plain-text code editor, escaped text and keyboard save. Warn on unsaved navigation. No untrusted code runs in the editor. The last explicit server save is the recovery point. Keep browser-local autosave disabled to avoid persisting private source on shared devices.
-- **Save draft** creates an immutable `working` submission through a session-only editor operation. It has a stable page ID, base revision and no publication number. Only its author can read and replace a working copy. Replacing a selected working copy requires the exact `replaces_submission_id` and continuing authority. Supersede just that version atomically. An edit of a pending proposal starts a new working copy without changing what a reviewer already sees.
-- **Preview** saves dirty work privately first, then issues a sandboxed preview. **Request review** explicitly changes a working copy to pending. Only its author can submit it. Replacing an earlier pending proposal requires explicit selection and the same author. **Publish** by a Manager or Owner first submits for review, then requires the same conditional review decision as agent work. An agent credential cannot read a private working copy or use either editor action. Show a file comparison and offer a fresh draft against the new live base on conflict. Never auto-merge binary or text changes.
+- **Save draft** creates a private, unnumbered working copy through a session-only operation. Require the author and exact `replaces_submission_id` to close and replace a working copy. Editing a saved version creates a new working copy and preserves the original files.
+- **Preview** saves dirty work privately before opening an isolated viewer. **Save version** creates an immutable inactive version. **Save and activate** combines saving a version and making it live in a transaction. An agent cannot read or modify a private working copy. On conflict, compare the base, local and active files and require an explicit choice for each difference, including additions or deletions.
 
-**Gate.** Edit and add related files, replace an image, preview JavaScript, close and resume a saved draft, submit competing edits in two sessions and verify one clean publication. The previous live link and published search index stay unchanged until that publication. Confirm a reviewer cannot publish unfinished work and a bearer cannot replace a human submission, including via raw HTTP.
+**Gate.** Edit and add related files, replace an image, preview JavaScript, close and resume a saved draft, then race two saves with activation. Confirm one winner and preservation of the competing private draft. Check the live link and text index before and after activation. Verify that a bearer cannot read or replace a working copy, including via raw HTTP.
 
 ## 15 · Complete ownership, transfer and retention
 
@@ -268,13 +271,13 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 
 ### Moving across projects
 
-- Keep same-project moves on the existing path. A transfer requires one current human Owner of both projects, an active destination and fresh confirmation. Reject pending or working proposals, unresolved independent Trash descendants and active uploads targeting the subtree. Remove consumed and expired staging rows for all affected items under the same lock before changing project IDs. Show the full subtree, published history, loss of the old audience, new inherited roles, direct grants to remove and links to revoke. A different owner on either side requires an explicit ownership decision first.
-- Lock both projects in UUID order. Recheck the previewed subtree and both access versions. Update all project keys and the selected root parent atomically. Preserve item IDs, published revision numbers, history, creator attribution and audit. Remove direct grants and revoke all links and tickets in the transferred subtree. Cancel stale review and move confirmations. Reapply destination access. Existing per-project tokens gain no implicit scope. Reauthorize old receipts against current access.
-- A transfer exposes published source and history to new eligible readers. Include that consequence explicitly in confirmation. Closed unpublished proposals remain visible only to the original author with continuing rights and the common owner. Block a transfer if these rules cannot be met. Never copy a pending draft into a target project as a visible revision.
+- Keep same-project moves on the existing path. A transfer requires one current human Owner of both projects, an active destination and fresh confirmation. Reject inactive saved versions and working drafts, unresolved independent Trash descendants and active uploads targeting the subtree. Remove consumed and expired staging rows for all affected items under the same lock before changing project IDs. Show the full subtree, published history, loss of the old audience, new inherited roles, direct grants to remove and links to revoke. At least one person must hold Owner rights in both projects.
+- Lock both projects in UUID order. Recheck the previewed subtree and both access versions. Update all project keys and the selected root parent atomically. Preserve item IDs, published revision numbers, history, creator attribution and audit. Remove direct grants and revoke all links and tickets in the transferred subtree. Invalidate stale move confirmations. Reset overrides to inherit the destination policy. Reapply destination access. Existing per-project tokens gain no implicit scope. Reauthorize old receipts against current access.
+- A transfer exposes version source and history to eligible destination Editors and Owners. Include that consequence explicitly in confirmation. Discarded versions remain visible only to the original author with continuing rights and the common owner. Block a transfer if these rules cannot be met. Never expose a private working copy at the destination.
 
 ### Departures and recovery
 
-Suspend grants and revoke links for a disabled personal owner. Preserve private data by default. Use the [two-person recovery commands](design/interfaces.md#owner-recovery) for assigning a new shared-project owner. One administrator cannot both disable an owner and acquire the project. If institutional policy permits conversion of a departed person's private project, require recorded authorization, preview it, remove grants and links, convert it to an unshared team project under a named owner and create a new empty personal root only if that person returns. Keep administrative recovery outside agent tools.
+Suspend grants and revoke links for a disabled personal owner. Preserve private data by default. Use the [two-person recovery commands](design/interfaces.md#owner-recovery) when every shared Owner is disabled or directory-blocked. One administrator cannot both disable an owner and acquire the project. If institutional policy permits conversion of a departed person's private project, require recorded authorization, preview it, remove grants and links, convert it to an unshared team project under a named owner and create a new empty personal root only if that person returns. Keep administrative recovery outside agent tools.
 
 ### Empty Trash
 
@@ -291,27 +294,27 @@ Suspend grants and revoke links for a disabled personal owner. Preserve private 
 | Area | Implementation and verification |
 | --- | --- |
 | Configuration | Validate canonical management and content origins, listen addresses, OAuth issuer and resource URLs, database secret references, deployment keys, limits and optional provider configuration at startup. Document which changes require restart and which settings are stored versioned in PostgreSQL. |
-| Multiple instances | Run two active instances against the same PostgreSQL database with matching origins, keys and policy configuration. Budget connections across pools. Alternate requests without sticky sessions. Test sign-in, upload, review, view renewal, revocation and loss of an instance during background work. |
+| Multiple instances | Run two active instances against the same PostgreSQL database with matching origins, keys and policy configuration. Budget connections across pools. Alternate requests without sticky sessions. Test sign-in, upload, activation, view renewal, revocation and loss of an instance during background work. |
 | Service lifecycle | Readiness requires a compatible writable database and valid local configuration. Liveness is independent. Fail closed on outages. Drain requests on shutdown. Never interpret client disconnection as proof of cancellation. |
 | Background work | Bound concurrency. Claim cleanup and directory work with transaction-scoped coordination or fenced observations. Handle restarts and duplicate workers. Automatically expire only transient state. Keep permanent removal behind the owner workflow. Track orphaned storage separately from retained page content. |
 | Monitoring | Structured event IDs, request and operation correlation, authorization denials, directory staleness, queue age, PostgreSQL pool pressure and waits, upload and blob bytes, search latency and item count. Exclude private query text, path tokens, package data and secrets. |
 | Release | Build UI from lockfile, test, embed in a locked release binary, verify production paths without a dev server, record source and asset revision, migration checksums and dependency versions. Provide installation, authoring and recovery instructions. |
 | User documentation | Run the README quick start on a clean installation. Recapture guide figures against the release candidate, review callout placement and verify each task and its outcome. Check the private repository rendering and the bundled guide with GitHub access unavailable. |
 | Recovery | Stop writers, take an encrypted backup and verify it on a separate instance. Migrate with the owner role. Start with runtime credentials. Repeat fresh reads and publication tests. For rollback restore the matching database and binary, verify grants and invalidate restored credentials, tickets and links before traffic. |
-| Performance | Compare empty, 50,000-title and large shared libraries. Measure selective and broad search plans, large group overlap, cold and warm 50-asset views, 25 MiB submission, concurrent reviews, WAL size and restore duration. Record machine, dataset, p50, p95, error counts and execution plans. Test the [pilot latency budgets](design/storage.md#performance-gates) and investigate misses before release. |
+| Performance | Compare empty, 50,000-title and large shared libraries. Measure selective and broad search plans, large group overlap, cold and warm 50-asset views, 25 MiB submission, concurrent activations, WAL size and restore duration. Record machine, dataset, p50, p95, error counts and execution plans. Test the [pilot latency budgets](design/storage.md#performance-gates) and investigate misses before release. |
 | Security | Review browser isolation, hostile content and secret exposure, key custody, session and token lifetimes, storage grants, permission checks, privileged operations and denial paths. Perform a dedicated review before sharing outside a trusted pilot. |
 
 ### Acceptance suite to retain
 
 | Test | Required result |
 | --- | --- |
-| Private update with concurrent decision and CLI retry | At most one new publication, immutable original receipt and a fresh status query. |
-| Pending creation in a shared folder | No live URL, result, count or blocked sibling name visible to other creators. Explicit publication checks name and audience. |
-| Shared-authority matrix | New and update policies apply to REST, CLI and MCP across both credential types. A standard token cannot publish to other people by choosing a new ID. |
+| Private update with concurrent activation and CLI retry | At most one new activation, immutable original receipt and a fresh status query. |
+| Inactive creation in a shared folder | Only Editors and Owners see it. No reader URL, search result or visible name reservation. Activation checks the current title. |
+| Shared-authority matrix | Every agent save is inactive. Personal and shared activation rules apply to REST, CLI and MCP across both credential types. |
 | Private search | Results, breadcrumbs, counts, snippets, suggestions and cursors obey the same grants after removal, move and expiry. |
 | Active tool while navigating | Full available height, usable long scroll, retained application state across shell toggles, clear return from focus mode on keyboard and touch. |
-| Repeated restore and withdrawal | Restore creates a new number. An owner withdrawal blocks each publication that references the package and cannot be bypassed by a link. |
-| Group and session races | Late refresh after disable cannot restore rights. No stale approval after a role, policy or destination change. |
+| Repeated rollback and withdrawal | Reactivation preserves the selected number. An owner withdrawal blocks each publication that references the package and cannot be bypassed by a link. |
+| Group and session races | Late refresh after disable cannot restore rights. No stale agent activation after a role, policy or destination change. |
 | Database disruption | No published partial package, no stale access on failure, no duplicate after an uncertain commit, and verifiable restore from backup. |
 
 ### Final acceptance on the same build
@@ -320,8 +323,8 @@ Run from an empty installation and then a populated baseline restored to an isol
 
 | Profile | Required evidence |
 | --- | --- |
-| Single user | One local owner, no directory or team administration, password recovery, CLI/HTTP/MCP publication, private browsing, interactive viewing, title and content search, browser edits, review, history, Trash and restore without external identity services |
-| Enable multiple users | Begin with a populated single-user library. Enable local team administration once across both instances. Verify private content, page URLs, history, working and pending drafts, existing links and token scopes are preserved. Confirm the new account gains nothing until explicitly granted access. |
+| Single user | One local owner, no directory or team administration, password recovery, CLI/HTTP/MCP publication, private browsing, interactive viewing, title and content search, browser edits, activation, history, Trash and restore without external identity services |
+| Enable multiple users | Begin with a populated single-user library. Enable local team administration once across both instances. Verify private content, page URLs, history, working drafts and inactive versions, existing links and token scopes are preserved. Confirm the new account gains nothing until explicitly granted access. |
 | Team | Local groups plus signed Entra fixtures with sign-in group claims and app-only Graph tested separately, two projects, restricted and public links, group removal, administrative policy changes, cross-project moves, offboarding and optional Empty Trash |
 | OAuth | CLI login and logout, public and confidential clients, two people, REST and MCP resource checks, grants, upload through refresh, revocation, optional API token controls |
 | Recovery | Restore database and keys independently, verify manifests, invalidate credentials and grants as prescribed, repeat the same publication and authorized viewing flow |

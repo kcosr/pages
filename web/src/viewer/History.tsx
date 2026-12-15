@@ -1,20 +1,28 @@
 import { useState } from 'react'
-import { Eye, History, ShieldAlert } from 'lucide-react'
-import { mutate, post, query } from '../app/api'
-import { Dialog, ErrorNotice, HelpLink, shortDate, useAction, useList, useRead } from '../app/ui'
-import { can, href, type Item, useApp } from '../app/model'
-import type { Draft } from '../review/Review'
-import { Changes } from '../review/Comparison'
-import { decode, loadFile, textual, type Package, type FileMeta } from '../review/files'
+import { Eye, FileText, ShieldAlert } from 'lucide-react'
+import { get, mutate, post, query } from '../app/api'
+import { Dialog, ErrorNotice, HelpLink, useAction, useList, useRead } from '../app/ui'
+import { can, type HistoryTarget, useApp } from '../app/model'
+import { Changes } from '../versions/Comparison'
+import { decode, loadFile, textual, type Package, type FileMeta } from '../versions/files'
+import {
+  ActivateDialog,
+  Badge,
+  Identity,
+  detail,
+  versionPath,
+  type Listing,
+  type Numbered,
+} from '../versions/Version'
+import { Frame } from './Frame'
 
-type Revision = {
-  revision: number
-  author: string
-  publisher: string
-  published_at: string
-  message: string | null
-  withdrawn: boolean
-  restore_revision: number | null
+type Activation = {
+  activation_no: number
+  version_no: number
+  actor: string
+  agent: boolean
+  credential: string
+  activated_at: string
 }
 type Impact = { revisions: number[]; link_count: number; preconditions: object }
 
@@ -39,8 +47,8 @@ function CompareFile({
     return (
       <Changes
         expanded
-        beforeLabel="earlier revision"
-        afterLabel="current revision"
+        beforeLabel="first version"
+        afterLabel="second version"
         file={{
           ...(file ?? old)!,
           change: kind,
@@ -72,10 +80,10 @@ function CompareFile({
     </div>
   )
 }
-function Comparison({ item, revision }: { item: Item; revision: number }) {
-  const url = (n: number) => query('/pages/' + item.id + '/files', { revision: n })
-  const old = useRead<Package>(url(revision))
-  const live = useRead<Package>(url(item.live_no!))
+function Comparison({ page, first, second }: { page: string; first: number; second: number }) {
+  const url = (n: number) => query('/pages/' + page + '/files', { revision: n })
+  const old = useRead<Package>(url(first))
+  const live = useRead<Package>(url(second))
   if (!old.data || !live.data) return old.status ?? live.status
   const files = new Map(live.data.files.map((f) => [f.path, f]))
   const prior = new Map(old.data.files.map((f) => [f.path, f]))
@@ -85,7 +93,7 @@ function Comparison({ item, revision }: { item: Item; revision: number }) {
   return (
     <div className="stack compact">
       <p>
-        Changes from v{revision} to v{item.live_no}
+        Changes from v{first} to v{second}
       </p>
       {paths.length === 0 && <small>Identical packages</small>}
       {paths.map((path) => (
@@ -93,148 +101,247 @@ function Comparison({ item, revision }: { item: Item; revision: number }) {
           key={path}
           old={prior.get(path)}
           file={files.get(path)}
-          url={url(revision)}
-          liveUrl={url(item.live_no!)}
+          url={url(first)}
+          liveUrl={url(second)}
         />
       ))}
     </div>
   )
 }
 
-export function HistoryDialog({ item }: { item: Item }) {
+export function HistoryDialog({ item }: { item: HistoryTarget }) {
   const { open, go, refresh, selected } = useApp()
   const base = '/pages/' + item.id
-  const list = useList<Revision>(base + '/revisions')
-  const [target, set] = useState<Revision>()
-  const [impact, preview] = useState<Impact>()
-  const [compare, choose] = useState<number>()
+  const [timeline, showTimeline] = useState(false)
+  const list = useList<Listing>(base + '/versions')
+  const activations = useList<Activation>(timeline ? base + '/activations' : null)
+  const [target, set] = useState<{ version: Listing; impact: Impact }>()
   const [reason, type] = useState('')
+  const [preview, show] = useState<Listing>()
+  const [candidate, select] = useState<Numbered>()
+  const [comparison, compare] = useState<{ first: number; second: number }>()
   const action = useAction()
+  const active = list.items[0]?.live_revision
+  const blocked = item.live_no === active && item.live_withdrawn
+  const available = list.items.filter((r) => !r.withdrawn)
+  const other = (row: Listing) =>
+    active && !blocked && active !== row.revision
+      ? active
+      : available.find((r) => r.revision !== row.revision)?.revision
+  function reset() {
+    set(undefined)
+    type('')
+    select(undefined)
+    show(undefined)
+    compare(undefined)
+    action.clear()
+  }
+  if (candidate)
+    return (
+      <ActivateDialog
+        version={candidate}
+        close={reset}
+        reload={() => {
+          reset()
+          list.retry()
+          refresh()
+        }}
+      />
+    )
+  if (preview)
+    return (
+      <Dialog title="Preview" large close={reset}>
+        <Frame target={{ submission_id: preview.submission_id }} />
+      </Dialog>
+    )
   return (
-    <Dialog title="Revision history" close={() => open(null)} large={!!compare} locked={action.busy}>
+    <Dialog title="Version history" close={() => open(null)} large={!!comparison} locked={action.busy}>
       <div className="stack">
         <div className="row">
           <strong className="grow">{item.title}</strong>
-          <HelpLink article="review" />
+          <HelpLink article="versions" />
         </div>
-        <ErrorNotice error={action.error} />
+        <ErrorNotice
+          error={action.error}
+          retry={
+            target
+              ? undefined
+              : () => {
+                  reset()
+                  list.retry()
+                }
+          }
+        />
         {target ? (
           <form
             className="stack"
             onSubmit={(e) => {
               e.preventDefault()
               void action.run(async () => {
-                if (impact) {
-                  await mutate(base + '/revisions/' + target.revision + '/withdraw', {
-                    preconditions: impact.preconditions,
-                    reason,
-                  })
-                  if (selected?.id === item.id) go('/')
-                  open(null)
-                  refresh('Package withdrawn')
-                } else {
-                  const result = await mutate<Draft>(base + '/restores', {
-                    revision: target.revision,
-                    expected_revision: item.live_no,
-                    draft_only: true,
-                    message: 'Restore v' + target.revision,
-                  })
-                  go('/review/' + result.submission_id)
-                }
+                await mutate(base + '/revisions/' + target.version.revision + '/withdraw', {
+                  preconditions: target.impact.preconditions,
+                  reason,
+                })
+                if (selected?.id === item.id) go('/')
+                open(null)
+                refresh('Package withdrawn')
               })
             }}
           >
-            {impact ? (
-              <>
-                <p className="notice error">
-                  <ShieldAlert />
-                  Withdrawing this package blocks every copy in revisions {impact.revisions.join(', ')} and affects{' '}
-                  {impact.link_count} links. This cannot be undone.
-                </p>
-                <label>
-                  Reason
-                  <textarea required value={reason} onChange={(e) => type(e.target.value)} />
-                </label>
-              </>
-            ) : (
-              <p>
-                Submit v{target.revision} for review? Publishing it creates a new revision while preserving all
-                history.
-              </p>
-            )}
+            <p className="notice error">
+              <ShieldAlert />
+              Withdrawing this package blocks every copy in versions {target.impact.revisions.join(', ')} and
+              affects {target.impact.link_count} links. This cannot be undone.
+            </p>
+            <label>
+              Reason
+              <textarea required maxLength={2000} value={reason} onChange={(e) => type(e.target.value)} />
+            </label>
             <div className="actions">
-              <button
-                type="button"
-                onClick={() => {
-                  set(undefined)
-                  preview(undefined)
-                  action.clear()
-                }}
-              >
+              <button type="button" onClick={reset}>
                 Cancel
               </button>
-              <button className={'primary ' + (impact ? 'danger' : '')} disabled={action.busy}>
-                {impact ? 'Withdraw package' : 'Create restore draft'}
+              <button className="primary danger" disabled={action.busy || !reason.trim()}>
+                Withdraw package
               </button>
             </div>
           </form>
-        ) : compare ? (
+        ) : comparison ? (
           <>
-            <Comparison item={item} revision={compare} />
-            <button onClick={() => choose(undefined)}>Back to history</button>
+            <div className="row wrap">
+              {(['first', 'second'] as const).map((key) => (
+                <label className="grow" key={key}>
+                  {key === 'first' ? 'From version' : 'To version'}
+                  <select
+                    value={comparison[key]}
+                    onChange={(e) => compare({ ...comparison, [key]: Number(e.target.value) })}
+                  >
+                    {!available.some((r) => r.revision === comparison[key]) && (
+                      <option value={comparison[key]}>v{comparison[key]}</option>
+                    )}
+                    {available.map((r) => (
+                      <option key={r.revision} value={r.revision}>
+                        v{r.revision}
+                        {r.status === 'active' ? ' · Active' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+              {list.more}
+            </div>
+            <Comparison key={comparison.first + '-' + comparison.second} page={item.id} {...comparison} />
+            <button onClick={reset}>Back to history</button>
           </>
         ) : (
           <>
-            {list.status}
-            {list.items.map((r) => (
-              <section className="stack compact block" key={r.revision}>
-                <div className="row wrap">
-                  <strong>v{r.revision}</strong>
-                  {r.withdrawn ? (
-                    <span className="tag danger">Withdrawn</span>
-                  ) : (
-                    item.live_no === r.revision && <span className="tag good">Current</span>
-                  )}
-                  <small>{shortDate(r.published_at)}</small>
-                </div>
-                {r.message && <p>{r.message}</p>}
-                <small>
-                  Submitted by {r.author} · Published by {r.publisher}
-                </small>
-                {!r.withdrawn && (
-                  <div className="row wrap">
-                    <button onClick={() => go(href(item) + '/history/' + r.revision)}>
-                      <Eye />
-                      Preview
-                    </button>
-                    {item.live_no && !item.live_withdrawn && item.live_no !== r.revision && (
-                      <button onClick={() => choose(r.revision)}>Compare</button>
-                    )}
-                    {can(item, 'review') && item.live_no !== r.revision && (
-                      <button onClick={() => set(r)}>
-                        <History />
-                        Restore
-                      </button>
-                    )}
-                    {can(item, 'withdraw') && (
-                      <button
-                        className="danger"
-                        disabled={action.busy}
-                        onClick={() =>
-                          action.run(async () => {
-                            preview(await post<Impact>(base + '/revisions/' + r.revision + '/withdraw-preview'))
-                            set(r)
-                          })
-                        }
-                      >
-                        Withdraw
-                      </button>
-                    )}
+            <div className="row wrap tabs">
+              <button aria-pressed={!timeline} onClick={() => showTimeline(false)}>
+                Versions
+              </button>
+              <button aria-pressed={timeline} onClick={() => showTimeline(true)}>
+                Activation timeline
+              </button>
+            </div>
+            {timeline ? (
+              <>
+                {activations.status}
+                {activations.items.map((event) => (
+                  <div key={event.activation_no} className="stack compact block">
+                    <div className="row">
+                      <strong className="grow">Activated v{event.version_no}</strong>
+                      <span className="tag">Activation {event.activation_no}</span>
+                    </div>
+                    <Identity
+                      author={event.actor}
+                      agent={event.agent}
+                      credential={event.credential}
+                      date={event.activated_at}
+                    />
                   </div>
-                )}
-              </section>
-            ))}
-            {list.more}
+                ))}
+                {activations.data && !activations.items.length && <small>No versions have been activated.</small>}
+                {activations.more}
+              </>
+            ) : (
+              <>
+                {list.status}
+                {list.items.map((row) => (
+                  <section className="stack compact block version-row" key={row.submission_id}>
+                    <div className="row wrap">
+                      <strong>v{row.revision}</strong>
+                      <Badge state={row.status} withdrawn={row.withdrawn} />
+                    </div>
+                    <Identity
+                      author={row.author}
+                      credential={row.credential}
+                      agent={row.agent}
+                      date={row.submitted_at}
+                    />
+                    {row.message && <p>{row.message}</p>}
+                    {!row.withdrawn && (
+                      <div className="row wrap">
+                        <button onClick={() => go(versionPath(row.submission_id))}>
+                          <FileText />
+                          Details
+                        </button>
+                        <button
+                          onClick={() =>
+                            row.status === 'saved' ? show(row) : go('/p/' + item.id + '/history/' + row.revision)
+                          }
+                        >
+                          <Eye />
+                          Preview
+                        </button>
+                        {other(row) != null && (
+                          <button onClick={() => compare({ first: other(row)!, second: row.revision })}>
+                            Compare
+                          </button>
+                        )}
+                        {can(item, 'activate') && row.status !== 'active' && (
+                          <button
+                            className="border"
+                            disabled={action.busy}
+                            onClick={() =>
+                              action.run(async () => {
+                                const result = await get<Numbered>(detail(row.submission_id))
+                                if (result.activation_no !== row.activation_no)
+                                  throw new Error(
+                                    'The active version changed. Reload history before activating this version.',
+                                  )
+                                if (!result.can_activate || result.withdrawn)
+                                  throw new Error(result.author_warning || 'This version cannot be activated.')
+                                select(result)
+                              })
+                            }
+                          >
+                            Activate
+                          </button>
+                        )}
+                        {can(item, 'withdraw') && row.status !== 'saved' && (
+                          <button
+                            className="danger"
+                            disabled={action.busy}
+                            onClick={() =>
+                              action.run(async () => {
+                                const impact = await post<Impact>(
+                                  base + '/revisions/' + row.revision + '/withdraw-preview',
+                                )
+                                set({ version: row, impact })
+                              })
+                            }
+                          >
+                            Withdraw
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                ))}
+                {list.data && !list.items.length && <small>No available versions.</small>}
+                {list.more}
+              </>
+            )}
           </>
         )}
       </div>

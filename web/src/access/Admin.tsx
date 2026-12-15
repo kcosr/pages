@@ -8,9 +8,8 @@ import { Toggle } from './Permissions'
 import Microsoft from './Microsoft'
 import OAuthClients from './OAuthClients'
 import { Picker, type Principal } from './Sharing'
-import './access.css'
 
-type Policy = { policy_version: number; review_new: boolean; review_updates: boolean }
+type Policy = { policy_version: number; allow_team_activation: boolean }
 type Site = {
   access_version: number
   public_links: boolean
@@ -45,7 +44,7 @@ type Group = {
   project_count: number
 }
 
-function Publishing({ policy, done }: { policy: Policy; done: () => void }) {
+function TeamPolicy({ policy, done }: { policy: Policy; done: () => void }) {
   const [next, set] = useState(policy)
   const task = useAction()
   return (
@@ -54,34 +53,37 @@ function Publishing({ policy, done }: { policy: Policy; done: () => void }) {
       onSubmit={(e) => {
         e.preventDefault()
         void task.run(async () => {
-          await mutate('/admin/publishing-policy', next, 'PUT')
+          await mutate('/admin/activation-policy', next, 'PUT')
           done()
         })
       }}
     >
       <div className="row">
-        <h2 className="grow">Agent publishing</h2>
+        <h2 className="grow">Agent activation</h2>
         <HelpLink article="publishing" />
       </div>
-      <p>Require a person to review and publish agent submissions for</p>
-      <Toggle checked={next.review_new} onChange={(review_new) => set({ ...next, review_new })}>
-        New pages
+      <Toggle
+        checked={next.allow_team_activation}
+        onChange={(allow_team_activation) => set({ ...next, allow_team_activation })}
+      >
+        Allow agent activation in shared projects
       </Toggle>
-      <Toggle checked={next.review_updates} onChange={(review_updates) => set({ ...next, review_updates })}>
-        Updates to existing pages
-      </Toggle>
-      <div className="notice stack compact">
-        <div>New pages · {next.review_new ? 'Draft for review' : 'Publish immediately if allowed'}</div>
-        <div>Updates · {next.review_updates ? 'Draft for review' : 'Publish immediately if allowed'}</div>
-        <small>
-          Existing drafts stay in review. Only authorized tokens can publish immediately. Publishing to a shared
-          audience requires a separate permission.
-        </small>
-      </div>
+      <p>
+        {next.allow_team_activation
+          ? 'Owners can let authorized agents activate their own saved versions.'
+          : 'Only people can activate versions in shared projects. Agents can still save versions.'}
+      </p>
+      <small>
+        Personal projects follow their own activation policy. Saving a version never automatically changes what
+        readers see.
+      </small>
       <ErrorNotice error={task.error} />
       <div className="actions">
-        <button className="primary" disabled={task.busy}>
-          Save publishing policy
+        <button
+          className="primary"
+          disabled={task.busy || next.allow_team_activation === policy.allow_team_activation}
+        >
+          Save activation policy
         </button>
       </div>
     </form>
@@ -146,13 +148,13 @@ function SiteSettings({ site, done, reload }: { site: Site; done: () => void; re
         </small>
       </Toggle>
       <Toggle checked={values.index_text} onChange={(index_text) => set({ ...values, index_text })}>
-        Index published page text
+        Index active page text
         <small>People can search visible text in pages they are allowed to open.</small>
       </Toggle>
       {site.index_text && (
         <div className="row">
           <small>
-            Indexed {site.index_count} of {site.index_total} published pages
+            Indexed {site.index_count} of {site.index_total} active pages
           </small>
           <IconButton label="Refresh index progress" onClick={reload}>
             <RefreshCw />
@@ -248,18 +250,18 @@ function Diagnostics() {
 }
 
 function Settings() {
-  const { refresh, updateSession } = useApp()
-  const policy = useRead<Policy>('/admin/publishing-policy')
+  const { refresh, updateSession, session } = useApp()
+  const policy = useRead<Policy>(session.multi_user ? '/admin/activation-policy' : null)
   const site = useRead<Site>('/admin/settings')
   return (
     <>
       {policy.status ??
         (policy.data && (
-          <Publishing
+          <TeamPolicy
             policy={policy.data}
             done={() => {
               policy.retry()
-              refresh('Publishing policy saved')
+              refresh('Activation policy saved')
             }}
           />
         ))}
@@ -726,7 +728,7 @@ function Recovery() {
               <p>Expires {new Date(pending.expires_at).toLocaleString()}</p>
               <p>
                 The request covers {pending.impact.pages} pages, {pending.impact.folders} folders and{' '}
-                {pending.impact.publications} published revisions.
+                {pending.impact.publications} activated versions.
               </p>
               <p>
                 Current access includes {pending.impact.memberships} project memberships,{' '}
@@ -792,7 +794,7 @@ function Recovery() {
 export default function Admin() {
   const { session, go, route } = useApp()
   const sections = [
-    ['publishing', 'Publishing', Settings],
+    ['site', 'Site settings', Settings],
     ['oauth', 'OAuth clients', OAuthClients],
     ...(session.multi_user
       ? ([
@@ -812,7 +814,7 @@ export default function Admin() {
       <h1>Settings</h1>
       <nav className={'row wrap tabs' + (session.multi_user ? ' team-tabs' : '')} aria-label="Settings">
         {sections.map(([id, title]) => (
-          <button key={id} aria-pressed={id === (route.id || 'publishing')} onClick={() => go('/admin/' + id)}>
+          <button key={id} aria-pressed={id === (route.id || 'site')} onClick={() => go('/admin/' + id)}>
             {title}
           </button>
         ))}

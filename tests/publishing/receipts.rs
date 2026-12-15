@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn concurrent_receipts_and_replays_survive_publication_and_token_rotation() {
+async fn concurrent_receipts_and_replays_survive_activation_and_token_rotation() {
     let (pg, app, owner, agent) = setup().await;
     let input = create("Exactly once");
     let (a, b) = tokio::join!(
@@ -10,22 +10,35 @@ async fn concurrent_receipts_and_replays_survive_publication_and_token_rotation(
     );
     let page = a.unwrap();
     assert_eq!(b.unwrap(), page);
-    let request = update(&page, Some(1), "proposed");
-    let draft = call(&app, &agent, "update_page", request.clone())
+    assert_eq!(page["status"], "saved");
+    activate(&app, &owner, &page, 1, 0).await;
+    let request = update(&page, Some(1), "new version");
+    let draft = call(&app, &agent, "create_version", request.clone())
         .await
         .unwrap();
-    let publish = decision(&review(&app, &owner, &draft).await);
-    let published = call(&app, &owner, "publish", publish.clone())
-        .await
-        .unwrap();
-    assert_eq!(
-        call(&app, &owner, "publish", publish).await.unwrap(),
-        published
+    let change = activation(&page, 2, 1);
+    let (a, b) = tokio::join!(
+        call(&app, &owner, "activate_version", change.clone()),
+        call(&app, &owner, "activate_version", change.clone())
     );
+    let original = a.unwrap();
+    assert_eq!(b.unwrap(), original);
+    assert_eq!(original["activation_no"], 2);
+    // Replaying either operation after rollback must return its original
+    // receipt without changing the active version or allocating a new one.
+    activate(&app, &owner, &page, 1, 2).await;
+    assert_eq!(
+        call(&app, &owner, "activate_version", change)
+            .await
+            .unwrap(),
+        original
+    );
+    assert_eq!(status(&app, &owner, &page).await["activation_no"], 3);
+    assert_eq!(history(&app, &owner, &page).await.len(), 2);
     let mut changed = request.clone();
     changed["message"] = json!("changed request");
     assert_eq!(
-        call(&app, &agent, "update_page", changed)
+        call(&app, &agent, "create_version", changed)
             .await
             .unwrap_err()
             .code,
@@ -37,7 +50,7 @@ async fn concurrent_receipts_and_replays_survive_publication_and_token_rotation(
         .await
         .unwrap();
     assert_eq!(
-        call(&app, &agent, "update_page", request.clone())
+        call(&app, &agent, "create_version", request.clone())
             .await
             .unwrap_err()
             .status,
@@ -63,7 +76,9 @@ async fn concurrent_receipts_and_replays_survive_publication_and_token_rotation(
     .unwrap();
     assert_eq!(receipt, draft);
     assert_eq!(
-        call(&app, &rotated, "update_page", request).await.unwrap(),
+        call(&app, &rotated, "create_version", request)
+            .await
+            .unwrap(),
         draft
     );
     let state = call(
@@ -74,20 +89,22 @@ async fn concurrent_receipts_and_replays_survive_publication_and_token_rotation(
     )
     .await
     .unwrap();
-    assert_eq!(state["status"], "published");
-    assert_eq!(state["published_revision"], 2);
+    assert_eq!(state["status"], "previous");
+    assert_eq!(state["version_no"], 2);
+    assert_eq!(state["live_revision"], 1);
+    assert_eq!(state["activation_no"], 3);
     let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE item_id=$1")
         .bind(parse::<Uuid>(&page["page_id"]).unwrap())
         .fetch_one(&pg.runtime)
         .await
         .unwrap();
-    assert_eq!(audit_count, 3);
+    assert_eq!(audit_count, 5);
 }
 
 #[tokio::test]
 async fn receipt_hides_inaccessible_ancestors_after_grant_change() {
     let (pg, app, owner, _) = setup().await;
-    sqlx::query("UPDATE project_members SET role='contributor' WHERE project_id=$1")
+    sqlx::query("UPDATE project_members SET role='editor' WHERE project_id=$1")
         .bind(id(7))
         .execute(&pg.runtime)
         .await
@@ -102,35 +119,20 @@ async fn receipt_hides_inaccessible_ancestors_after_grant_change() {
     .execute(&pg.runtime)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,scopes,expires_at)
-        VALUES($1,$2,'agent','Contributor',sha256('author'::bytea),1,ARRAY['submit'],now()+interval '1 hour')")
-        .bind(id(55)).bind(id(2)).execute(&pg.runtime).await.unwrap();
-    sqlx::query("INSERT INTO credential_projects(credential_id,project_id) VALUES($1,$2)")
-        .bind(id(55))
-        .bind(id(7))
-        .execute(&pg.runtime)
-        .await
-        .unwrap();
-    let author = signed(&app, Some("author")).await;
+    let user = secondary(&app).await;
+    let author = token(&app, &user, id(7), &["submit"]).await;
     let mut req = create("Team notes");
     req["project_id"] = json!(id(7));
     req["parent_id"] = json!(id(81));
     let mut initial = call(&app, &author, "create_page", req.clone())
         .await
         .unwrap();
-    assert_eq!(initial["status"], "pending");
+    assert_eq!(initial["status"], "saved");
     assert_eq!(initial["project_id"], json!(id(7)));
     assert_eq!(initial["parent_id"], json!(id(81)));
-    call(
-        &app,
-        &owner,
-        "publish",
-        decision(&review(&app, &owner, &initial).await),
-    )
-    .await
-    .unwrap();
+    activate(&app, &owner, &initial, 1, 0).await;
     let page = parse::<Uuid>(&initial["page_id"]).unwrap();
-    sqlx::query("INSERT INTO item_grants(item_id,principal_id,role) VALUES($1,$2,'contributor')")
+    sqlx::query("INSERT INTO item_grants(item_id,principal_id,role) VALUES($1,$2,'editor')")
         .bind(page)
         .bind(author.user_id)
         .execute(&pg.runtime)

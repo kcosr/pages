@@ -33,7 +33,7 @@ LANGUAGE sql STABLE ROWS 8 SET search_path = pg_catalog, pg_temp AS $$
     SELECT g.group_id FROM admitted a CROSS JOIN external_groups g WHERE a.multi_user
 $$;
 
--- An unlisted page may have an eligible reviewer. Draft visibility and the
+-- An unlisted page may have an eligible editor. Draft visibility and the
 -- requested action remain separate checks in the service.
 CREATE FUNCTION item_role(person uuid, project uuid, item uuid) RETURNS integer
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
@@ -53,13 +53,34 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     )
     SELECT coalesce((SELECT CASE WHEN p.owner_id = person THEN 4
           WHEN NOT cfg.multi_user THEN 0
-          ELSE (SELECT max(CASE role WHEN 'viewer' THEN 1 WHEN 'contributor' THEN 2
-                                   WHEN 'manager' THEN 3 END) FROM permissions) END
+          ELSE (SELECT max(CASE role WHEN 'viewer' THEN 1 WHEN 'editor' THEN 3
+                                   WHEN 'owner' THEN 4 END) FROM permissions) END
         FROM pages.projects p CROSS JOIN pages.site cfg
         WHERE p.id = project AND p.suspended_at IS NULL AND (cfg.multi_user OR NOT p.shared)
           AND EXISTS (SELECT 1 FROM subjects WHERE id = person)
           AND (item IS NULL OR EXISTS (SELECT 1 FROM path WHERE parent_id IS NULL))), 0)
 $$;
+
+-- Return the nearest explicit override. Requiring a complete path also
+-- makes a moved, trashed or invalid target fail closed. Move checks compare
+-- configured policies even if the team ceiling currently masks a difference.
+CREATE FUNCTION effective_activation_policy(project uuid, item uuid, include_ceiling boolean DEFAULT true) RETURNS text
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    WITH RECURSIVE path AS (
+        SELECT id,parent_id,agent_activation,ARRAY[id] AS visited FROM pages.items
+        WHERE id=item AND project_id=project AND trash_id IS NULL
+        UNION ALL
+        SELECT i.id,i.parent_id,i.agent_activation,visited||i.id FROM path JOIN pages.items i ON i.id=path.parent_id
+        WHERE i.project_id=project AND i.trash_id IS NULL AND NOT (i.id=ANY(visited))
+    )
+    SELECT CASE WHEN (include_ceiling AND p.shared AND NOT s.allow_team_activation)
+          OR (item IS NOT NULL AND NOT EXISTS (SELECT FROM path WHERE parent_id IS NULL)) THEN 'human'
+        ELSE coalesce((SELECT agent_activation FROM path WHERE agent_activation<>'inherit'
+                       ORDER BY cardinality(visited) LIMIT 1),p.agent_activation) END
+    FROM pages.projects p CROSS JOIN pages.site s WHERE p.id=project AND p.suspended_at IS NULL
+$$;
+REVOKE EXECUTE ON FUNCTION effective_activation_policy(uuid,uuid,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION effective_activation_policy(uuid,uuid,boolean) TO pages_runtime, pages_maintenance;
 
 CREATE TABLE purge_confirmations (
     handle_hash hash32 PRIMARY KEY,
@@ -162,8 +183,8 @@ BEGIN
     END IF;
     person := pages.active_session(session_key, false);
     PERFORM FROM pages.projects WHERE id IN (src,dst) ORDER BY id FOR UPDATE;
-    IF (SELECT count(*) FROM pages.projects WHERE owner_id = person
-        AND suspended_at IS NULL AND id IN (src,dst)) <> 2 THEN
+    IF (SELECT count(*) FROM pages.projects p JOIN pages.project_owners o ON o.project_id=p.id
+        WHERE o.user_id=person AND p.suspended_at IS NULL AND p.id IN (src,dst)) <> 2 THEN
         RAISE EXCEPTION 'owners must match' USING ERRCODE = '42501';
     END IF;
     IF NOT EXISTS (SELECT FROM pages.projects WHERE id = src
@@ -183,7 +204,7 @@ BEGIN
     SELECT array_agg(id ORDER BY id) INTO affected FROM tree;
     PERFORM FROM pages.items WHERE id = ANY(affected) ORDER BY id FOR UPDATE;
     IF EXISTS (SELECT FROM pages.items WHERE id = ANY(affected) AND trash_id IS NOT NULL)
-       OR EXISTS (SELECT FROM pages.submissions WHERE page_id = ANY(affected) AND state IN ('working','pending'))
+       OR EXISTS (SELECT FROM pages.submissions WHERE page_id = ANY(affected) AND state IN ('working','saved'))
        OR EXISTS (SELECT FROM pages.uploads WHERE (target_page_id = ANY(affected) OR parent_id = ANY(affected))
                    AND consumed_by IS NULL AND expires_at > clock_timestamp()) THEN
         RAISE EXCEPTION 'unresolved trash, draft or upload in subtree' USING ERRCODE = '23514';
@@ -197,7 +218,7 @@ BEGIN
     DELETE FROM pages.recent_items WHERE item_id = ANY(affected);
     -- The same statement cascades the project key to restored batches and receipts.
     SET CONSTRAINTS ALL DEFERRED;
-    UPDATE pages.items SET project_id = dst,
+    UPDATE pages.items SET project_id = dst, agent_activation='inherit',
         parent_id = CASE WHEN id = root_item THEN new_parent ELSE parent_id END,
         version = version + 1, changed_at = clock_timestamp()
         WHERE id = ANY(affected);
@@ -238,9 +259,9 @@ BEGIN
         RAISE EXCEPTION 'empty trash disabled' USING ERRCODE = '42501';
     END IF;
     person := pages.active_session(session_key, true);
-    PERFORM FROM pages.projects WHERE id = project AND owner_id = person
+    PERFORM FROM pages.projects WHERE id = project
         AND tree_version = expected_tree AND suspended_at IS NULL FOR UPDATE;
-    IF NOT FOUND THEN
+    IF NOT FOUND OR NOT EXISTS (SELECT FROM pages.project_owners WHERE project_id=project AND user_id=person) THEN
         RAISE EXCEPTION 'unavailable purge target' USING ERRCODE = '23514';
     END IF;
     SELECT count(*), sha256(convert_to(string_agg(id::text, ',' ORDER BY id), 'UTF8'))
@@ -269,9 +290,9 @@ BEGIN
         RAISE EXCEPTION 'empty trash disabled' USING ERRCODE = '42501';
     END IF;
     person := pages.active_session(session_key, true);
-    SELECT tree_version INTO tree FROM pages.projects WHERE id = project AND owner_id = person
+    SELECT tree_version INTO tree FROM pages.projects WHERE id = project
         AND suspended_at IS NULL FOR UPDATE;
-    IF NOT FOUND THEN
+    IF NOT FOUND OR NOT EXISTS (SELECT FROM pages.project_owners WHERE project_id=project AND user_id=person) THEN
         RAISE EXCEPTION 'unavailable purge target' USING ERRCODE = '42501';
     END IF;
     PERFORM FROM pages.trash_batches WHERE project_id = project AND restored_at IS NULL
@@ -312,6 +333,7 @@ BEGIN
         WHERE item_id = ANY(affected);
     DELETE FROM pages.withdrawals WHERE package_id IN
         (SELECT id FROM pages.packages WHERE page_id = ANY(affected));
+    DELETE FROM pages.activations WHERE page_id = ANY(affected);
     DELETE FROM pages.publications WHERE page_id = ANY(affected);
     DELETE FROM pages.submissions WHERE page_id = ANY(affected);
     DELETE FROM pages.package_files WHERE package_id IN
@@ -338,7 +360,7 @@ ALTER FUNCTION expire_purge_confirmations(integer) OWNER TO pages_maintenance;
 ALTER FUNCTION prepare_purge(uuid, uuid, bigint, bytea) OWNER TO pages_maintenance;
 ALTER FUNCTION purge_trash(uuid, uuid, bytea) OWNER TO pages_maintenance;
 REVOKE CREATE ON SCHEMA pages FROM pages_maintenance;
-REVOKE EXECUTE ON FUNCTION guard_package(), decide_once(), effective_principals(uuid),
+REVOKE EXECUTE ON FUNCTION guard_package(), guard_version(), effective_principals(uuid),
     item_role(uuid,uuid,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION effective_principals(uuid) TO pages_maintenance;
 SET LOCAL ROLE pages_maintenance;
@@ -351,7 +373,7 @@ GRANT EXECUTE ON FUNCTION pin_blob(bytea), collect_blobs(integer),
 RESET ROLE;
 
 GRANT SELECT ON site, users, credentials, principals, local_members, entra_groups, entra_users,
-    entra_members, projects, items, page_heads, publications, withdrawals, submissions,
+    entra_members, projects, items, page_heads, publications, activations, withdrawals, submissions,
     receipts, trash_batches, package_files, packages, blobs, uploads, view_tickets,
     link_recipients, share_links, recent_items, page_text, item_grants TO pages_maintenance;
 -- Row locking requires UPDATE on at least one column.
@@ -360,27 +382,28 @@ GRANT UPDATE (id) ON users TO pages_maintenance;
 GRANT UPDATE (id) ON credentials TO pages_maintenance;
 GRANT UPDATE (digest) ON blobs TO pages_maintenance;
 GRANT UPDATE (tree_version,access_version) ON projects TO pages_maintenance;
-GRANT UPDATE (version,project_id,parent_id,changed_at) ON items TO pages_maintenance;
+GRANT UPDATE (version,project_id,parent_id,changed_at,agent_activation) ON items TO pages_maintenance;
 GRANT UPDATE (restored_at) ON trash_batches TO pages_maintenance;
 GRANT UPDATE (item_id,submission_id,result) ON receipts TO pages_maintenance;
 GRANT UPDATE (revoked_at) ON share_links TO pages_maintenance;
 GRANT SELECT, INSERT, DELETE, UPDATE (consumed_at) ON purge_confirmations TO pages_maintenance;
 GRANT DELETE ON view_tickets, link_recipients, share_links, recent_items, page_text, item_grants,
-    uploads, withdrawals, publications, submissions, package_files, packages, page_heads, items,
+    uploads, withdrawals, activations, publications, submissions, package_files, packages, page_heads, items,
     trash_batches, blobs TO pages_maintenance;
 
 GRANT USAGE ON SCHEMA pages TO pages_runtime;
+GRANT SELECT ON project_owners TO pages_runtime, pages_maintenance;
 GRANT USAGE, SELECT ON SEQUENCE observation_seq, audit_events_id_seq TO pages_runtime;
 GRANT EXECUTE ON FUNCTION effective_principals(uuid), item_role(uuid,uuid,uuid) TO pages_runtime;
 GRANT SELECT ON installed_schema, site TO pages_runtime;
-GRANT UPDATE (review_new,review_updates,public_links,allow_api_tokens,index_text,index_generation,
+GRANT UPDATE (allow_team_activation,public_links,allow_api_tokens,index_text,index_generation,
     allow_empty_trash,policy_version,access_version,tenant_id,client_id,microsoft_enabled,
     directory_enabled,jit_provisioning,flow_ttl_seconds,max_pending_flows,
     external_membership_ttl_seconds,directory_refresh_interval_seconds,directory_revision,
     directory_key_hash,directory_version) ON site TO pages_runtime;
 GRANT SELECT, INSERT ON principals, users, groups, entra_users, entra_groups, projects, items,
     trash_batches, credentials, page_heads, packages, blobs, package_files, submissions,
-    publications, withdrawals, share_links, link_recipients, receipts, audit_events,
+    publications, activations, withdrawals, share_links, link_recipients, receipts, audit_events,
     audit_project_impact TO pages_runtime;
 GRANT SELECT (id,expires_at), INSERT (id,project_id,requested_by,old_owner_id,new_owner_id,kind,reason,
     "authorization",owner_version,owner_security_version,new_owner_version,new_owner_security_version,
@@ -401,13 +424,13 @@ GRANT UPDATE (admission,blocked_at,directory_version,applied_seq,sign_in_after_s
     observed_at,valid_until,groups_complete,next_refresh_at,last_attempt_at,last_error_code,
     refresh_seq,refresh_lease_until) ON entra_users TO pages_runtime;
 GRANT UPDATE (allow_sign_in) ON entra_groups TO pages_runtime;
-GRANT UPDATE (owner_id,name,access_version,tree_version,suspended_at,suspension_reason)
+GRANT UPDATE (owner_id,agent_activation,name,access_version,tree_version,suspended_at,suspension_reason)
     ON projects TO pages_runtime;
-GRANT UPDATE (parent_id,title,title_key,listed,version,changed_at,trash_id) ON items TO pages_runtime;
+GRANT UPDATE (agent_activation,parent_id,title,title_key,listed,version,changed_at,trash_id) ON items TO pages_runtime;
 GRANT UPDATE (restored_at) ON trash_batches TO pages_runtime;
 GRANT UPDATE (last_used_at,revoked_at,revocation_reason,authenticated_at,csrf_hash)
     ON credentials TO pages_runtime;
-GRANT UPDATE (live_no) ON page_heads TO pages_runtime;
+GRANT UPDATE (live_no,activation_no) ON page_heads TO pages_runtime;
 GRANT UPDATE (sealed) ON packages TO pages_runtime;
-GRANT UPDATE (state,decided_by,decided_at,decision_note) ON submissions TO pages_runtime;
+GRANT UPDATE (state,version_no) ON submissions TO pages_runtime;
 GRANT UPDATE (revoked_at) ON share_links TO pages_runtime;

@@ -175,20 +175,21 @@ test('a late search response cannot replace results from the next debounced quer
   data.verify()
 })
 
-test('review shows signed lines and explicitly loads full inert source only on demand', async ({ page }) => {
+test('a version shows signed lines and explicitly loads full inert source only on demand', async ({ page }) => {
   const data = await install(page)
-  const source = '<script>document.title="Unexpected"</script>\n' + 'x'.repeat(8300) + '\nEnd of proposal'
+  const source = '<script>document.title="Unexpected"</script>\n' + 'x'.repeat(8300) + '\nEnd of version'
   const sha256 = createHash('sha256').update(source).digest('hex')
   let reads = 0
-  await page.route('**/api/v1/submissions/proposal/review', (route) =>
+  await page.route('**/api/v1/submissions/saved/version', (route) =>
     route.fulfill({
       json: {
         title: 'A draft',
         author: 'Ada',
-        status: 'pending',
+        status: 'saved',
         base_revision: 2,
         live_revision: 2,
-        submission_id: 'proposal',
+        submission_id: 'saved',
+        version_no: 3,
         page_id: 'guide',
         files: [
           {
@@ -205,34 +206,35 @@ test('review shows signed lines and explicitly loads full inert source only on d
       },
     }),
   )
-  await page.route('**/api/v1/submissions/proposal/files?*', (route) => {
+  await page.route('**/api/v1/submissions/saved/files?*', (route) => {
     reads++
     const params = new URL(route.request().url()).searchParams
     expect(params.get('path')).toBe('index.html')
     return route.fulfill({ json: { offset: 0, next_offset: null, data_base64: btoa(source), sha256 } })
   })
-  await page.goto(origin + '/review/proposal')
+  await page.goto(origin + '/versions/saved')
   await page.locator('summary').click()
   await expect(page.getByText(/This comparison is truncated/)).toBeVisible()
   await expect(page.locator('.diff .minus')).toContainText('− A line removed')
   await expect(page.locator('.diff .plus').first()).toContainText('+ <script>')
   expect(reads).toBe(0)
-  await page.getByRole('button', { name: 'Read full proposed file' }).click()
-  await expect(page.getByLabel('Full proposed file')).toContainText('End of proposal')
+  await page.getByRole('button', { name: 'Read full version file' }).click()
+  await expect(page.getByLabel('Full version file')).toContainText('End of version')
   await expect(page).not.toHaveTitle('Unexpected')
   expect(reads).toBe(1)
   data.verify()
 })
 
-test('rejected unpublished page uses owner trash confirmation and its current version', async ({ page }) => {
+test('discarded inactive page uses owner trash confirmation and its current version', async ({ page }) => {
   const data = await install(page)
-  await page.route('**/api/v1/submissions/rejected/review', (route) =>
+  await page.route('**/api/v1/submissions/discarded/version', (route) =>
     route.fulfill({
       json: {
         page_id: 'guide',
         project_id: 'project',
-        status: 'rejected',
-        title: 'Never published',
+        status: 'discarded',
+        version_no: 1,
+        title: 'Never active',
         live_revision: null,
         base_revision: null,
         expected_version: 17,
@@ -241,7 +243,7 @@ test('rejected unpublished page uses owner trash confirmation and its current ve
       },
     }),
   )
-  await page.goto(origin + '/review/rejected')
+  await page.goto(origin + '/versions/discarded')
   await page.getByRole('button', { name: 'Move to Trash' }).click()
   await page.getByRole('button', { name: 'Review changes' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash' }).click()
@@ -253,7 +255,9 @@ test('rejected unpublished page uses owner trash confirmation and its current ve
   data.verify()
 })
 
-test('a withdrawn head offers older restoration and never reads the blocked source', async ({ page }) => {
+test('a withdrawn head offers activating an older version and never reads the blocked source', async ({
+  page,
+}) => {
   const data = await install(page)
   await page.route('**/api/v1/pages/guide', (route) =>
     route.fulfill({
@@ -265,16 +269,16 @@ test('a withdrawn head offers older restoration and never reads the blocked sour
         live_withdrawn: true,
         project_id: 'project',
         path: [],
-        allowed_actions: ['history', 'review', 'submit'],
+        allowed_actions: ['history', 'activate', 'submit'],
       },
     }),
   )
-  await page.route('**/api/v1/pages/guide/revisions*', (route) =>
+  await page.route('**/api/v1/pages/guide/versions*', (route) =>
     route.fulfill({
       json: {
         items: [
-          { revision: 2, withdrawn: true },
-          { revision: 1, withdrawn: false },
+          { revision: 2, withdrawn: true, status: 'active', submission_id: 'two', live_revision: 2 },
+          { revision: 1, withdrawn: false, status: 'previous', submission_id: 'one', live_revision: 2 },
         ],
         next_cursor: null,
       },
@@ -282,8 +286,8 @@ test('a withdrawn head offers older restoration and never reads the blocked sour
   )
   await page.goto(origin + '/p/guide')
   await expect(page.getByRole('heading', { name: 'Page withdrawn' })).toBeVisible()
-  await page.getByLabel('Revision history').click()
-  await expect(page.getByRole('button', { name: 'Restore' })).toBeVisible()
+  await page.getByLabel('Version history').click()
+  await expect(page.getByRole('button', { name: 'Activate', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Compare' })).toHaveCount(0)
   expect(data.requests.some((r) => r.path === '/views' || r.path.endsWith('/files'))).toBe(false)
   data.verify()
@@ -335,7 +339,7 @@ test('page operations wait for refreshed version metadata', async ({ page }) => 
   await actions.click()
   await page.getByRole('button', { name: 'Move to Trash' }).click()
   await page.getByRole('button', { name: 'Review changes' }).click()
-  await expect(page.getByText(/3 revisions/)).toBeVisible()
+  await expect(page.getByText(/3 versions/)).toBeVisible()
   expect(data.requests.find((r) => r.path.endsWith('/trash-preview'))?.body).toMatchObject({
     expected_version: 12,
   })
@@ -507,6 +511,7 @@ test('saving a stale working draft compares all three sources and keeps choices 
     warnings: [],
     manifest_hash: 'old',
     base_revision: 2,
+    base_activation: 2,
   }
   await page.route('**/api/v1/editor/drafts/private', (route) =>
     route.fulfill({ json: { ...draft, files: manifest(saved) } }),
@@ -546,14 +551,14 @@ test('saving a stale working draft compares all three sources and keeps choices 
   // The original save reads all files. Simulate an outage only after the conflict.
   broken = false
   await page.getByRole('button', { name: 'Save draft' }).click()
-  const dialog = page.getByRole('dialog', { name: 'The live version changed' })
+  const dialog = page.getByRole('dialog', { name: 'The active version changed' })
   await expect(dialog).toBeVisible()
   broken = true
   const indexRow = dialog.getByRole('group', { name: 'index.html' })
   for (const [side, body] of [
     ['Base v2', 'Base release'],
     ['Mine', mine],
-    ['Live v3', 'Latest release'],
+    ['Active v3', 'Latest release'],
   ] as const) {
     await indexRow.getByRole('button', { name: 'Read full ' + side + ' · index.html' }).click()
     await expect(indexRow.getByLabel('Full ' + side + ' · index.html')).toHaveText(body)
@@ -561,10 +566,10 @@ test('saving a stale working draft compares all three sources and keeps choices 
   await expect(page).not.toHaveTitle('This must stay inert')
   await indexRow.getByLabel('Keep mine').check()
   await dialog.getByRole('group', { name: 'only-mine.csv' }).getByLabel('Keep mine').check()
-  await dialog.getByRole('group', { name: 'gone.txt' }).getByLabel('Use live · remove file').check()
+  await dialog.getByRole('group', { name: 'gone.txt' }).getByLabel('Use active · remove file').check()
   const commit = dialog.getByRole('button', { name: 'Save fresh draft' })
   await expect(commit).toBeDisabled()
-  await dialog.getByRole('group', { name: 'added.txt' }).getByLabel('Keep live').check()
+  await dialog.getByRole('group', { name: 'added.txt' }).getByLabel('Keep active').check()
   await commit.click()
   await expect(dialog.getByRole('alert')).toContainText('Could not read the file.')
   expect(writes).toHaveLength(1)
@@ -574,6 +579,7 @@ test('saving a stale working draft compares all three sources and keeps choices 
   expect(writes[1]).toMatchObject({
     page_id: 'guide',
     expected_revision: 3,
+    expected_activation: 5,
     replaces_submission_id: 'private',
     files: [
       { path: 'added.txt', data_base64: btoa(latest['added.txt']) },
@@ -629,7 +635,7 @@ test('distinct URLs sharing a data key revalidate without refetching projects', 
   await expect.poll(() => data.requests.filter((r) => r.path === '/items').length).toBeGreaterThan(itemsBefore)
   expect(data.requests.filter((r) => r.path === '/projects').length).toBe(projectsBefore)
 
-  await page.route('**/api/v1/pages/guide/revisions*', (route) =>
+  await page.route('**/api/v1/pages/guide/versions*', (route) =>
     route.fulfill({
       json: {
         items: [
@@ -641,7 +647,7 @@ test('distinct URLs sharing a data key revalidate without refetching projects', 
     }),
   )
   await page.goto(origin + '/p/guide/history/2')
-  await expect(page.getByText('Viewing revision 2')).toBeVisible()
+  await expect(page.getByText('Viewing version 2')).toBeVisible()
   const pageReadsBefore = data.requests.filter((r) => r.path === '/pages/guide').length
   await page.getByRole('button', { name: 'Back to current' }).click()
   await expect(page).toHaveURL(origin + '/p/guide')
@@ -701,7 +707,7 @@ test('revocation clears stale sidebar items and focus refreshes library routes',
     return route.fallback()
   })
   await sidebar.getByRole('button', { name: 'Field guides', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('Folder unavailable')
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Folder unavailable')
   await expect(sidebar.getByText('Field guides')).toHaveCount(0)
   await expect(sidebar.getByText('Through Webb’s eyes')).toHaveCount(0)
 
@@ -773,5 +779,82 @@ test('focus refreshes standalone search results and sidebar after revocation', a
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(main.getByText('Through Webb’s eyes')).toHaveCount(0)
   await expect(sidebar.getByText('Field guides')).toHaveCount(0)
+  data.verify()
+})
+
+test('owner changes guard the last owner, show self-demotion and save the complete membership once', async ({
+  page,
+}) => {
+  const data = await install(page, { team: true })
+  const project = {
+    id: 'north',
+    kind: 'shared',
+    name: 'North',
+    role: 'owner',
+    owner_id: 'ada',
+    access_version: 2,
+    allowed_actions: ['manage_members'],
+  }
+  const grants = [
+    { principal_id: 'ada', display_name: 'Ada', kind: 'user', role: 'owner', disabled: false },
+    { principal_id: 'bea', display_name: 'Bea', kind: 'user', role: 'editor', disabled: false },
+    { principal_id: 'group', display_name: 'Space club', kind: 'group', role: 'viewer', disabled: false },
+  ]
+  const writes: unknown[] = []
+  await page.route('**/api/v1/items?project_id=north', (r) =>
+    r.fulfill({ json: { items: [], next_cursor: null, project, folder: null, path: [] } }),
+  )
+  await page.route('**/api/v1/projects/north/members', (r) => {
+    if (r.request().method() === 'PUT') {
+      writes.push(r.request().postDataJSON())
+    }
+    return r.fulfill({ json: { access_version: 2, grants, inherited: [] } })
+  })
+  await page.setViewportSize({ width: 380, height: 610 })
+  await page.goto(origin + '/projects/north')
+  await page.getByRole('main').getByRole('button', { name: 'Members' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel('Role for Space club').locator('option')).toHaveText(['Viewer', 'Editor'])
+  await dialog.getByLabel('Role for Ada').selectOption('editor')
+  await expect(dialog.getByRole('alert')).toContainText('at least one active owner')
+  const save = dialog.getByRole('button', { name: 'Save access' })
+  await expect(save).toBeDisabled()
+  await dialog.getByLabel('Role for Bea').selectOption('owner')
+  await save.click()
+  await expect(dialog).toContainText('You will lose owner access')
+  await expect(dialog).toContainText('Bea')
+  expect(writes).toEqual([])
+  await dialog.getByRole('button', { name: 'Back' }).click()
+  await save.click()
+  await dialog.getByRole('button', { name: 'Save owner changes' }).click()
+  await expect(page).toHaveURL(origin + '/')
+  expect(writes).toEqual([
+    {
+      operation_id: expect.any(String),
+      access_version: 2,
+      grants: [
+        { principal_id: 'ada', role: 'editor' },
+        { principal_id: 'bea', role: 'owner' },
+        { principal_id: 'group', role: 'viewer' },
+      ],
+    },
+  ])
+  data.verify()
+})
+
+test('direct grants cannot make someone a project owner', async ({ page }) => {
+  const data = await install(page, { team: true })
+  await page.route('**/api/v1/items/guide/grants', (r) =>
+    r.fulfill({
+      json: {
+        access_version: 2,
+        inherited: [],
+        grants: [{ principal_id: 'bea', display_name: 'Bea', kind: 'user', role: 'editor', disabled: false }],
+      },
+    }),
+  )
+  await page.goto(origin + '/p/guide')
+  await page.getByRole('button', { name: 'Share', exact: true }).click()
+  await expect(page.getByLabel('Role for Bea').locator('option')).toHaveText(['Viewer', 'Editor'])
   data.verify()
 })

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalized, sorted, encode, base64, decode, validate, digest, pack } from '../src/review/files.ts'
+import { normalized, sorted, encode, base64, decode, validate, digest, pack } from '../src/versions/files.ts'
 
 test('reject ambiguous paths and validate the complete manifest', () => {
   const good = { path: 'index.html', size: 1 }

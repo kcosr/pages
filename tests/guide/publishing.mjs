@@ -10,7 +10,7 @@ const guideDirectory = fileURLToPath(new URL('../fixtures/field-guide/', import.
 const run = promisify(execFile)
 
 async function signIn(page, env) {
-  const args = ['login', '--scope', 'browse,submit,publish', '--no-browser', '--json']
+  const args = ['login', '--scope', 'browse,source,submit,activate', '--no-browser', '--json']
   const runLogin = run(process.env.PAGES_BINARY, args, { env, timeout: 30000 })
   // Never put a failed login's stderr or authorization URL in a test report.
   const completed = runLogin.then(
@@ -59,8 +59,9 @@ export async function capture({ page, project, folder, figure, origin, api }) {
   )
   await button('Save draft').click()
   await page.getByRole('status').filter({ hasText: 'Private draft saved' }).waitFor()
-  await button('Request review').click()
-  await figure(page, 'publishing/submit', [page.getByRole('dialog').locator('.actions')])
+  await button('Save and activate').click()
+  const dialog = page.getByRole('dialog')
+  await figure(page, 'publishing/activate', [dialog.getByRole('button', { name: 'Save and activate' })])
   await button('Cancel').click()
   await button('Discard draft').click()
   await page.getByRole('dialog').getByRole('button', { name: 'Discard draft' }).click()
@@ -75,30 +76,80 @@ export async function capture({ page, project, folder, figure, origin, api }) {
     const { stdout } = await run(process.env.PAGES_BINARY, [...args, '--json'], { env })
     return JSON.parse(stdout)
   }
-  const published = await cli('publish', guideDirectory, '--name', 'Night sky atlas', '--parent', folder)
-  assert.equal(published.status, 'published')
+  const first = await cli('create-page', guideDirectory, '--name', 'Night sky atlas', '--parent', folder)
+  assert.equal(first.status, 'saved')
+  assert.equal(first.live_revision, null)
+  assert.equal(first.activation_no, 0)
+  const pageId = first.page_id
+  const activate = (version, previous) =>
+    cli(
+      'activate-version',
+      '--page',
+      pageId,
+      '--version',
+      String(version),
+      '--expected-activation',
+      String(previous),
+    )
+  // Even an activated scope needs permission at the destination.
+  await assert.rejects(activate(1, 0), (e) => /activation_denied/.test(e.stdout + e.stderr))
+  await page.goto(first.version_url)
+  await button('Activate').click()
+  await button('Activate v1').click()
+  await page.frameLocator('iframe').locator('main[data-ready="true"]').waitFor()
+  assert.equal((await cli('get', '--page', pageId)).live_no, 1)
   const next = join(process.env.PAGES_FIXTURE_TMP, 'observer')
   await cp(guideDirectory, next, { recursive: true })
   const html = join(next, 'index.html')
   await writeFile(html, (await readFile(html, 'utf8')).replace('The night sky', 'A guide to the night sky'))
-  const proposal = await cli(
-    'publish',
+  const second = await cli(
+    'create-version',
     next,
     '--page',
-    published.page_id,
-    '--expected-revision',
+    pageId,
+    '--expected-active-version',
     '1',
     '--message',
-    'Review the calculator before the next observing session',
+    'Update the calculator heading for the next observing session',
   )
-  assert.equal(proposal.status, 'pending')
-  assert.deepEqual(await cli('receipt', '--operation', proposal.operation_id), proposal)
-  await page.goto(proposal.review_url)
-  await figure(page, 'publishing/receipt', [
-    page.getByText('pending', { exact: true }),
-    page.getByText(/Based on v1/).locator('..'),
-    page.locator('.review-audience'),
-  ])
+  assert.equal(second.status, 'saved')
+  assert.equal(second.live_revision, 1)
+  assert.equal(second.version_no, 2)
+  const versions = await cli('list-versions', '--page', pageId)
+  assert.deepEqual(
+    versions.items.map((v) => v.revision),
+    [2, 1],
+  )
+  assert.equal(versions.items[0].activation_no, 1)
+  await page.goto(second.version_url)
+  await figure(
+    page,
+    'publishing/receipt',
+    [
+      page.getByText('Inactive', { exact: true }),
+      page.getByText(/Based on v1/).locator('..'),
+      page.locator('.version-audience'),
+    ],
+    ['right', 'left', 'left'],
+  )
+  await page.goto('/folders/' + folder)
+  await button('Folder actions').click()
+  await button('Agent activation').click()
+  await dialog.getByLabel('Agent activation policy').selectOption('allow')
+  await figure(page, 'publishing/policy', [dialog.getByLabel('Agent activation policy'), button('Save policy')])
+  await button('Save policy').click()
+  await dialog.waitFor({ state: 'hidden' })
+  const active = await activate(2, versions.items[0].activation_no)
+  assert.equal(active.status, 'active')
+  assert.equal(active.live_revision, 2)
+  assert.equal(active.activation_no, 2)
+  await page.goto(active.viewer_url)
+  await page.frameLocator('iframe').getByRole('heading', { name: 'A guide to the night sky' }).waitFor()
+  assert.deepEqual(await cli('receipt', '--operation', second.operation_id), second)
+  assert.equal((await cli('status', '--submission', second.submission_id)).status, 'active')
+  const later = await cli('create-version', guideDirectory, '--page', pageId, '--expected-active-version', '2')
+  assert.equal(later.status, 'saved')
   assert.equal((await cli('logout')).logged_in, false)
-  assert.equal((await api('/submissions/' + proposal.submission_id + '/review')).can_publish, true)
+  assert.equal((await api('/submissions/' + later.submission_id + '/version')).can_activate, true)
+  assert.equal((await api('/pages/' + pageId)).live_no, 2)
 }

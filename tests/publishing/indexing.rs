@@ -1,11 +1,9 @@
 use super::*;
 
 #[tokio::test]
-async fn backfill_discards_stale_generation_and_changed_live_revision() {
-    let (_pg, app, _owner, agent) = setup().await;
-    let page = call(&app, &agent, "create_page", create("Index race"))
-        .await
-        .unwrap();
+async fn backfill_discards_stale_generation_and_changed_active_version() {
+    let (pg, app, owner, agent) = setup().await;
+    let page = active_page(&app, &agent, &owner, create("Index race")).await;
     let page_id: Uuid = parse(&page["page_id"]).unwrap();
     let catch_up = || {
         let pool = app.pool.clone();
@@ -33,7 +31,7 @@ async fn backfill_discards_stale_generation_and_changed_live_revision() {
     sqlx::raw_sql(
         "UPDATE site SET index_text=false,index_generation=index_generation+1;
        DELETE FROM page_text;
-       UPDATE site SET index_text=true,index_generation=index_generation+1,review_updates=false",
+       UPDATE site SET index_text=true,index_generation=index_generation+1",
     )
     .execute(&mut *config)
     .await
@@ -53,31 +51,34 @@ async fn backfill_discards_stale_generation_and_changed_live_revision() {
         .execute(&app.pool)
         .await
         .unwrap();
-    // Stop a direct publication immediately after it takes the page lock.
-    // The catch-up job extracts the old bytes and then waits on that lock.
-    let mut gate = app.pool.begin().await.unwrap();
-    let pid: i32 = sqlx::query_scalar(
-        "SELECT pg_backend_pid(),pg_advisory_xact_lock(hashtextextended($1,33))",
+    call(
+        &app,
+        &agent,
+        "create_version",
+        update(&page, Some(1), "<p>Fresh publication</p>"),
     )
-    .bind(id(6).to_string())
-    .fetch_one(&mut *gate)
     .await
     .unwrap();
+    // Block the activation log write after it has locked the page. Backfill
+    // can still see the earlier active version until the transaction commits.
+    let mut gate = pg.owner.begin().await.unwrap();
+    sqlx::query("LOCK TABLE activations IN SHARE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
     let copy = app.clone();
     let publication = tokio::spawn(async move {
-        call(
-            &copy,
-            &agent,
-            "update_page",
-            update(&page, Some(1), "<p>Fresh publication</p>"),
-        )
-        .await
+        call(&copy, &owner, "activate_version", activation(&page, 2, 1)).await
     });
     let writer = wait_until_blocked(&app, pid).await;
     let old = catch_up();
     wait_until_blocked(&app, writer).await;
     gate.commit().await.unwrap();
-    assert_eq!(publication.await.unwrap().unwrap()["published_revision"], 2);
+    assert_eq!(publication.await.unwrap().unwrap()["live_revision"], 2);
     old.await.unwrap().unwrap();
     let row: (i64, String) =
         sqlx::query_as("SELECT revision_no,body FROM page_text WHERE page_id=$1")
@@ -94,7 +95,7 @@ async fn unicode_body_and_retryable_failures_do_not_block_later_pages() {
     let mut request = create("A folded article");
     let original = "Straße Σίγμα τέλος Cafe\u{301}";
     request["files"] = files(&format!("<p>{original}</p>"));
-    let page = call(&app, &agent, "create_page", request).await.unwrap();
+    let page = active_page(&app, &agent, &owner, request).await;
     let page_id: Uuid = parse(&page["page_id"]).unwrap();
     let read = || {
         sqlx::query_as::<_, (String, String)>("SELECT body,folded FROM page_text WHERE page_id=$1")

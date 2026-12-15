@@ -2,6 +2,10 @@
 
 [Repeat the checks](docs/reference/verification.md) · [Install](docs/operators/installation.md) · [User guide](docs/guide/start.md) · [Performance](docs/reference/performance.md)
 
+## Current version model
+
+The versions workstream replaces the original publishing workflow, roles and permissions in the historical record below. Start with the [current design](DESIGN.md#versions-and-activation), [annotated walkthrough](docs/guide/versions.md) and [agent reference](docs/reference/agents.md). The pre-release migrations changed in place. Use a fresh database for this version and preserve earlier databases separately. Earlier release results describe only their recorded commits.
+
 ## Delivery structure
 
 The implementation builds on design commit `550f0cec4e94ec548f45dee1772c6e812fb628cf`. The original 16 milestones culminated in `9935ed1ef8f558b2913aa8f49aec431187a90ab9`. Both reviewers signed off on that build. The [OAuth work](docs/operators/oauth.md) replaces the original milestone 12 and updates administration, identity, publishing, testing and documentation. Use a fresh database for this pre-release baseline. The migration runner rejects earlier development databases with different checksums.
@@ -82,11 +86,11 @@ The later audits requested explicit regression evidence. The following additions
 - **Directory and links.** The picker requires ownership of a specific item or shared project. Only administrators can query without such a target. Because even a new user can own a personal item, PostgreSQL limits lookups across replicas to 30 per session per minute and 120 per person per ten minutes. [The sharing tests](tests/sharing.rs) exercise these limits. The live personal and team browser tests inspected request URLs, queries, referrers and sanitized server output for link secrets. An issued document and its JSON asset loaded before revocation and were denied afterward. Both tests passed. The independent UI reader also exercised the same published address with a second account, including revoked access and mobile recovery.
 - **Playback.** Chromium, Firefox and Linux WebKit verified PCM audio and a synthetic VP8 WebM. The test inspected decoded frames across seeks. WebKit buffered these small files with status 200, while Chromium and Firefox issued ranges during native playback. Explicit range reads returned 206 with the expected bytes and Content-Range in all three.
 - **Search and identity freshness.** Added out-of-order browser response delivery and changes to group membership while paging. The signed Microsoft worker fixture starts in single-user mode with its provider supplied by the harness, then observes team and Graph enablement and refreshes the account. In an installation, restart replicas with their protected Microsoft files before enabling Microsoft sign-in.
-- **Visual review.** Agents inspected all 105 current images and 258 markers. No unmasked credential or clipped control was found. The repeat capture flagged 67 images with changed pixels. See [the comparison report](docs/reference/guide-review.md) for the list. The [reader exercise](web/test/reader.mjs) uses two signed-in accounts and a phone-width display. A human walkthrough and visual approval remain open.
+- **Visual review.** Agents inspected all 105 images from that build and 258 markers. No unmasked credential or clipped control was found. The repeat capture flagged 67 images with changed pixels. The historical comparison is in the OAuth delivery commit. The [reader exercise](web/test/reader.mjs) uses two signed-in accounts and a phone-width display. A human walkthrough and visual approval remain open.
 
 ### Final review corrections
 
-The administration page reports build identity, database readiness and Microsoft state. The [error reference](docs/reference/errors.md) covers HTTP, MCP, CLI and authorization. The [UI evaluation](design/reuse.md) records the reasoning behind the current controls. The [guide](docs/guide/review.md) describes who can publish a submission and how a private working draft differs from a pending proposal.
+The administration page reports build identity, database readiness and Microsoft state. The [error reference](docs/reference/errors.md) covers HTTP, MCP, CLI and authorization. The [UI evaluation](design/reuse.md) records the reasoning behind the current controls. The [guide](docs/guide/versions.md) describes who can publish a submission and how a private working draft differs from a pending proposal.
 
 ### OAuth review corrections
 

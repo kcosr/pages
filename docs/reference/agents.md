@@ -1,12 +1,14 @@
 # Pages for agents
 
-The CLI, REST and MCP use the same project permissions, publication policy and operation receipts. Start with [Authorize an app](../guide/oauth.md) or the [publishing walkthrough](../guide/publishing.md). Human decisions, sharing, destructive actions and administration stay in the browser. See [error codes and recovery](errors.md) if an operation fails or loses its response.
+**Saving and activating are separate operations.** `create_page` saves the first numbered version. `create_version` saves another complete package under the same page ID. Neither changes what readers see. Give the person who requested the work the returned `version_url`. An authorized agent can make a separate `activate_version` call when the person wants the version to go live.
+
+Start with [Authorize an app](../guide/oauth.md), [Create a page from a file or folder](../guide/publishing.md) or the [Webb example](example.md). The CLI, REST and MCP use the same versions, permissions and operation receipts.
 
 ## Connect
 
 ### Sign in with the CLI
 
-Set the management origin with no path or trailing slash. Use HTTPS outside local development. The pre-registered **Pages CLI** client opens your browser. Check the site and account, select the projects and approve the requested permissions.
+Set the management origin without an API path. Use HTTPS outside loopback. The built-in **Pages CLI** opens a browser. Check the site and account, select the projects the CLI needs and approve the requested permissions.
 
 ```sh
 export PAGES_URL=https://pages.example.org
@@ -14,32 +16,38 @@ pages login
 pages projects --json
 ```
 
-The default `browse,submit` permissions let an agent find a destination and submit a draft. Request other permissions explicitly. For example, `pages login --scope browse,submit,publish` also requests immediate publication where policy allows. Repeat `--scope` or separate names with commas. Include each scope once. Use only what the task needs. See the [scope table](../operators/oauth.md#choose-scopes).
+The default `browse,submit` scopes let the CLI find a destination, save versions and check their status. For a workflow that also reads source and activates versions, sign in **before saving** with `pages login --scope browse,source,submit,activate`. List the complete scope set once or repeat `--scope` with distinct names. See the [scope table](../operators/oauth.md#choose-scopes).
 
-The CLI prints the authorization URL to stderr. Use `--no-browser` to open it yourself on the machine running the CLI. Leave that command running and finish within five minutes. The browser must reach the temporary callback on `127.0.0.1`. Keep authorization links and credentials out of chats, logs and packages.
+The CLI prints the authorization URL on stderr. Use `--no-browser` to open it yourself on the machine running the CLI. Leave the command running and finish within five minutes. The browser must reach the temporary callback on `127.0.0.1`. Keep authorization links and credentials out of chats, logs and packages.
 
-A new `pages login` requests revocation of the previous grant after you approve the new one. Finish active uploads before changing accounts or permissions. Run `pages logout` to revoke the current CLI grant and clear the saved login for this origin. Logout leaves pending submissions available for review. If the site is unreachable, retry logout when it recovers. The [Disconnect app action](../operators/oauth.md#revoke-and-recover) also blocks publication of pending submissions from that connection. Signing out of the web UI ends the browser session separately.
+Each `pages login` creates a new grant. After approval the CLI requests revocation of the prior grant for this origin. Finish uploads and any intended activation first. A replacement login cannot activate a version saved by the previous grant. An ordinary token refresh preserves the connection.
+
+Run `pages logout` to revoke the current CLI grant and clear its local credentials. If the site is unreachable, the CLI keeps the saved login so you can retry logout. An editor can still activate the saved versions in Pages. [Disconnect app](../operators/oauth.md#revoke-and-recover) is a security action that blocks first activation of versions saved through that connection. Browser sign-out ends the web session separately.
 
 ### CLI settings
+
+Pass a TOML file with `--profile` or `PAGES_PROFILE`. For example, replace this project UUID or omit it to default to **My pages**.
 
 ```toml
 url = "https://pages.example.org"
 project = "b1486c6f-4175-472c-9874-d504dc6d7356"
 ```
 
-Pass this TOML file with `--profile` or `PAGES_PROFILE`. The origin comes from `--url`, then `PAGES_URL`, then the profile. Change the example project UUID or omit it to default to **My pages**. An explicit project must still be in the authorized selection.
+The origin comes from `--url`, then `PAGES_URL`, then the profile. An explicit `--project` takes priority over the profile project. The connection must include that project. Use `--json` to print one result on stdout and send progress and errors to stderr. A successful default login can return `{"logged_in":true,"origin":"https://pages.example.org","scope":"browse submit"}`.
 
-Login credentials are stored per origin in `$XDG_STATE_HOME/pages/oauth` or `$HOME/.local/state/pages/oauth`. Keep this directory private. The CLI stores its credentials in a private file named by the origin’s SHA-256 digest. It refreshes the access token on the next command when 30 seconds or less remain. An interrupted refresh can require a new login. Use `--json` to print one result on stdout and send progress and diagnostics to stderr. For example, `pages login --json` can return `{"logged_in":true,"origin":"https://pages.example.org","scope":"browse submit"}`.
+The CLI stores one credential file per origin under `$XDG_STATE_HOME/pages/oauth` or `$HOME/.local/state/pages/oauth`. The filename uses the origin’s SHA-256 digest. Keep this directory private. The CLI locks and atomically replaces the saved credentials during refresh. It refreshes at command start when 30 seconds or less remain. After a refused connection or an explicit rate limit, wait and rerun the command. An interrupted refresh with an unknown outcome requires a new login.
 
-**Personal API tokens** are off by default. If your administrator allows them, [issue a scoped API token](../guide/accounts.md). Select a private file with `--token-file`, `PAGES_TOKEN_FILE` or the profile's `token_file` setting. Use a regular file with mode 0600. The CLI can also receive `PAGES_TOKEN` from a secret store. Configure one source. An explicit API token takes precedence over saved OAuth credentials. Remove API token settings before using `login` or `logout`.
+**Personal API tokens** are off by default. If your administrator allows them, [issue a scoped token](../guide/accounts.md#create-a-manual-api-token). Select a private regular file with `--token-file`, `PAGES_TOKEN_FILE` or the profile’s `token_file` setting. Use mode 0600. Alternatively supply `PAGES_TOKEN` from a secret store. An explicit token overrides stored OAuth credentials. The CLI rejects `PAGES_TOKEN` together with a token file. Remove token settings before using `login` or `logout`.
 
 ### Connect another client
 
-Ask the administrator to [register the client](../operators/oauth.md). Use the management origin as the issuer. For REST request the full resource URL ending in `/api/v1`. For MCP request the resource ending in `/mcp`. Follow [discovery and authorization](../operators/oauth.md#authorize-a-client), then send the access token in the `Authorization` header on each request. Keep browser cookies out of agent requests.
+Ask an administrator to [register the client](../operators/oauth.md#register-a-client). Use the management origin as the issuer. Request the full resource URL ending in `/api/v1` for REST or `/mcp` for MCP. Follow [discovery and authorization](../operators/oauth.md#authorize-a-client). Send the resource’s access token in the `Authorization` header on each request. Keep browser cookies out of agent requests.
+
+Two OAuth grants for the same account and client are separate credentials, even if both select the same project. An MCP grant cannot activate a version created with a separate REST grant.
 
 ## Operation map
 
-Prefix every HTTP path below with `/api/v1`. Put IDs shown in braces in the URL. Send remaining GET fields as query parameters and other fields as UTF-8 JSON. MCP takes the complete argument object including path variables. Every POST requires a fresh UUID in `operation_id`. PUT identifies the chunk by upload ID and index. Use `pages contracts` for the installed operation inventory. The [reviewed catalog](../../tests/mcp-fixtures/agent-contracts.json) includes JSON Schemas, scopes, credential classes, role requirements and retry rules.
+Prefix HTTP paths in this table with `/api/v1`. Substitute path parameters in braces. Send remaining GET fields as query parameters and other fields as UTF-8 JSON. MCP takes the complete argument object including path variables. Each POST below needs a fresh UUID in `operation_id`. A chunk PUT uses its upload ID and index. Run `pages contracts` for the installed inventory. The [agent catalog](../../tests/mcp-fixtures/agent-contracts.json) includes JSON Schemas, scopes, credential classes, minimum roles and retry rules.
 
 | CLI after `pages` | MCP tool | HTTP | Scope |
 | --- | --- | --- | --- |
@@ -47,50 +55,86 @@ Prefix every HTTP path below with `/api/v1`. Put IDs shown in braces in the URL.
 | `list` | `list_items` | `GET /items` | browse |
 | `search QUERY` | `search_pages` | `GET /search` | browse |
 | `get --page ID` | `get_page` | `GET /pages/{page_id}` | browse |
-| `history --page ID` | `list_revisions` | `GET /pages/{page_id}/revisions` | source |
-| `files --page ID --revision N` | `read_page_files` | `GET /pages/{page_id}/files` | source |
+| `list-versions --page ID` | `list_versions` | `GET /pages/{page_id}/versions` | source |
+| `files --page ID --version N` | `read_page_files` | `GET /pages/{page_id}/files?revision=N` | source |
 | `folder create --name TITLE` | `create_folder` | `POST /folders` | organize |
-| `publish PATH --name TITLE` | `create_page` | `POST /pages` | submit |
-| `publish PATH --page ID --expected-revision N` | `update_page` | `POST /pages/{page_id}/submissions` | submit |
-| `restore --page ID --revision N --expected-revision M` | `restore_revision` | `POST /pages/{page_id}/restores` | source and submit |
+| `create-page PATH --name TITLE` | `create_page` | `POST /pages` | submit |
+| `create-version PATH --page ID --expected-active-version N` | `create_version` | `POST /pages/{page_id}/versions` | submit |
+| `activate-version --page ID --version N --expected-activation K` | `activate_version` | `POST /pages/{page_id}/activations` | activate, which requires submit |
 | `status --submission ID` | `get_submission` | `GET /submissions/{submission_id}` | submit |
 | `receipt --operation ID` | `get_operation` | `GET /operations/{operation_id}` | submit or organize, plus current rights to the original action |
-| Automatic upload reservation | `start_upload` | `POST /uploads` | submit |
-| Automatic resume check | `get_upload` | `GET /uploads/{upload_id}` | submit |
+| Automatic reservation | `start_upload` | `POST /uploads` | submit |
+| Automatic progress check | `get_upload` | `GET /uploads/{upload_id}` | submit |
 | MCP or REST chunk transfer | `put_upload_chunk` | `PUT /uploads/{upload_id}/chunks/{index}` | submit |
 | Automatic verification | `seal_upload` | `POST /uploads/{upload_id}/seal` | submit |
 
-Browse requires Viewer access. Published source and submissions require Contributor. Creating folders and restoring revisions require Manager. Project selection and current access still apply even if a tool is visible. Authorization is checked again inside the transaction.
+Browsing requires Viewer or higher. Reading source, saving and activating versions and creating folders require Editor or Owner. The project selection and current role on the destination still apply when a tool is visible. Sharing, permissions, policy changes, activation history, rollback, discard, withdrawal and administration use the signed-in browser.
 
-## Browse and publish
+## Save a page and check the result
 
-For all examples below, authorize `browse`, `submit`, `organize` and `source`. Folder creation requires Manager access. For example, sign in with `pages login --scope browse,submit,organize,source`.
+This example authorizes browsing, reading source, saving and creating folders. A person activates the version in Pages.
 
 ```sh
+pages login --scope browse,submit,organize,source
 pages projects --limit 20 --json
 pages folder create --name "Field guides"
 pages list --folder "/Field guides"
 pages list --shared
 pages search "exposure" --kind page --include-text
-pages publish ./guide --name "Observation guide" --folder "/Field guides" --draft-only --json
+pages create-page ./guide --name "Observation guide" --folder "/Field guides" --json
 ```
 
-Create the folder once. To target a project, add `--project ID`. An existing path like `/Field guides/Spring` requires browse permission on each segment. A direct folder grant can use `--parent ID` alone. `search --folder ID` takes a UUID. Use `--limit 1` through `--limit 100` and follow `next_cursor` with `--cursor` and the same filters. See [library queries](library.md).
+Create the folder once. To choose another project, add `--project ID`. A path such as `/Field guides/Spring` needs browse permission on each segment. Use `--parent ID` for a direct folder grant. `search --folder ID` takes a UUID. Use `--limit` from 1 through 100 and follow `next_cursor` with `--cursor` and the same filters. See [library queries](library.md).
 
-After the draft is published, set `PAGE_ID` to the returned page UUID. When updating, supply the stable ID and live revision from `get`. Use `--expected-revision none`, or an explicit JSON null, only for a page that has never gone live. A restore submits the selected historical package under the current policy. Both forms support `--message` and `--draft-only`.
+Single HTML files become `index.html`. Directories require that entry at the root. Send a complete package, including unchanged assets. The CLI prints a file inventory on stderr and automatically stages packages over 49,152 decoded bytes. For exact limits, manifest hashing and upload retries see [static packages](packages.md).
+
+The response has `status: "saved"`. Record the following fields.
+
+| Field | How to use it |
+| --- | --- |
+| `page_id` | Stable page UUID for all versions |
+| `submission_id` and `version_url` | Check status by UUID or open this specific version while signed in |
+| `version_no` | Immutable version number to inspect or activate |
+| `base_revision` and `base_activation` | Active version and activation counter when this version was saved |
+| `live_revision` and `activation_no` | Active version and current activation counter at the time of this result |
+| `can_activate` | Whether this caller could activate the version at that moment. The server checks again during activation. |
+| `viewer_url` | Stable reader address for the active version. It can still show older files while the new version is inactive. It is null when no version is available to serve. |
+| `operation_id`, `manifest_hash`, `warnings` | Recover the original write, verify the package and check compatibility warnings |
+
+A page has no library entry until its first activation. Send the signed-in editor the `version_url` or have them open [Drafts and versions](../guide/versions.md#find-an-inactive-version). Neither the version URL nor the reader URL grants access. Activation creates no sharing link.
+
+Set `PAGE_ID` and `SUBMISSION_ID` to the returned IDs. After an editor activates v1, use the current `live_no` from `get` for the next save.
 
 ```sh
-pages get --page "$PAGE_ID"
-pages history --page "$PAGE_ID"
-pages files --page "$PAGE_ID" --revision 1
-pages files --page "$PAGE_ID" --revision 1 --path index.html --offset 0 --limit 4096
-pages publish ./guide --page "$PAGE_ID" --expected-revision 1 --message "Revise exposure times"
-pages restore --page "$PAGE_ID" --revision 1 --expected-revision 2 --draft-only
+pages status --submission "$SUBMISSION_ID" --json
+pages get --page "$PAGE_ID" --json
+pages list-versions --page "$PAGE_ID"
+pages files --page "$PAGE_ID" --version 1
+pages files --page "$PAGE_ID" --version 1 --path index.html --offset 0 --limit 4096
+pages create-version ./guide --page "$PAGE_ID" --expected-active-version 1 --message "Revise exposure times" --json
 ```
 
-Run the final example only after revision 2 is live. Read `data_base64` and follow `next_offset` while pinning the same revision. Publication replaces the full package. Use [package rules](packages.md) for formats, hashing and the exact chunk sequence.
+For a page without an active version use `--expected-active-version none`. The corresponding API field `expected_revision` is required and accepts explicit JSON `null`. To read a file, decode `data_base64` and follow `next_offset` until null, keeping the same version number.
 
-Single HTML files become `index.html`. Directories require that entry at the root. The CLI snapshots up to 256 regular files, 10 MiB each and 25 MiB total. It rejects symlinks, hidden entries, special files and common credential filenames. It prints the file inventory on stderr. Review the input directory before running the command. Inline submissions fit 49,152 decoded bytes. For larger submissions the CLI streams raw bytes to `PUT /api/v1/uploads/{upload_id}/bytes`. MCP clients send numbered chunks of up to 49,152 decoded bytes. Local file paths stay on the client.
+## Activate a version
+
+By default a person activates each version. A project Owner can [allow agent activation](../guide/accounts.md#choose-where-an-agent-can-activate) for a project, folder or page. For shared projects the administrator must also allow it [across the site](../guide/teams.md#allow-agent-activation-in-shared-projects). Agents need the `activate` scope, current edit rights and the **same credential that saved the version**. An agent can activate only a previously unused version based on the current activation.
+
+For a separate example, start with v1 active, activation number 1 and no later versions. Authorize activation before saving v2.
+
+```sh
+pages login --scope browse,source,submit,activate
+pages create-version ./guide --page "$PAGE_ID" --expected-active-version 1 --json
+pages list-versions --page "$PAGE_ID"
+```
+
+Inspect the files, warnings and `can_activate`. If activation is intended, substitute the returned `version_no` and `activation_no`. Use 0 for the first activation of a page.
+
+```sh
+pages activate-version --page "$PAGE_ID" --version 2 --expected-activation 1 --json
+```
+
+Success returns `status: "active"` and the next `activation_no`. The two numbers serve different purposes. For example, an editor who activates v1, then v2, then v1 again has made three activations. The active version is 1 and the activation counter is 3. A version saved at activation 1 cannot be activated by the agent at activation 3. Fetch the current files, reconcile changes and save a new version, or have an editor [compare and choose in Pages](../guide/versions.md). The library’s `version` field tracks item changes separately.
 
 ## Use MCP directly
 
@@ -105,16 +149,16 @@ MCP-Protocol-Version: 2025-11-25
 
 Use one JSON-RPC object per POST, at most 1 MiB. Supported request IDs are numbers or short strings. The deployment checks Host and any supplied Origin against configuration. Omit cookies and session IDs. Pages responds with JSON, accepts initialized notifications with HTTP 202 and rejects streaming GET with 405. It allocates no MCP session.
 
-Send each line below as a separate request in order. The response to initialization must negotiate `2025-11-25`. The client can also send `ping`.
+Send each line below as a separate request. Initialization negotiates `2025-11-25`. The client can also send `ping`.
 
-```json
+```jsonl
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"example-client","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_projects","arguments":{"limit":20}}}
 ```
 
-Review the returned schemas and `readOnlyHint` for the current bearer. To submit a short page, replace the project ID and generate a unique operation ID before posting.
+Check the current bearer’s available tools. To save a short page, substitute an authorized project ID and generate a new operation UUID.
 
 ```json
 {
@@ -127,41 +171,57 @@ Review the returned schemas and `readOnlyHint` for the current bearer. To submit
       "operation_id": "b04ce364-3467-42fb-aa2c-cc84aa824341",
       "project_id": "b1486c6f-4175-472c-9874-d504dc6d7356",
       "title": "Observation log",
-      "files": [{"path": "index.html", "text": "<h1>Orion</h1>"}],
-      "draft_only": true
+      "files": [{"path": "index.html", "text": "<h1>Orion</h1>"}]
     }
   }
 }
 ```
 
-Check the JSON-RPC `error` first, then `result.isError`. Domain failures carry `result.structuredContent.error` with `code`, `message`, `status`, `retryable` and `request_id`. The status is the equivalent HTTP API status, even when MCP returns HTTP 200. Successful [tool results](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) have a short human-readable message and the full object in `result.structuredContent`. Use this object for automation.
+Check the JSON-RPC `error` first, then `result.isError`. A domain failure carries `result.structuredContent.error` with `code`, `message`, `status`, `retryable` and `request_id`. The status is the equivalent HTTP API status, even when MCP returns HTTP 200. Successful [tool results](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) contain a brief message and the full object in `result.structuredContent`. Use the object for automation.
 
-The [initialization lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) distinguishes protocol negotiation from HTTP header validation. An invalid initialize version receives JSON-RPC error `-32602` with the supported version. An unsupported version in the HTTP header returns 400. All current tools are idempotent for identical arguments, including the same operation UUID where applicable. Update and restore carry `destructiveHint` because an authorized publication replaces the live package. All tools have `openWorldHint` set to false.
+A separate activation call takes the saved `page_id`, `version_no` and `activation_no`. Substitute all three and a **different** operation UUID. Send it only when authorized to activate.
 
-## Who reviews an agent's update?
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "tools/call",
+  "params": {
+    "name": "activate_version",
+    "arguments": {
+      "operation_id": "ef723942-e18b-42ed-9c04-93828d8287b5",
+      "page_id": "13cd8335-5fcf-4f25-90a7-d9525476e67b",
+      "version_no": 1,
+      "expected_activation": 0
+    }
+  }
+}
+```
 
-By default an agent can publish an eligible new personal page immediately. An update returns a proposal. Give the person who requested the change its `review_url`. They can [compare, preview and publish](../guide/review.md) it themselves if they have Manager or Owner access to that page. A Contributor needs a Manager or Owner to decide. Enabling teams does not require a second person to approve every change.
-
-The [agent publishing settings](../guide/accounts.md#decide-which-agent-submissions-need-review) apply to agent calls. In the browser, **Save draft** keeps the working copy private. **Request review** moves it to the human decision step once the author confirms. A solo owner can complete both steps.
-
-An authorized agent can check the status of a submitted proposal under the same account using its submission ID. Agents cannot open private working copies, read proposed files, run draft previews, or publish or reject a pending proposal. The `source` permission covers published revisions. For feedback before submitting, provide the source files directly to the agent.
+An invalid initialize version receives JSON-RPC error `-32602` with the supported version. An unsupported HTTP protocol header returns 400. All tools have `openWorldHint: false` and are idempotent for identical arguments, including the same operation UUID where applicable. `activate_version` alone has `destructiveHint: true` because it changes what readers see.
 
 ## Interpret outcomes and retry safely
 
-- `published` records the revision that went live. Open `viewer_url`. Normal access checks apply.
-- `pending` records a proposal. Give the human reviewer `review_url`. The existing `live_revision` stays available. A new unpublished page has no live revision.
-- `draft_only: true` always requests review. Otherwise site policy, Manager access, `publish` and, for shared audiences, `publish_shared` govern immediate publication. An agent cannot approve or reject a proposal.
-- `get_operation` returns the original authorized receipt. `get_submission` gives the current status, which may have changed since submission. A purged receipt can report `removed`.
+- `get_operation` returns the original authorized receipt, including its original status. A purged receipt may report `removed`.
+- `get_submission` checks the **current** state for a version saved on behalf of your account. `saved` means inactive, `active` means selected, `previous` means previously active and `discarded` means an unused version was discarded. Check `withdrawn` separately. An agent cannot access private working drafts.
+- `list_versions` and `read_page_files` use `revision` for the numbered version. With `source` and editor access, agents can inspect saved versions and earlier versions. Withdrawn files are unavailable.
+
+Use `--operation-id UUID` for a create, activation or folder write to supply your own key. The CLI records the ID and request digest under `$XDG_STATE_HOME/pages/pending` or `$HOME/.local/state/pages/pending`. It removes a resolved record after a successful result. Keep the same files, destination, flags, identity and origin on retries. A different request needs a new key.
+
+If a write response is lost, the CLI checks the receipt before reporting uncertainty. On an explicit retry it checks the final operation before staging files. A replacement credential for the same person can recover the final receipt if still authorized. In-progress uploads remain bound to the original credential. Check the final receipt before starting a new upload.
+
+```sh
+pages receipt --operation "$OPERATION_ID" --json
+pages status --submission "$SUBMISSION_ID" --json
+```
 
 | CLI exit | Meaning | Next step |
 | --- | --- | --- |
-| 0 | Completed, including pending review | Inspect the status |
-| 2 | Usage or input problem | Check flags, schema and package |
-| 3 | Authentication, permission or unavailable target | Check the account, resource, scopes and project |
-| 4 | Conflict | Compare revisions or recover the original request |
-| 5 | Service, rate limit or local I/O failure | Check diagnostics and connection |
-| 6 | Uncertain write | Check the original operation ID before retrying |
+| 0 | Completed | Inspect `status` before reporting activation |
+| 2 | Usage or input error | Check command flags, schema and package |
+| 3 | Authentication, permission or target unavailable | For `activation_denied` check the saving credential and policy, or ask an editor |
+| 4 | Conflict | For `revision_conflict` compare the current files. For `activation_conflict` check the activation counter and whether the target is already active. For `operation_mismatch` recover the original request. |
+| 5 | Service, rate limit or local I/O failure | Check diagnostics, connection and `retryable` |
+| 6 | Uncertain write | Recover the original operation before retrying |
 
-Use `--operation-id UUID` on a publication, restore or folder creation to supply your own key. The CLI records the ID and a request digest under `$XDG_STATE_HOME/pages/pending`, defaulting to `$HOME/.local/state/pages/pending`. It removes the pending record once the outcome is confirmed. Keep the same key, files, destination, flags, identity and origin when retrying. Use a fresh key for a different request. Reusing a key with changed fields returns `operation_mismatch`.
-
-On a lost response the CLI checks the receipt before reporting uncertainty. For an explicit retry it checks the final operation before staging files. An authorized replacement token for the same person can recover the final receipt and repeat the same completed submission. An in-progress upload remains bound to the original credential. If staging expires, check the final receipt and confirm that nothing committed before starting a new upload. An OAuth refresh keeps the same grant and upload identity.
+See [error codes and recovery](errors.md) for HTTP and MCP examples.

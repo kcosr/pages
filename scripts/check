@@ -49,9 +49,9 @@ case "${1:-}" in
     ;;
   07)
     run_tests --test publishing policy::
-    run_tests --test publishing reviews::
-    run_tests --test publishing revisions::
-    npm run guide:capture --prefix web -- --check review
+    run_tests --test publishing activation::
+    run_tests --test publishing versions::
+    npm run guide:capture --prefix web -- --check versions
     ;;
   08)
     npm ci --prefix web

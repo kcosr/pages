@@ -48,7 +48,7 @@ impl Site {
             .execute(&pg.runtime)
             .await
             .unwrap();
-        let full = ["browse", "source", "submit", "publish", "organize"];
+        let full = ["browse", "source", "submit", "activate", "organize"];
         let direct = credential(&pg.runtime, 1, &full).await;
         let reader = credential(&pg.runtime, 1, &["browse"]).await;
         let public_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -80,6 +80,14 @@ impl Site {
         }
     }
 
+    pub async fn allow_activation(&self) {
+        sqlx::query("UPDATE projects SET agent_activation='allow' WHERE id=$1")
+            .bind(PROJECT)
+            .execute(&self.pg.owner)
+            .await
+            .unwrap();
+    }
+
     pub fn rpc(&self, bearer: &str, request: Value) -> reqwest::RequestBuilder {
         self.client
             .post(format!("{}/mcp", self.public))
@@ -87,43 +95,6 @@ impl Site {
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-11-25")
             .json(&request)
-    }
-
-    // Exercise the session-only decision with the synthetic browser identity
-    // from content.sql and an actual, freshly authorized review preview.
-    pub async fn publish_as_owner(&self, submission: Uuid) {
-        let url = format!("{}/api/v1/submissions/{submission}", self.public);
-        let review: Value = self
-            .client
-            .get(format!("{url}/review"))
-            .header("cookie", "__Host-pages=browser")
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(review["can_publish"], true);
-        let decision =
-            json!({"operation_id":Uuid::new_v4(),"preconditions":review["preconditions"]});
-        let req = || {
-            self.client
-                .post(format!("{url}/publish"))
-                .header("origin", &self.public)
-                .json(&decision)
-        };
-        let response = req().bearer_auth(&self.direct).send().await.unwrap();
-        assert!(matches!(response.status().as_u16(), 401 | 403));
-        req()
-            .header("cookie", "__Host-pages=browser")
-            .header("x-csrf-token", "csrf")
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
     }
 
     pub async fn share_with_group(&self, token: &str, page: Uuid) {

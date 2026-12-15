@@ -112,7 +112,9 @@ async function pilot() {
     const invite=initial.users.find(u=>u.object_id===invited)
     ensure(invite?.admission==='invited' && group && !group.disabled)
     const members=await owner.api('/projects/'+project+'/members')
-    ensure(members.grants.length===2 && members.grants.some(g=>g.principal_id===group.id) &&
+    ensure(members.grants.length===3 &&
+           members.grants.some(g=>g.principal_id===owner.session.user_id && g.role==='owner') &&
+           members.grants.some(g=>g.principal_id===group.id) &&
            members.grants.some(g=>g.principal_id===invite.user_id))
     ensure((await owner.api('/pages/'+page)).project_id===project)
     const first=await login('the invited pilot',true)

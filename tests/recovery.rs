@@ -431,3 +431,80 @@ async fn operator_keys_require_private_files_and_audited_owner_commands() {
         .collect();
     assert_eq!(events, expected);
 }
+
+#[tokio::test]
+async fn recovery_requires_all_owners_disabled_and_drops_all_previous_owner_grants() {
+    let (pg, actor) = setup().await;
+    let operator = owner_key(&pg, Some(OPERATOR)).await;
+    let peer = Uuid::from_u128(2);
+    sqlx::query("INSERT INTO project_members(project_id,principal_id,role) VALUES ($1,$2,'owner'),($1,$3,'editor')")
+        .bind(SHARED).bind(peer).bind(RECIPIENT).execute(&pg.runtime).await.unwrap();
+    let listing = recovery::run(
+        &mut pg.runtime.acquire().await.unwrap(),
+        &actor,
+        "recoveries",
+        &json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        listing["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["project_id"] != json!(SHARED))
+    );
+    let body = payload(SHARED);
+    assert_eq!(
+        request(&pg.runtime, &actor, &body).await.unwrap_err().code,
+        "recovery_stale"
+    );
+
+    // The operator decision rechecks all owners, even if external admission
+    // changed without changing the original primary owner's version.
+    let disable = "UPDATE principals SET disabled_at=now() WHERE id=$1";
+    let enable = "UPDATE principals SET disabled_at=NULL WHERE id=$1";
+    sqlx::query(disable)
+        .bind(peer)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let cancelled = issue(&pg, &actor, &body).await;
+    sqlx::query(enable)
+        .bind(peer)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    decide(&pg, &operator, cancelled, "apply", false).await;
+    assert_eq!(state(&pg, cancelled).await, "cancelled");
+    assert_eq!(rank(&pg, peer, SHARED).await, 4);
+
+    sqlx::query(disable)
+        .bind(peer)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let applied = issue(&pg, &actor, &body).await;
+    decide(&pg, &operator, applied, "apply", true).await;
+    sqlx::query(enable)
+        .bind(peer)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let owners: Vec<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM project_owners WHERE project_id=$1")
+            .bind(SHARED)
+            .fetch_all(&pg.runtime)
+            .await
+            .unwrap();
+    assert_eq!(owners, vec![RECIPIENT]);
+    assert_eq!(rank(&pg, RECIPIENT, SHARED).await, 4);
+    // The group's independent Viewer role survives the reassignment.
+    assert_eq!(rank(&pg, peer, SHARED).await, 1);
+    let removed: Value=sqlx::query_scalar("SELECT details->'removed' FROM audit_events WHERE project_id=$1 AND event='recovery.applied'")
+        .bind(SHARED).fetch_one(&pg.runtime).await.unwrap();
+    assert_eq!(
+        removed,
+        json!([{"principal_id":OLD,"role":"owner"},{"principal_id":peer,"role":"owner"}])
+    );
+}

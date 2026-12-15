@@ -29,13 +29,11 @@ pub(crate) struct Change {
 
 async fn snapshot(db: &mut PgConnection, op: &str, id: Option<Uuid>) -> Result<State> {
     let assignments = match op {
-        "set_members" => {
-            "SELECT principal_id,role::text AS role FROM project_members WHERE project_id=$1"
+        "set_members" | "create_project" => {
+            "SELECT user_id AS principal_id,'owner' AS role FROM project_owners WHERE project_id=$1
+             UNION ALL SELECT principal_id,role::text FROM project_members WHERE project_id=$1 AND role<>'owner'"
         }
         "set_grants" => "SELECT principal_id,role::text AS role FROM item_grants WHERE item_id=$1",
-        "create_project" | "transfer_owner" => {
-            "SELECT owner_id AS principal_id,'owner' AS role FROM projects WHERE id=$1"
-        }
         "create_group" | "group_members" => {
             "SELECT user_id AS principal_id,'member' AS role FROM local_members WHERE group_id=$1"
         }
@@ -48,8 +46,9 @@ async fn snapshot(db: &mut PgConnection, op: &str, id: Option<Uuid>) -> Result<S
     let settings = match op {
         "set_settings" => "SELECT jsonb_build_object('index_text',index_text,'allow_empty_trash',allow_empty_trash,
             'allow_api_tokens',allow_api_tokens,'public_links',public_links) FROM site",
-        "set_publishing_policy" => "SELECT jsonb_build_object('review_new',review_new,'review_updates',review_updates)
-            FROM site",
+        "set_activation_policy" => "SELECT jsonb_build_object('allow_team_activation',allow_team_activation) FROM site",
+        "set_project_policy" => "SELECT jsonb_build_object('policy',agent_activation) FROM projects WHERE id=$1",
+        "set_item_policy" => "SELECT jsonb_build_object('policy',agent_activation) FROM items WHERE id=$1",
         "create_user" | "update_user" | "password" =>
             "SELECT jsonb_build_object('disabled',p.disabled_at IS NOT NULL,'administrator',u.administrator,
                 'security_version',u.security_version,'personal_suspended',EXISTS(
@@ -94,9 +93,9 @@ pub(crate) async fn before(
     input: &Value,
 ) -> Result<Option<Change>> {
     let (kind, id) = match op {
-        "set_settings" | "set_publishing_policy" => ("site", None),
-        "set_grants" => ("item", Some(parse(&input["item_id"])?)),
-        "set_members" | "transfer_owner" => ("project", Some(parse(&input["project_id"])?)),
+        "set_settings" | "set_activation_policy" => ("site", None),
+        "set_grants" | "set_item_policy" => ("item", Some(parse(&input["item_id"])?)),
+        "set_members" | "set_project_policy" => ("project", Some(parse(&input["project_id"])?)),
         "create_project" => ("project", None),
         "create_group" => ("group", None),
         "group_members" | "update_group" => ("group", Some(parse(&input["id"])?)),
@@ -112,8 +111,9 @@ pub(crate) async fn before(
     // The operation guard already holds the site lock for global changes and
     // the credential lock for revocations. Serialize project reads with writes.
     let project = match op {
-        "set_members" | "transfer_owner" => "SELECT id FROM projects WHERE id=$1",
+        "set_members" | "set_project_policy" => "SELECT id FROM projects WHERE id=$1",
         "set_grants" => "SELECT project_id FROM items WHERE id=$1 AND listed AND trash_id IS NULL",
+        "set_item_policy" => "SELECT project_id FROM items WHERE id=$1 AND trash_id IS NULL",
         "revoke_link" => {
             "SELECT i.project_id FROM share_links l JOIN items i ON i.id=l.page_id WHERE l.id=$1"
         }
@@ -121,14 +121,19 @@ pub(crate) async fn before(
     };
     if !project.is_empty() {
         let sql = format!(
-            "SELECT owner_id FROM projects WHERE id=({project}) AND suspended_at IS NULL AND owner_id=$2 FOR UPDATE"
+            "SELECT id FROM projects WHERE id=({project}) AND suspended_at IS NULL FOR UPDATE"
         );
-        if sqlx::query(&sql)
+        let locked: Option<Uuid> = sqlx::query_scalar(&sql)
             .bind(id)
-            .bind(actor.user_id)
             .fetch_optional(&mut *db)
-            .await?
-            .is_none()
+            .await?;
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM project_owners WHERE project_id=$1 AND user_id=$2)",
+        )
+        .bind(locked)
+        .bind(actor.user_id)
+        .fetch_one(&mut *db)
+        .await?
         {
             // Let the normal operation return its specific missing/forbidden
             // result. No private assignments are inspected on this path.
@@ -168,7 +173,9 @@ impl Change {
             };
             details["after"] = after.settings;
         }
-        if matches!(self.kind, "group" | "project" | "link" | "item") {
+        if matches!(self.kind, "group" | "project" | "link" | "item")
+            && !matches!(op, "set_project_policy" | "set_item_policy")
+        {
             details["added"] = json!(
                 after
                     .grants
@@ -272,7 +279,7 @@ pub(crate) async fn feed(
     };
     let selection = if project.is_some() {
         "SELECT * FROM audit_events WHERE project_id=$1 AND event IN
-            ('create_project','transfer_owner','set_members','set_grants','create_link','revoke_link','recovery.applied')
+            ('create_project','set_project_policy','set_item_policy','set_members','set_grants','create_link','revoke_link','recovery.applied')
          UNION ALL
          SELECT e.* FROM audit_project_impact s JOIN audit_events e ON e.id=s.event_id
             WHERE s.project_id=$1 AND e.project_id IS NULL AND e.event IN
@@ -284,7 +291,8 @@ pub(crate) async fn feed(
     // purged item cannot reveal its current name to a former owner.
     let query=format!("WITH recent AS ({selection} ORDER BY id DESC LIMIT 200),
         visible AS (
-            SELECT e.*, CASE WHEN e.project_id IS NULL OR (p.owner_id=$2 AND p.suspended_at IS NULL)
+            SELECT e.*, CASE WHEN e.project_id IS NULL OR (p.suspended_at IS NULL AND
+                         EXISTS(SELECT FROM project_owners o WHERE o.project_id=p.id AND o.user_id=$2))
                          THEN e.details ELSE '{{}}'::jsonb END AS info,
                    p.name AS project_name, i.title AS item_name, a.display_name AS actor_name
             FROM recent e LEFT JOIN projects p ON p.id=e.project_id

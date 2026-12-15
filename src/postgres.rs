@@ -164,7 +164,7 @@ async fn check_invariants(db: &mut PgConnection) -> Result<()> {
          AND NOT has_table_privilege('pages_runtime','pages.recovery_operators','SELECT')
          AND NOT has_table_privilege('pages_runtime','pages.recovery_operators','INSERT')
          AND NOT has_column_privilege('pages_runtime','pages.site','multi_user','UPDATE')
-         AND has_column_privilege('pages_runtime','pages.site','review_updates','UPDATE')
+         AND has_column_privilege('pages_runtime','pages.site','allow_team_activation','UPDATE')
          AND EXISTS (SELECT FROM pages.site WHERE singleton AND (multi_user OR (
             (SELECT count(*) FROM pages.users) <= 1
             AND NOT EXISTS (SELECT FROM pages.users u JOIN pages.principals p USING(id)

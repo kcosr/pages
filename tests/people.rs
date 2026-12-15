@@ -378,3 +378,71 @@ async fn independent_recovery_for_former_administrators_and_last_local_owner() {
     .unwrap_err();
     assert_eq!(denied.code, "last_administrator");
 }
+
+#[tokio::test]
+async fn disabling_a_primary_owner_invalidates_membership_forms_and_preserves_peer_access() {
+    let (_pg, app, actor) = setup().await;
+    let project = call(
+        &app,
+        &actor,
+        "create_project",
+        json!({"name":"Shared guides","owner_id":id(2)}),
+    )
+    .await
+    .unwrap();
+    let project_id = &project["id"];
+    let grant = |user| json!({"principal_id":id(user),"role":"owner"});
+    let saved = call(
+        &app,
+        &actor,
+        "set_members",
+        json!({"project_id":project_id,"access_version":1,
+        "grants":[grant(1),grant(2)]}),
+    )
+    .await;
+    // This person is a site administrator but needs actual ownership to edit.
+    assert!(saved.is_err());
+    sqlx::query("INSERT INTO project_members(project_id,principal_id,role) VALUES($1,$2,'owner')")
+        .bind(serde_json::from_value::<Uuid>(project_id.clone()).unwrap())
+        .bind(actor.user_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let snapshot = execute(&app, &actor, "members", json!({"project_id":project_id}))
+        .await
+        .unwrap();
+    call(
+        &app,
+        &actor,
+        "update_user",
+        json!({"id":id(2),"version":1,"disabled":true}),
+    )
+    .await
+    .unwrap();
+    let previous = json!({"project_id":project_id,"access_version":snapshot["access_version"],"grants":[grant(1)]});
+    let stale = call(&app, &actor, "set_members", previous)
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, "access_conflict");
+    let current = execute(&app, &actor, "members", json!({"project_id":project_id}))
+        .await
+        .unwrap();
+    assert!(
+        current["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["principal_id"] == json!(id(2)) && g["disabled"] == true)
+    );
+    let updated = call(
+        &app,
+        &actor,
+        "set_members",
+        json!({"project_id":project_id,
+        "access_version":current["access_version"],"grants":[grant(1)]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated["grants"].as_array().unwrap().len(), 1);
+    assert_eq!(updated["grants"][0]["principal_id"], json!(actor.user_id));
+}

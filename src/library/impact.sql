@@ -11,9 +11,9 @@ WITH selection AS MATERIALIZED (
     JOIN selection s ON s.id=l.page_id
     WHERE l.revoked_at IS NULL AND (l.expires_at IS NULL OR l.expires_at>statement_timestamp())
 ), drafts AS (
-    SELECT d.id,d.page_id,d.state,(d.state='pending' OR c.user_id=$2) AS visible
+    SELECT d.id,d.page_id,d.state,(d.state='saved' OR c.user_id=$2) AS visible
     FROM submissions d JOIN selection s ON s.id=d.page_id JOIN credentials c ON c.id=d.submitted_by
-    WHERE d.state IN ('working','pending')
+    WHERE d.state IN ('working','saved')
 ), published AS (
     SELECT n.page_id, n.revision_no FROM publications n JOIN selection s ON s.id=n.page_id
 )

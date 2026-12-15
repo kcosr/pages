@@ -93,8 +93,10 @@ pub async fn guard(
     );
     let mut users = vec![a.user_id];
     let mut creds = vec![a.credential_id];
-    if matches!(spec.name, "publish" | "reject") {
-        let submission: Uuid = parse(&input["submission_id"])?;
+    if matches!(spec.name, "activate_version" | "editor_version") {
+        let submission = id(input, "submission_id");
+        let page = id(input, "page_id");
+        let version = input.get("version_no").and_then(Value::as_i64);
         // Lock advisory + site first, then resolve the author's user/credential
         // before taking ordered user and credential locks in one statement.
         if let Some((user, cred)) = sqlx::query_as::<_, (Uuid, Uuid)>(
@@ -107,10 +109,10 @@ pub async fn guard(
              )
              SELECT c.user_id, c.id
              FROM submissions s JOIN credentials c ON c.id = s.submitted_by
-             WHERE s.id = $2 AND (SELECT count(*) FROM lock_site) = 1",
+             WHERE (s.id = $2 OR (s.page_id=$3 AND s.version_no=$4)) AND (SELECT count(*) FROM lock_site) = 1",
         )
         .bind(advisory.as_deref())
-        .bind(submission)
+        .bind(submission).bind(page).bind(version)
         .fetch_optional(&mut *db)
         .await?
         {
@@ -208,10 +210,9 @@ async fn lookup(
             r.result["parent_id"] = Value::Null;
         }
         let min = match op.name {
-            "create_page" | "update_page" | "editor_submit" | "editor_save" | "editor_discard"
-            | "seal_upload" | "start_upload" => Role::Contributor,
-            "publish" | "reject" | "restore_revision" | "rename_item" | "move"
-            | "create_folder" => Role::Manager,
+            "create_page" | "create_version" | "editor_version" | "editor_save"
+            | "editor_discard" | "discard_version" | "seal_upload" | "start_upload"
+            | "activate_version" | "rename_item" | "move" | "create_folder" => Role::Editor,
             _ => Role::Owner,
         };
         if role < min {
@@ -284,7 +285,8 @@ async fn record(
         "enabled",
         "status",
         "id",
-        "published_revision",
+        "version_no",
+        "activation_no",
         "base_revision",
         "source_project_id",
         "access_version",
@@ -295,8 +297,9 @@ async fn record(
         "generation_changed",
         "membership_ttl",
         "interval",
-        "review_new",
-        "review_updates",
+        "allow_team_activation",
+        "policy",
+        "effective",
         "version",
         "owner_id",
         "previous_owner_id",
@@ -319,7 +322,7 @@ async fn record(
         change.finish(db, op, &safe, &mut details).await?
     } else if matches!(
         op,
-        "set_members" | "set_grants" | "transfer_owner" | "revoke_link"
+        "set_members" | "set_grants" | "set_item_policy" | "set_project_policy" | "revoke_link"
     ) {
         // Authority appeared after the pre-mutation read. A successful write
         // without its original grant set could produce an incomplete history.
@@ -517,7 +520,7 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
     }
     let db = &mut *tx;
     let change = crate::audit::before(db, a, op, &input).await?;
-    let mut result = match spec.domain {
+    let result = match spec.domain {
         Domain::Library => Box::pin(library::run(app, db, a, op, &input)).await?,
         Domain::Publishing => Box::pin(publishing::run(app, db, a, op, &input, prepared)).await?,
         Domain::Directory => {
@@ -531,18 +534,11 @@ async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> 
         Domain::OAuth => Box::pin(crate::oauth::manage(db, a, op, &input)).await?,
         Domain::Recovery => crate::recovery::run(db, a, op, &input).await?,
         Domain::Diagnostics => crate::monitor::diagnostics(app, db, a, &input).await?,
-        Domain::Account if spec.access == Access::TeamAdmin => {
-            crate::people::run(db, a, op, &input, verifier.as_deref()).await?
-        }
+        Domain::People => crate::people::run(db, a, op, &input, verifier.as_deref()).await?,
         Domain::Account => account::run(db, a, op, &input, verifier.as_deref()).await?,
         Domain::Sharing => Box::pin(sharing::run(app, db, a, op, &input)).await?,
         _ => return Err(Error::missing()),
     };
-    if matches!(op, "create_page" | "update_page")
-        && let Some(upload) = input.get("upload_id")
-    {
-        result["upload_id"] = upload.clone();
-    }
     if let Some((key, hash)) = key {
         record(db, a, op, key, &hash, &result, change).await?;
     }

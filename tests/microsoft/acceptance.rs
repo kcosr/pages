@@ -398,27 +398,41 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
         )
         .await;
     let id = &project["id"];
-    let publish = owner
-        .token(
-            id,
-            &["browse", "source", "submit", "publish", "publish_shared"],
-        )
+    let agent = owner
+        .token(id, &["browse", "source", "submit", "activate"])
         .await;
     let package = json!({"title":"Observation","project_id":id,"operation_id":Uuid::new_v4(),
          "files":[{"path":"index.html","text":"<main>Private</main>"}]});
-    let publish_result = read(
+    let saved = read(
         public
             .api(Method::POST, "/pages")
-            .bearer_auth(&publish)
+            .bearer_auth(&agent)
             .json(&package),
         200,
     )
     .await;
-    assert_eq!(publish_result["live_revision"], 1);
+    assert_eq!(saved["status"], "saved");
+    assert!(saved["live_revision"].is_null());
+    let activations = format!("/pages/{}/activations", text(&saved["page_id"]));
+    let activation = json!({"version_no":saved["version_no"],"expected_activation":0});
+    let mut denied = activation.clone();
+    denied["operation_id"] = json!(Uuid::new_v4());
+    let failure = read(
+        public
+            .api(Method::POST, &activations)
+            .bearer_auth(&agent)
+            .json(&denied),
+        403,
+    )
+    .await;
+    assert_eq!(failure["error"]["code"], "activation_denied");
+    let active = owner.write(Method::POST, &activations, activation).await;
+    assert_eq!(active["live_revision"], 1);
     let members = format!("/projects/{}/members", text(id));
     owner.write(Method::PUT,&members,json!({"access_version":owner.get(&members).await["access_version"],
-        "grants":[{"principal_id":group,"role":"contributor"},{"principal_id":local_group["id"],"role":"viewer"}]})).await;
-    let links = format!("/pages/{}/links", text(&publish_result["page_id"]));
+        "grants":[{"principal_id":owner.info["user_id"],"role":"owner"},
+            {"principal_id":group,"role":"editor"},{"principal_id":local_group["id"],"role":"viewer"}]})).await;
+    let links = format!("/pages/{}/links", text(&saved["page_id"]));
     let mut input = json!({"access_version":owner.get(&links).await["access_version"],"restricted":true,
         "recipient_ids":[group],"snapshot_no":null,"expires_at":null});
     let link_preview = links.replace("/links", "/link-preview");

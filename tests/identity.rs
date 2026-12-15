@@ -320,8 +320,8 @@ async fn recover_credentials_enable_teams_and_keep_personal_content_private() {
         json!([]),
         json!(["browse", "browse"]),
         json!(["administrator"]),
-        json!(["publish"]),
-        json!(["submit", "publish_shared"]),
+        json!(["activate"]),
+        json!(["browse", "source", "activate"]),
     ] {
         status(
             owner.write(
@@ -424,17 +424,16 @@ async fn recover_credentials_enable_teams_and_keep_personal_content_private() {
     status(login("owner", &changed), 401).await;
     let owner = sign_in(login("owner", &recovered)).await;
     let page=json_ok(owner.write(post("/pages"),&origin,json!({"project_id":project,"title":"Night journal","files":[{"path":"index.html","text":"<h1>Personal</h1>"}]}))).await;
-    let submission = page["submission_id"].as_str().unwrap();
-    let review =
-        json_ok(get(&format!("/submissions/{submission}/review")).header("cookie", &owner.cookie))
-            .await;
-    json_ok(owner.write(
-        post(&format!("/submissions/{submission}/publish")),
+    assert_eq!(page["status"], "saved");
+    assert!(page["live_revision"].is_null());
+    let page_path = format!("/pages/{}", page["page_id"].as_str().unwrap());
+    let active = json_ok(owner.write(
+        post(&format!("{page_path}/activations")),
         &origin,
-        json!({"preconditions":review["preconditions"]}),
+        json!({"version_no":page["version_no"],"expected_activation":page["activation_no"]}),
     ))
     .await;
-    let page_path = format!("/pages/{}", page["page_id"].as_str().unwrap());
+    assert_eq!(active["status"], "active");
     let read = |s: &Session| get(&page_path).header("cookie", &s.cookie);
     status(read(&owner), 200).await;
     let token = json_ok(issue(&owner)).await;

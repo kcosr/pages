@@ -5,6 +5,8 @@ use pages::{Actor, App, auth, digest, execute as call, parse, publishing};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+#[path = "publishing/activation.rs"]
+mod activation;
 #[path = "publishing/editor.rs"]
 mod editor;
 #[path = "publishing/indexing.rs"]
@@ -15,10 +17,8 @@ mod packages;
 mod policy;
 #[path = "publishing/receipts.rs"]
 mod receipts;
-#[path = "publishing/reviews.rs"]
-mod reviews;
-#[path = "publishing/revisions.rs"]
-mod revisions;
+#[path = "publishing/versions.rs"]
+mod versions;
 
 async fn signed(app: &App, bearer: Option<&str>) -> Actor {
     let mut headers = HeaderMap::new();
@@ -50,7 +50,7 @@ async fn setup() -> (fixture::Postgres, App, Actor, Actor) {
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE credentials SET scopes=ARRAY['submit','publish','source','browse'] WHERE id=$1",
+        "UPDATE credentials SET scopes=ARRAY['submit','activate','source','browse'] WHERE id=$1",
     )
     .bind(id(5))
     .execute(&pg.owner)
@@ -70,23 +70,93 @@ fn create(title: &str) -> Value {
     json!({"operation_id":Uuid::new_v4(),"project_id":id(6),"title":title,"files":files("<h1>Initial</h1><script>ignore()</script>")})
 }
 
-fn update(page: &Value, revision: Option<i64>, text: &str) -> Value {
-    json!({"operation_id":Uuid::new_v4(),"page_id":page["page_id"],"expected_revision":revision,"files":files(text)})
+fn update(page: &Value, active: Option<i64>, text: &str) -> Value {
+    json!({"operation_id":Uuid::new_v4(),"page_id":page["page_id"],
+        "expected_revision":active,"files":files(text)})
 }
 
-async fn review(app: &App, owner: &Actor, submission: &Value) -> Value {
-    call(
+fn target(version: &Value) -> Value {
+    json!({"submission_id":version["submission_id"]})
+}
+
+fn activation(page: &Value, version: i64, expected: i64) -> Value {
+    json!({"operation_id":Uuid::new_v4(),"page_id":page["page_id"],
+        "version_no":version,"expected_activation":expected})
+}
+
+async fn activate(app: &App, who: &Actor, page: &Value, version: i64, expected: i64) -> Value {
+    let result = call(
         app,
-        owner,
-        "review",
-        json!({"submission_id":submission["submission_id"]}),
+        who,
+        "activate_version",
+        activation(page, version, expected),
     )
     .await
-    .unwrap()
+    .unwrap();
+    assert_eq!(result["status"], "active");
+    assert_eq!(result["version_no"], version);
+    assert_eq!(result["live_revision"], version);
+    assert_eq!(result["activation_no"], expected + 1);
+    assert!(result["viewer_url"].is_string());
+    result
 }
 
-fn decision(review: &Value) -> Value {
-    json!({"operation_id":Uuid::new_v4(),"submission_id":review["submission_id"],"preconditions":review["preconditions"]})
+async fn active_page(app: &App, author: &Actor, editor: &Actor, request: Value) -> Value {
+    let page = call(app, author, "create_page", request).await.unwrap();
+    assert_eq!(page["status"], "saved");
+    assert_eq!(page["version_no"], 1);
+    assert_eq!(page["activation_no"], 0);
+    assert!(page["live_revision"].is_null());
+    assert!(page["viewer_url"].is_null());
+    activate(app, editor, &page, 1, 0).await
+}
+
+async fn status(app: &App, user: &Actor, version: &Value) -> Value {
+    call(app, user, "get_submission", target(version))
+        .await
+        .unwrap()
+}
+
+async fn detail(app: &App, user: &Actor, version: &Value) -> Value {
+    call(app, user, "version_detail", target(version))
+        .await
+        .unwrap()
+}
+
+async fn history(app: &App, user: &Actor, page: &Value) -> Vec<Value> {
+    call(
+        app,
+        user,
+        "list_versions",
+        json!({"page_id":page["page_id"]}),
+    )
+    .await
+    .unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn editor_version(work: &Value, activate: bool) -> Value {
+    json!({"operation_id":Uuid::new_v4(), "submission_id":work["submission_id"],
+        "manifest_hash":work["manifest_hash"],"activate":activate})
+}
+
+fn discard(version: &Value) -> Value {
+    json!({"operation_id":Uuid::new_v4(), "submission_id":version["submission_id"]})
+}
+
+async fn token(app: &App, user: &Actor, project: Uuid, scopes: &[&str]) -> Actor {
+    let issued = call(
+        app,
+        user,
+        "create_token",
+        json!({"operation_id":Uuid::new_v4(), "label":"Version tests",
+            "project_ids":[project],"scopes":scopes}),
+    )
+    .await
+    .unwrap();
+    signed(app, Some(issued["secret"].as_str().unwrap())).await
 }
 
 async fn wait_until_blocked(app: &App, blocker: i32) -> i32 {

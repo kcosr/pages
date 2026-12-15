@@ -347,7 +347,7 @@ mod tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO project_members(project_id,principal_id,role)
-            VALUES($1,$2,'viewer'),($1,$3,'contributor')",
+            VALUES($1,$2,'viewer'),($1,$3,'editor')",
         )
         .bind(project)
         .bind(user)

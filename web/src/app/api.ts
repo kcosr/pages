@@ -83,7 +83,7 @@ export const signOut = () => request<void>('/session', 'DELETE')
 export const upload = (id: string, bytes: Blob) => request('/uploads/' + id + '/bytes', 'PUT', bytes)
 
 // Use the identical operation ID on a lost response. Never retry a known
-// business error, particularly a stale review or access change.
+// business error, particularly a stale activation or access change.
 export async function mutate<T = unknown>(
   path: string,
   fields: object = {},

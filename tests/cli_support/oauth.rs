@@ -1,5 +1,5 @@
 //! Exercise the installed CLI with a controlled loopback authorization server.
-//! tests/quickstart.rs covers real Pages consent and publishing.
+//! tests/quickstart.rs covers real Pages consent and activation.
 use super::command;
 use axum::{
     Form, Json, Router,
@@ -419,13 +419,13 @@ async fn denial_mismatch_scope_and_interrupted_refresh_are_fail_closed() {
     let params = site
         .login(
             home,
-            &["--scope", "browse,submit", "--scope", "publish"],
+            &["--scope", "browse,submit", "--scope", "activate"],
             "deny",
             3,
         )
         .await;
-    assert_eq!(params["scope"], "browse submit publish");
-    for invalid in ["publish", "submit,publish_shared", "browse,browse"] {
+    assert_eq!(params["scope"], "browse submit activate");
+    for invalid in ["activate", "browse,activate", "browse,browse"] {
         site.run(home, &["login", "--scope", invalid, "--no-browser"], 2)
             .await;
     }

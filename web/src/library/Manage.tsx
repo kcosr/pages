@@ -1,3 +1,4 @@
+import { ActivationPolicy } from '../access/ActivationPolicy'
 import { Sharing, AccessDetails } from '../access/Sharing'
 import { HistoryDialog } from '../viewer/History'
 import { useState } from 'react'
@@ -14,6 +15,7 @@ import {
   MoveRight,
   Pencil,
   Share2,
+  Bot,
   Trash2,
 } from 'lucide-react'
 import { Failure, mutate, post, query } from '../app/api'
@@ -49,7 +51,13 @@ function ActionMenu({ item }: { item: Item }) {
         {can(item, 'history') && (
           <button onClick={() => open({ type: 'history', item })}>
             <History />
-            Revision history
+            Version history
+          </button>
+        )}
+        {item.role === 'owner' && (
+          <button onClick={() => open({ type: 'policy', target: item })}>
+            <Bot />
+            Agent activation
           </button>
         )}
         {can(item, 'create_folder') && (
@@ -161,6 +169,9 @@ type Impact = {
   grant_count: number
   bytes: number
   transfer: boolean
+  activation_before: 'allow' | 'human' | null
+  activation_after: 'allow' | 'human' | null
+  reset_policies: number
   audience_changed: boolean
   before: Grant[]
   after: Grant[]
@@ -189,7 +200,7 @@ function ImpactView({ impact }: { impact: Impact }) {
   return (
     <div className="stack compact">
       <span>
-        {count(impact.count, 'item')} · {count(impact.history_count, 'revision')} ·{' '}
+        {count(impact.count, 'item')} · {count(impact.history_count, 'version')} ·{' '}
         {count(impact.draft_count, 'draft')} · {bytes(impact.bytes)}
       </span>
       <span>
@@ -212,6 +223,18 @@ function ImpactView({ impact }: { impact: Impact }) {
           This transfers the entire selection. Direct grants and sharing links will be removed. The new audience
           may read eligible history and source.
         </p>
+      )}
+      {impact.activation_after && impact.activation_before !== impact.activation_after && (
+        <p className="notice">
+          Configured agent activation {impact.activation_before ? 'changes' : 'after restore'} to{' '}
+          {impact.activation_after === 'allow' ? 'people and authorized agents' : 'people only'}.
+        </p>
+      )}
+      {impact.transfer && impact.reset_policies > 0 && (
+        <small>
+          This move clears {count(impact.reset_policies, 'activation policy', 'activation policies')}. Moved items
+          inherit from their new location.
+        </small>
       )}
       {impact.audience_changed && <strong>Access will change</strong>}
       <div className="columns">
@@ -377,7 +400,7 @@ function Confirmation({ modal }: { modal: Operation }) {
     action.run(async () => {
       if (!impact) return
       await mutate(path, { ...fields, confirmation: impact.confirmation })
-      if (modal.type === 'trash' && route.type === 'review') go('/drafts', true)
+      if (modal.type === 'trash' && route.type === 'versions') go('/drafts', true)
       else if (modal.type === 'trash' && impact.items.some((x) => x.id === selected?.id)) go('/')
       refresh({ move: 'Moved', trash: 'Moved to Trash', restore: 'Restored', empty: 'Trash emptied' }[modal.type])
       open(null)
@@ -482,6 +505,8 @@ function Confirmation({ modal }: { modal: Operation }) {
 export function Manage({ modal }: { modal: Modal }) {
   const { open } = useApp()
   switch (modal.type) {
+    case 'policy':
+      return <ActivationPolicy target={modal.target} />
     case 'share':
       return <Sharing item={modal.item} />
     case 'project':

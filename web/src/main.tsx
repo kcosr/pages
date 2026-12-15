@@ -1,5 +1,6 @@
 import '@fontsource-variable/inter'
 import './app/styles.css'
+import './access/access.css'
 import Shell from './app/Shell'
 import Consent from './access/Consent'
 import { createRoot } from 'react-dom/client'

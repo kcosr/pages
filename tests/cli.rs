@@ -138,7 +138,7 @@ async fn a_lost_http_write_queries_the_receipt_without_repeating_the_mutation() 
 }
 
 #[tokio::test]
-async fn user_workflow_covers_catalog_review_and_replay() {
+async fn user_workflow_separates_versions_from_activation_and_replay() {
     let site = Site::new().await;
     let home = tempdir().unwrap();
     let root = home.path();
@@ -160,7 +160,7 @@ async fn user_workflow_covers_catalog_review_and_replay() {
     fs::write(&file, b"<h1>Findings</h1>").unwrap();
     let operation = Uuid::new_v4().to_string();
     let create = [
-        "publish",
+        "create-page",
         "page.html",
         "--name",
         "Findings",
@@ -170,8 +170,18 @@ async fn user_workflow_covers_catalog_review_and_replay() {
         &operation,
     ];
     let result = site.cli(root, &create, 0).await;
-    assert_eq!(result["status"], "published");
-    assert_eq!(result["published_revision"], 1);
+    assert_eq!(result["status"], "saved");
+    assert_eq!(result["version_no"], 1);
+    assert_eq!(result["activation_no"], 0);
+    assert_eq!(result["can_activate"], false);
+    assert!(result["live_revision"].is_null());
+    assert!(result["viewer_url"].is_null());
+    assert!(
+        result["version_url"]
+            .as_str()
+            .unwrap()
+            .contains("/versions/")
+    );
     assert_eq!(site.cli(root, &create, 0).await, result);
     assert_eq!(
         site.cli(root, &["receipt", "--operation", &operation], 0)
@@ -179,12 +189,40 @@ async fn user_workflow_covers_catalog_review_and_replay() {
         result
     );
     let page = result["page_id"].as_str().unwrap();
+    let before = site
+        .cli(root, &["list", "--folder", "reports/annual"], 0)
+        .await;
+    assert!(before["items"].as_array().unwrap().is_empty());
+    let activate = [
+        "activate-version",
+        "--page",
+        page,
+        "--version",
+        "1",
+        "--expected-activation",
+        "0",
+    ];
+    let denied = site.cli(root, &activate, 3).await;
+    assert_eq!(denied["error"]["code"], "activation_denied");
+    site.allow_activation().await;
+    let activation_id = Uuid::new_v4().to_string();
+    let mut first = activate.to_vec();
+    first.extend(["--operation-id", &activation_id]);
+    let active = site.cli(root, &first, 0).await;
+    assert_eq!(active["status"], "active");
+    assert_eq!(active["activation_no"], 1);
+    assert_eq!(active["live_revision"], 1);
+    assert_eq!(active["viewer_url"], format!("{}/p/{page}", site.public));
+    assert_eq!(site.cli(root, &first, 0).await, active);
+    assert_eq!(site.cli(root, &create, 0).await, result);
     let list = site
         .cli(root, &["list", "--folder", "reports/annual"], 0)
         .await;
     assert_eq!(list["items"][0]["id"], page);
     let item = site.cli(root, &["get", "--page", page], 0).await;
     assert_eq!(item["parent_id"], sub["id"]);
+    assert_eq!(item["live_no"], 1);
+    assert_eq!(item["activation_no"], 1);
     let search = site
         .cli(
             root,
@@ -194,7 +232,7 @@ async fn user_workflow_covers_catalog_review_and_replay() {
         .await;
     assert_eq!(search["items"][0]["id"], page);
     let history = site
-        .cli(root, &["history", "--page", page, "--limit", "1"], 0)
+        .cli(root, &["list-versions", "--page", page, "--limit", "1"], 0)
         .await;
     assert_eq!(history["items"][0]["revision"], 1);
     let data = site
@@ -204,7 +242,7 @@ async fn user_workflow_covers_catalog_review_and_replay() {
                 "files",
                 "--page",
                 page,
-                "--revision",
+                "--version",
                 "1",
                 "--path",
                 "index.html",
@@ -218,94 +256,70 @@ async fn user_workflow_covers_catalog_review_and_replay() {
         .await;
     assert_eq!(data["data_base64"], STANDARD.encode("Findings"));
     assert_eq!(data["next_offset"], 12);
-    fs::write(&file, b"<h1>Review me</h1>").unwrap();
+    fs::write(&file, b"<h1>Updated findings</h1>").unwrap();
     let conflict = site.cli(root, &create, 4).await;
     assert_eq!(conflict["error"]["code"], "operation_mismatch");
-    let stale = site
-        .cli(
-            root,
-            &[
-                "publish",
-                "page.html",
-                "--page",
-                page,
-                "--expected-revision",
-                "2",
-            ],
-            4,
-        )
-        .await;
+    let mut version = [
+        "create-version",
+        "page.html",
+        "--page",
+        page,
+        "--expected-active-version",
+        "2",
+        "--message",
+        "New data",
+    ];
+    let stale = site.cli(root, &version, 4).await;
     assert_eq!(stale["error"]["code"], "revision_conflict");
-    let pending = site
+    version[5] = "1";
+    let saved = site.cli(root, &version, 0).await;
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["version_no"], 2);
+    assert_eq!(saved["can_activate"], true);
+    assert_eq!(saved["base_revision"], 1);
+    assert_eq!(saved["live_revision"], 1);
+    assert_eq!(saved["activation_no"], 1);
+    let status = [
+        "status",
+        "--submission",
+        saved["submission_id"].as_str().unwrap(),
+    ];
+    assert_eq!(site.cli(root, &status, 0).await["status"], "saved");
+    let mut second = activate;
+    second[4] = "2";
+    let stale = site.cli(root, &second, 4).await;
+    assert_eq!(stale["error"]["code"], "activation_conflict");
+    second[6] = "1";
+    let active = site.cli(root, &second, 0).await;
+    assert_eq!(active["activation_no"], 2);
+    assert_eq!(active["live_revision"], 2);
+    assert_eq!(site.cli(root, &status, 0).await["status"], "active");
+    let versions = site.cli(root, &["list-versions", "--page", page], 0).await;
+    assert_eq!(versions["items"][0]["status"], "active");
+    assert_eq!(versions["items"][0]["message"], "New data");
+    assert_eq!(versions["items"][1]["status"], "previous");
+
+    let first = site
+        .cli(root, &["create-page", "page.html", "--name", "Early"], 0)
+        .await;
+    let next = site
         .cli(
             root,
             &[
-                "publish",
+                "create-version",
                 "page.html",
                 "--page",
-                page,
-                "--expected-revision",
-                "1",
-                "--message",
-                "Check figures",
-            ],
-            0,
-        )
-        .await;
-    assert_eq!(pending["status"], "pending");
-    assert_eq!(pending["live_revision"], 1);
-    let status = site
-        .cli(
-            root,
-            &[
-                "status",
-                "--submission",
-                pending["submission_id"].as_str().unwrap(),
-            ],
-            0,
-        )
-        .await;
-    assert_eq!(status["status"], "pending");
-    let restore = site
-        .cli(
-            root,
-            &[
-                "restore",
-                "--page",
-                page,
-                "--revision",
-                "1",
-                "--expected-revision",
-                "1",
-            ],
-            0,
-        )
-        .await;
-    assert_eq!(restore["status"], "pending");
-    let draft = site
-        .cli(
-            root,
-            &["publish", "page.html", "--name", "Early", "--draft-only"],
-            0,
-        )
-        .await;
-    assert_eq!(draft["status"], "pending");
-    assert!(draft["live_revision"].is_null());
-    let resubmit = site
-        .cli(
-            root,
-            &[
-                "publish",
-                "page.html",
-                "--page",
-                draft["page_id"].as_str().unwrap(),
-                "--expected-revision",
+                first["page_id"].as_str().unwrap(),
+                "--expected-active-version",
                 "none",
             ],
             0,
         )
         .await;
-    assert_eq!(resubmit["status"], "pending");
+    assert_eq!(next["version_no"], 2);
+    assert_eq!(next["status"], "saved");
+    assert_eq!(next["activation_no"], 0);
+    assert!(next["live_revision"].is_null());
 }
 
 #[tokio::test]
@@ -327,7 +341,7 @@ async fn streaming_upload_can_be_replayed_but_cannot_be_repurposed() {
     .unwrap();
     let operation = Uuid::new_v4().to_string();
     let mut args = [
-        "publish",
+        "create-page",
         "report",
         "--operation-id",
         &operation,
@@ -335,7 +349,8 @@ async fn streaming_upload_can_be_replayed_but_cannot_be_repurposed() {
         "Map",
     ];
     let result = site.cli(root, &args, 0).await;
-    assert_eq!(result["status"], "published");
+    assert_eq!(result["status"], "saved");
+    assert!(result["live_revision"].is_null());
     assert!(result["upload_id"].is_string());
     assert_eq!(site.cli(root, &args, 0).await, result);
     assert!(
@@ -360,7 +375,7 @@ async fn streaming_upload_can_be_replayed_but_cannot_be_repurposed() {
                 "files",
                 "--page",
                 result["page_id"].as_str().unwrap(),
-                "--revision",
+                "--version",
                 "1",
             ],
             0,
@@ -375,11 +390,40 @@ async fn streaming_upload_can_be_replayed_but_cannot_be_repurposed() {
     fs::write(pkg.join("index.html"), "<h1>Changed</h1>").unwrap();
     let changed = site.cli(root, &args, 4).await;
     assert_eq!(changed["error"]["code"], "operation_mismatch");
+
+    let next_operation = Uuid::new_v4().to_string();
+    let version_args = [
+        "create-version",
+        "report",
+        "--page",
+        result["page_id"].as_str().unwrap(),
+        "--expected-active-version",
+        "none",
+        "--operation-id",
+        &next_operation,
+    ];
+    let saved = site.cli(root, &version_args, 0).await;
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["version_no"], 2);
+    assert!(saved["upload_id"].is_string());
+    assert_ne!(saved["upload_id"], result["upload_id"]);
+    assert_ne!(saved["manifest_hash"], result["manifest_hash"]);
+    assert_eq!(
+        site.cli(root, &["receipt", "--operation", &next_operation], 0)
+            .await,
+        saved
+    );
+    assert_eq!(site.cli(root, &version_args, 0).await, saved);
+    site.direct = cli_support::credential(&site.pg.runtime, 1, &["submit"]).await;
+    assert_eq!(site.cli(root, &version_args, 0).await, saved);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM uploads")
         .fetch_one(&site.pg.runtime)
         .await
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(
+        count, 2,
+        "each save reserves exactly one upload despite replay"
+    );
 }
 
 #[cfg(unix)]
@@ -444,7 +488,7 @@ async fn local_validation_rejects_accidental_inclusions_before_any_network_write
             "token123",
             cmd,
             &[
-                "publish",
+                "create-page",
                 "pkg",
                 "--name",
                 "Rejected",
@@ -482,6 +526,7 @@ async fn text_and_title_search_visibility_tracks_current_group_membership_on_all
         .unwrap();
     let home = tempdir().unwrap();
     let root = home.path();
+    site.allow_activation().await;
     let term = "stellarphotometry";
     let mut target = Uuid::nil();
     for title in ["Nightwatch", "Private notes"] {
@@ -492,7 +537,9 @@ async fn text_and_title_search_visibility_tracks_current_group_membership_on_all
             "files":[{"path":"index.html","text":format!("<p>{term} {title}</p>")}]}),
             )
             .await;
-        assert_eq!(result["status"], "published");
+        assert_eq!(result["status"], "saved");
+        let active=site.mcp("activate_version",json!({"operation_id":Uuid::new_v4(),"page_id":result["page_id"],"version_no":1,"expected_activation":0})).await;
+        assert_eq!(active["status"], "active");
         if title == "Nightwatch" {
             target = pages::parse(&result["page_id"]).unwrap();
         }

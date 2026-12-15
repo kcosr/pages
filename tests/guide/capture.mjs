@@ -183,6 +183,19 @@ async function scenario(browser, chapter, figure, sensitive) {
   }
   const api = request(false),
     agent = request(true)
+  // A credential can save a version. Use the signed-in editor to activate
+  // fixtures, just as in the human-only default workflow.
+  const activate = async (version) => {
+    assert.equal(version.status, 'saved')
+    const active = await api('/pages/' + version.page_id + '/activations', {
+      version_no: version.version_no,
+      expected_activation: version.activation_no,
+    })
+    assert.equal(active.status, 'active')
+    assert.equal(active.live_revision, version.version_no)
+    return active
+  }
+  const createActive = async (input) => activate(await agent('/pages', input))
   const seed = JSON.parse(await readFile(resolve(root, 'tests/fixtures/library.json'), 'utf8'))
   const existing = (await agent('/items?project_id=' + project)).items.find((i) => i.title === seed.folder)
   const folder = existing?.id ?? (await agent('/folders', { project_id: project, title: seed.folder })).id
@@ -190,16 +203,19 @@ async function scenario(browser, chapter, figure, sensitive) {
   const fixture = resolve(root, 'tests/fixtures/field-guide')
   for (const path of await readdir(fixture))
     files.push({ path, text: await readFile(resolve(fixture, path), 'utf8') })
-  const published = (await agent('/items?parent_id=' + folder)).items.find(
+  const existingPage = (await agent('/items?parent_id=' + folder)).items.find(
     (i) => i.title === 'Through Webb’s eyes',
   )
-  const guide = published
-    ? { page_id: published.id, live_revision: published.live_revision }
-    : await agent('/pages', { title: 'Through Webb’s eyes', project_id: project, parent_id: folder, files })
+  const guide = existingPage
+    ? await api('/pages/' + existingPage.id).then(({ live_no }) => ({
+        page_id: existingPage.id,
+        live_revision: live_no,
+      }))
+    : await createActive({ title: 'Through Webb’s eyes', project_id: project, parent_id: folder, files })
   await page.goto('/')
   await page.getByRole('button', { name: 'Management menu' }).waitFor()
   const { capture } = await import('./' + chapter + '.mjs')
-  await capture({ page, figure, api, agent, project, folder, guide, origin, sensitive })
+  await capture({ page, figure, api, agent, activate, createActive, project, folder, guide, origin, sensitive })
   await page.close()
 }
 if (import.meta.main) {

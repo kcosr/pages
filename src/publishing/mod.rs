@@ -1,8 +1,9 @@
-//! Package preparation, immutable submissions and publication. The shared
+//! Package preparation, immutable versions and activation. The shared
 //! executor owns authentication, receipts, audit and transaction boundaries.
-mod decisions;
+mod activation;
 mod index;
 mod package;
+mod policy;
 mod preparation;
 mod read;
 mod submit;
@@ -34,15 +35,20 @@ pub async fn run(
         "start_upload" | "get_upload" | "put_upload_chunk" | "seal_upload" => {
             uploads::handle(db, actor, op, input, prepared).await
         }
-        "create_page" | "update_page" | "restore_revision" | "editor_save" => {
+        "create_page" | "create_version" | "editor_save" => {
             submit::handle(app, db, actor, op, input, prepared).await
         }
-        "get_submission" | "drafts" | "review" | "editor_get" | "list_revisions"
-        | "read_page_files" | "submission_files" | "editor_files" => {
+        "get_submission" | "drafts" | "version_detail" | "editor_get" | "list_versions"
+        | "activations" | "read_page_files" | "submission_files" | "editor_files" => {
             read::handle(app, db, actor, op, input, prepared).await
         }
-        "publish" | "reject" | "withdraw_preview" | "withdraw" | "editor_discard"
-        | "editor_submit" => decisions::handle(app, db, actor, op, input, prepared).await,
+        "activate_version" | "discard_version" | "withdraw_preview" | "withdraw"
+        | "editor_discard" | "editor_version" => {
+            activation::handle(app, db, actor, op, input, prepared).await
+        }
+        "project_policy" | "item_policy" | "set_project_policy" | "set_item_policy" => {
+            policy::handle(db, actor, op, input).await
+        }
         _ => Err(Error::missing()),
     }
 }
@@ -107,15 +113,15 @@ async fn destination(
         return Err(Error::missing());
     }
     lock_project(db, id, exclusive).await?;
-    let role = required_role(db, actor, id, parent.or(target), Role::Contributor).await?;
+    let role = required_role(db, actor, id, parent.or(target), Role::Editor).await?;
     if let Some(target) = target {
-        check_proposal_visibility(db, actor, target, role).await?;
+        check_page_visibility(db, actor, target, role).await?;
     }
     Ok(id)
 }
 
 /// A known UUID alone cannot expose someone else's private editor work.
-async fn check_proposal_visibility(
+async fn check_page_visibility(
     db: &mut PgConnection,
     actor: &Actor,
     page: Uuid,
@@ -124,15 +130,14 @@ async fn check_proposal_visibility(
     let visible: bool = sqlx::query_scalar(
         "SELECT h.listed OR EXISTS (
          SELECT 1 FROM submissions s JOIN credentials c ON s.submitted_by=c.id
-         WHERE s.page_id=h.page_id
-          AND NOT (s.state='superseded' AND s.review_reason='editor' AND s.review_requested_at IS NULL)
-          AND ((s.state<>'working' AND (c.user_id=$2 OR $3))
-            OR ($4 AND c.user_id=$2))) FROM page_heads h WHERE h.page_id=$1",
+         WHERE s.page_id=h.page_id AND (
+           (s.state='saved' AND (c.user_id=$2 OR ($3 AND $4))) OR
+           (s.state='working' AND $3 AND c.user_id=$2))) FROM page_heads h WHERE h.page_id=$1",
     )
     .bind(page)
     .bind(actor.user_id)
-    .bind(role >= Role::Manager)
     .bind(actor.session)
+    .bind(role >= Role::Editor)
     .fetch_one(db)
     .await?;
     visible.then_some(()).ok_or_else(Error::missing)
@@ -156,8 +161,8 @@ async fn lock_page(db: &mut PgConnection, project: Uuid, page: Uuid) -> Result<O
 
 fn stale() -> Error {
     Error::conflict(
-        "review_stale",
-        "The proposal, published revision or audience changed. Review it again.",
+        "version_changed",
+        "The version or its contents changed. Reload and try again.",
     )
 }
 fn withdrawn() -> Error {
@@ -171,7 +176,7 @@ fn check_base(current: Option<i64>, expected: Option<i64>) -> Result<()> {
         let current = current.map_or_else(|| "none".to_string(), |v| v.to_string());
         return Err(Error::conflict(
             "revision_conflict",
-            format!("The live revision is {current}. Reload and reapply the change."),
+            format!("The active version is {current}. Reload and reapply the change."),
         ));
     }
     Ok(())

@@ -243,7 +243,7 @@ async fn restricted_link_needs_membership_and_session_public_link_needs_enableme
 }
 
 #[tokio::test]
-async fn previews_close_on_decision_live_views_pin_bytes_and_snapshots_renew() {
+async fn previews_close_on_activation_live_views_pin_bytes_and_snapshots_renew() {
     use pages::execute;
     let (_pg, app, owner, reader) = setup().await;
     let page = json!({"page_id":id(9)});
@@ -269,40 +269,55 @@ async fn previews_close_on_decision_live_views_pin_bytes_and_snapshots_renew() {
         .await
         .unwrap();
     assert!(working["revision"].is_null());
-    // This reader is a Manager, but even a reviewer cannot open private editor work.
+    // This second editor can preview saved versions but cannot open private work.
     assert!(
         view(&app, Some(&reader), "views", &submission)
             .await
             .is_err()
     );
     assert!(asset(&app, &path(&working, "index.html")).await.is_ok());
-    execute(
+    let saved = execute(
         &app,
         &owner,
-        "editor_submit",
+        "editor_version",
         json!({"operation_id":Uuid::new_v4(),
-        "submission_id":proposal["submission_id"],"manifest_hash":proposal["manifest_hash"]}),
+        "submission_id":proposal["submission_id"],"manifest_hash":proposal["manifest_hash"],"activate":false}),
     )
     .await
     .unwrap();
     assert!(asset(&app, &path(&working, "index.html")).await.is_err());
-    let pending = view(&app, Some(&reader), "views", &submission)
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["live_revision"], 1);
+    assert_eq!(saved["version_no"], 2);
+    let preview = view(&app, Some(&reader), "views", &submission)
         .await
         .unwrap();
-    assert!(asset(&app, &path(&pending, "index.html")).await.is_ok());
-    let review = execute(&app, &reader, "review", submission.clone())
+    assert!(asset(&app, &path(&preview, "index.html")).await.is_ok());
+    assert!(
+        view(
+            &app,
+            Some(&reader),
+            "views",
+            &json!({"page_id":id(9),"revision":2})
+        )
+        .await
+        .is_err()
+    );
+    let detail = execute(&app, &reader, "version_detail", submission.clone())
         .await
         .unwrap();
-    execute(
+    assert_eq!(detail["can_activate"], true);
+    let active = execute(
         &app,
         &reader,
-        "publish",
+        "activate_version",
         json!({"operation_id":Uuid::new_v4(),
-        "submission_id":proposal["submission_id"],"preconditions":review["preconditions"]}),
+        "page_id":id(9),"version_no":detail["version_no"],"expected_activation":detail["activation_no"]}),
     )
     .await
     .unwrap();
-    assert!(asset(&app, &path(&pending, "index.html")).await.is_err());
+    assert_eq!(active["activation_no"], 2);
+    assert!(asset(&app, &path(&preview, "index.html")).await.is_err());
     assert!(
         view(&app, Some(&reader), "views", &submission)
             .await

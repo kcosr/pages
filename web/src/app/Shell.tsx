@@ -71,9 +71,9 @@ function lazyRoute(load: () => Promise<{ default: ComponentType }>) {
 
 const Account = lazyRoute(() => import('../access/Account'))
 const Admin = lazyRoute(() => import('../access/Admin'))
-const Editor = lazyRoute(() => import('../review/Editor'))
-const Drafts = lazyRoute(() => import('../review/Review').then((m) => ({ default: m.Drafts })))
-const ReviewScreen = lazyRoute(() => import('../review/Review').then((m) => ({ default: m.ReviewScreen })))
+const Editor = lazyRoute(() => import('../versions/Editor'))
+const Drafts = lazyRoute(() => import('../versions/Versions').then((m) => ({ default: m.Drafts })))
+const VersionScreen = lazyRoute(() => import('../versions/Versions').then((m) => ({ default: m.VersionScreen })))
 
 class RouteBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: unknown }> {
   state: { error: unknown } = { error: null }
@@ -131,7 +131,7 @@ function routePagePath(r: ReturnType<typeof parsePath>, background?: ReturnType<
 
 const titles: Record<string, string> = {
   drafts: 'Drafts',
-  review: 'Review',
+  versions: 'Version details',
   search: 'Search',
   recent: 'Recent',
   trash: 'Trash',
@@ -185,6 +185,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
   const [focused, focus] = useState(false)
   const [modal, open] = useState<Modal | null>(null)
   const [menu, showMenu] = useState(false)
+  const [frameEpoch, reopen] = useState(0)
   const [live, setLive] = useState<number | null>(null)
   const pane = useRef<HTMLElement>(null)
   const dirty = useRef(false)
@@ -203,7 +204,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
   const pagePath = routePagePath(route, background)
   const page = useRead<Item>(pagePath, routeChange, true)
   const drafts = useList<{ submission_id: string }>(
-    can(page.data, 'review') ? query('/drafts', { status: 'pending', page_id: viewer?.id, limit: 1 }) : null,
+    can(page.data, 'activate') ? query('/drafts', { status: 'saved', page_id: viewer?.id, limit: 1 }) : null,
     routeChange,
   )
   const selected = page.data ?? listing.data?.folder ?? null
@@ -320,7 +321,10 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     const denied = [listing.error, page.error].some(
       (error) => error instanceof Failure && (error.status === 403 || error.status === 404),
     )
-    if (denied) bumpNav((n) => n + 1)
+    if (denied) {
+      bumpNav((n) => n + 1)
+      open(null)
+    }
   }, [listing.error, page.error])
   const liveRoute = Boolean(
     pagePath ||
@@ -336,11 +340,33 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     const check = () => {
       if (!document.hidden) bump((n) => n + 1)
     }
-    window.addEventListener('focus', check)
+    // Clicking out of the embedded document fires window focus between
+    // pointerdown and click. A refresh at that point would disable the
+    // targeted button before its click arrives. External focus still refreshes.
+    let fromFrame = false
+    const pointerStart = () => {
+      fromFrame = document.hasFocus() && document.activeElement instanceof HTMLIFrameElement
+    }
+    const pointerEnd = () => {
+      fromFrame = false
+    }
+    const refocus = () => {
+      if (!fromFrame) check()
+      fromFrame = false
+    }
+    window.addEventListener('pointerdown', pointerStart, true)
+    window.addEventListener('pointerup', pointerEnd, true)
+    window.addEventListener('pointercancel', pointerEnd, true)
+    window.addEventListener('blur', pointerEnd)
+    window.addEventListener('focus', refocus)
     const timer = pagePath ? setInterval(check, 45000) : undefined
     return () => {
       if (timer !== undefined) clearInterval(timer)
-      window.removeEventListener('focus', check)
+      window.removeEventListener('pointerdown', pointerStart, true)
+      window.removeEventListener('pointerup', pointerEnd, true)
+      window.removeEventListener('pointercancel', pointerEnd, true)
+      window.removeEventListener('blur', pointerEnd)
+      window.removeEventListener('focus', refocus)
     }
   }, [liveRoute, pagePath])
   useLayoutEffect(() => {
@@ -435,8 +461,8 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     case 'drafts':
       view = <Drafts />
       break
-    case 'review':
-      view = <ReviewScreen />
+    case 'versions':
+      view = <VersionScreen />
       break
     case 'trash':
       view = <Trash />
@@ -463,7 +489,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
           )}
           {viewer.revision ? (
             <div className="row version-banner">
-              <span className="grow">Viewing revision {viewer.revision}</span>
+              <span className="grow">Viewing version {viewer.revision}</span>
               <button onClick={() => go(href(page.data!))}>Back to current</button>
             </div>
           ) : null}
@@ -471,13 +497,12 @@ export default function Shell({ session, accept }: { session: Session; accept: (
             <div className="sheet">
               <h1>Page withdrawn</h1>
               <p>
-                The current revision is unavailable. Publish a replacement or restore an available revision from
-                history.
+                The active version is unavailable. Activate a different version from history or save a replacement.
               </p>
             </div>
           ) : (
             <Frame
-              key={viewer.url}
+              key={viewer.url + '-' + frameEpoch}
               head={viewer.revision ? null : page.data.live_no}
               onGrant={(grant) => setLive(grant.revision)}
               target={viewer.revision ? { page_id: viewer.id, revision: viewer.revision } : { page_id: viewer.id }}
@@ -499,6 +524,12 @@ export default function Shell({ session, accept }: { session: Session; accept: (
         selected,
         open,
         refresh,
+        showActive: (pageId, number, replace) => {
+          go('/p/' + pageId, replace)
+          setLive(number)
+          reopen((n) => n + 1)
+          refresh('Activated v' + number)
+        },
         message,
         updateSession: async () => accept(await get<Session>('/session')),
         logout,
@@ -529,14 +560,18 @@ export default function Shell({ session, accept }: { session: Session; accept: (
           {page.data && (
             <>
               {drafts.items[0] && (
-                <button className="tag pending" onClick={() => go('/review/' + drafts.items[0]!.submission_id)}>
-                  Review
+                <button
+                  className="tag inactive"
+                  title="Open inactive version"
+                  onClick={() => go('/versions/' + drafts.items[0]!.submission_id)}
+                >
+                  Inactive
                 </button>
               )}
               {can(page.data, 'history') && (
                 <button
-                  aria-label="Revision history"
-                  title="Revision history"
+                  aria-label="Version history"
+                  title="Version history"
                   disabled={page.refreshing}
                   onClick={() => open({ type: 'history', item: page.data! })}
                 >

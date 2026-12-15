@@ -3,7 +3,7 @@
 WITH RECURSIVE
 subjects AS MATERIALIZED (SELECT id FROM effective_principals($1)),
 direct AS MATERIALIZED (
-    SELECT item_id, max(CASE role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END) AS rank
+    SELECT item_id, max(CASE role WHEN 'owner' THEN 4 WHEN 'editor' THEN 3 ELSE 1 END) AS rank
     FROM item_grants JOIN subjects ON principal_id=subjects.id
     WHERE (SELECT multi_user FROM site)
     GROUP BY item_id
@@ -13,7 +13,7 @@ roots AS MATERIALIZED (
            CASE WHEN p.owner_id=$1 THEN 4 ELSE coalesce(m.rank,0) END AS rank
     FROM projects p CROSS JOIN site cfg
     LEFT JOIN (
-        SELECT project_id, max(CASE role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END) AS rank
+        SELECT project_id, max(CASE role WHEN 'owner' THEN 4 WHEN 'editor' THEN 3 ELSE 1 END) AS rank
         FROM project_members JOIN subjects ON principal_id=subjects.id
         GROUP BY project_id
     ) m ON m.project_id=p.id AND cfg.multi_user
@@ -26,7 +26,7 @@ candidates(id,tier,at) AS (
     /* source */
 ),
 live AS MATERIALIZED (
-    SELECT i.id, i.project_id, i.parent_id, i.title_key, c.tier, c.at, h.live_no, r.rank AS base,
+    SELECT i.id, i.project_id, i.parent_id, i.title_key, c.tier, c.at, h.live_no, h.activation_no, r.rank AS base,
            w.withdrawn
     FROM candidates c JOIN items i ON i.id=c.id JOIN roots r ON r.id=i.project_id
     LEFT JOIN page_heads h ON h.page_id=i.id
@@ -69,7 +69,7 @@ authorized AS (
     FROM live l LEFT JOIN grants g ON g.container=l.parent_id
     LEFT JOIN direct d ON d.item_id=l.id
     WHERE ((l.parent_id IS NULL AND $4 IS NULL) OR g.container IS NOT NULL)
-      AND greatest(l.base,g.rank,d.rank)>=CASE WHEN l.withdrawn THEN 2 ELSE 1 END
+      AND greatest(l.base,g.rank,d.rank)>=CASE WHEN l.withdrawn THEN 3 ELSE 1 END
 ),
 scored AS (
     SELECT a.*, CASE WHEN tier=5 THEN -round(similarity(title_key,$3::text)*1000000)::int
@@ -111,7 +111,7 @@ SELECT s.id, s.tier, s.score, s.title_key, s.at, s.rank, s.parent_rank,
        i.kind::text AS kind, i.title, i.version, i.changed_at,
        CASE WHEN s.base>0 THEN s.project_id END AS project_id,
        CASE WHEN s.parent_rank>0 THEN s.parent_id END AS parent_id,
-       s.live_no, s.withdrawn, ap.path,
+       s.live_no, s.activation_no, s.withdrawn, ap.path,
        CASE WHEN s.tier=6 THEN left(ts_headline('simple',t.body,plainto_tsquery('simple',
            -- Case folding can change character counts (Straße becomes strasse).
            -- Both projections use the extractor's single word separator. Use

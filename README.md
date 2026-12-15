@@ -1,12 +1,14 @@
 # Pages
 
-Publish an HTML file or a folder of web assets and get a stable link. Pages keeps the library, source files and revision history in PostgreSQL. Readers can run an interactive report while you review the next version.
+Turn an HTML file or a folder of web assets into a page with a stable link. Pages keeps your files, versions and library in PostgreSQL. You can try an interactive update while readers keep using the active version.
 
 [Open your first page](docs/guide/start.md) · [Install Pages](docs/operators/installation.md) · [Connect an agent](docs/reference/agents.md)
 
 ![The Pages library beside an interactive field guide with a Hubble and Webb comparison slider](docs/reader.png)
 
-Start with a private library and one local owner. Browse by folder, filter titles, or [search published text](docs/guide/search.md). Hide the library for a full-height view. [Edit a page](docs/guide/editing.md), [review an update](docs/guide/review.md) or restore a previous revision. Agents use the CLI, HTTP or MCP. By default, an agent with publishing permission can publish new personal pages immediately. Updates wait for a human decision.
+Start with a private library and one local owner. Browse folders, filter titles or [search page text](docs/guide/search.md). Hide the library for a full-height view. [Edit a page](docs/guide/editing.md), [compare versions](docs/guide/versions.md) or switch back to an earlier version without copying it. For teams, add shared projects with Viewers, Editors and one or more Owners.
+
+Agents use the CLI, HTTP or MCP. Each upload creates an inactive version. By default, you choose when to activate it. You can [allow an agent to activate its own changes](docs/guide/publishing.md#let-an-agent-activate-a-version) in specific places.
 
 ## Run locally
 
@@ -33,15 +35,15 @@ Open [localhost on port 3000](http://localhost:3000) and sign in as **owner** wi
 
 ## Publish the example
 
-From another shell in the checkout, [authorize the Pages CLI](docs/guide/oauth.md) in your browser. Check **My pages**, review the requested permissions, then choose **Allow access**. Return to the terminal and publish the example.
+From another shell in the checkout, [authorize the Pages CLI](docs/guide/oauth.md) in your browser. Select **My pages** and choose **Allow access**.
 
 ```sh
 export PAGES_URL=http://localhost:3000
-target/release/pages login --scope browse,submit,publish
-target/release/pages publish examples/webb --name "Through Webb’s eyes" --json
+target/release/pages login --scope browse,submit
+target/release/pages create-page examples/webb --name "Through Webb’s eyes" --json
 ```
 
-Open the returned `viewer_url`. If your policy requires review, open **Drafts** and preview the package before publishing. The [sample](examples/webb/) includes its own JavaScript, styles and images. See [package support and image credits](docs/reference/example.md).
+Open the returned `version_url` and select **Preview**. Try the comparison slider and the exposure calculator. Choose **Activate** and confirm **Activate v1**. Readers with access can now open the page. The [sample](examples/webb/) includes JavaScript, styles and images. See [package support and image credits](docs/reference/example.md).
 
 ## Go further
 

@@ -89,7 +89,7 @@ async fn item_grants_cut_off_private_ancestors_and_follow_revocation() {
     let folder = call(&app, &sam, "list_items", json!({"parent_id":id(8)})).await;
     assert_eq!(folder["project"], Value::Null);
     assert_eq!(folder["path"][0]["title"], "Guides");
-    assert_eq!(folder["items"][0]["role"], "manager");
+    assert_eq!(folder["items"][0]["role"], "editor");
     assert_eq!(folder["items"][0]["path"], folder["path"]);
     assert_eq!(folder["items"][0]["title"], "Atlas");
     assert!(!folder.to_string().contains(&id(6).to_string()));
@@ -115,7 +115,7 @@ async fn item_grants_cut_off_private_ancestors_and_follow_revocation() {
         .await
         .unwrap();
     let details = call(&app, &sam, "item_access", json!({"item_id":id(9)})).await;
-    assert_eq!(details["role"], "manager");
+    assert_eq!(details["role"], "editor");
     assert_eq!(details["sources"].as_array().unwrap().len(), 2);
     let search = call(&app, &sam, "search_pages", json!({"q":"At"})).await;
     assert_eq!(search["items"].as_array().unwrap().len(), 1);
@@ -192,7 +192,7 @@ async fn search_cursor_rechecks_group_roles_and_skips_revoked_excerpts() {
     let first = call(&app, &sam, "search_pages", query(&Value::Null)).await;
     let row = &first["items"][0];
     assert_eq!(row["title"], "Asterism 1");
-    assert_eq!(row["role"], "manager");
+    assert_eq!(row["role"], "editor");
     assert!(
         row["allowed_actions"]
             .as_array()
@@ -608,16 +608,33 @@ async fn move_previews_detect_changes_cycles_and_transfer_permissions() {
     );
 }
 
-async fn publish_operation(app: &App, actor: &Actor, op: &str, request: Value) -> Value {
-    let package = pages::publishing::prepare(app, actor, op, &request)
+async fn version_actors(app: &App) -> (Actor, Actor) {
+    let mut session = axum::http::HeaderMap::new();
+    session.insert("cookie", "__Host-pages=browser".parse().unwrap());
+    let mut token = axum::http::HeaderMap::new();
+    token.insert("authorization", "Bearer secret".parse().unwrap());
+    let owner = pages::auth::authenticate(app, &session, false, "/api/v1")
         .await
         .unwrap();
-    let mut tx = app.pool.begin().await.unwrap();
-    let response = pages::publishing::run(app, &mut tx, actor, op, &request, package)
+    let agent = pages::auth::authenticate(app, &token, false, "/api/v1")
         .await
         .unwrap();
-    tx.commit().await.unwrap();
-    response
+    (owner, agent)
+}
+
+async fn version_operation(app: &App, actor: &Actor, op: &str, request: Value) -> Value {
+    pages::execute(app, actor, op, request)
+        .await
+        .unwrap_or_else(|e| panic!("{op} failed: {e}"))
+}
+
+async fn activate(app: &App, actor: &Actor, page: &Value, version: i64, expected: i64) {
+    let receipt=version_operation(app,actor,"activate_version",json!({
+        "operation_id": Uuid::new_v4(),"page_id":page,"version_no":version,"expected_activation":expected
+    })).await;
+    assert_eq!(receipt["status"], "active");
+    assert_eq!(receipt["live_revision"], version);
+    assert_eq!(receipt["activation_no"], expected + 1);
 }
 
 async fn assert_hits(app: &App, actor: &Actor, query: &str, count: usize) {
@@ -636,17 +653,10 @@ async fn assert_hits(app: &App, actor: &Actor, query: &str, count: usize) {
 }
 
 #[tokio::test]
-async fn index_tracks_human_publication_and_excludes_private_proposals() {
+async fn index_tracks_activations_and_excludes_saved_and_discarded_versions() {
     let (pg, app) = setup().await;
-    let ada = person(1);
+    let (ada, agent) = version_actors(&app).await;
     let sam = person(2);
-    let agent = Actor {
-        session: false,
-        credential_id: id(5),
-        scopes: ["browse", "submit", "publish"].map(str::to_owned).to_vec(),
-        projects: vec![id(6)],
-        ..ada.clone()
-    };
     let files = |text: &str| {
         json!([
             {"path":"index.html","text":format!("<main>{text}</main><script>monsoon</script><div hidden>tornado</div>")},
@@ -660,8 +670,10 @@ async fn index_tracks_human_publication_and_excludes_private_proposals() {
     let input = json!({
         "operation_id":Uuid::new_v4(),"project_id":id(6),"title":"Orbit predictions","files":files(&first)
     });
-    let created = publish_operation(&app, &agent, "create_page", input).await;
-    assert_eq!(created["status"], "published");
+    let created = version_operation(&app, &agent, "create_page", input).await;
+    assert_eq!(created["status"], "saved");
+    assert_hits(&app, &ada, "STRASSE", 0).await;
+    activate(&app, &ada, &created["page_id"], 1, 0).await;
     let folded = call(
         &app,
         &ada,
@@ -685,38 +697,44 @@ async fn index_tracks_human_publication_and_excludes_private_proposals() {
         json!({"operation_id":Uuid::new_v4(),"page_id":created["page_id"],
         "expected_revision":1,"files":files(word)})
     };
-    for (word, action) in [("darkmatter", "reject"), ("apoapsis", "publish")] {
-        let draft = publish_operation(&app, &agent, "update_page", propose(word)).await;
-        assert_eq!(draft["status"], "pending");
+    for (word, number) in [("darkmatter", 2), ("apoapsis", 3)] {
+        let saved = version_operation(&app, &agent, "create_version", propose(word)).await;
+        assert_eq!(saved["status"], "saved");
+        assert_eq!(saved["version_no"], number);
         assert_hits(&app, &ada, "periapsis", 1).await;
         assert_hits(&app, &ada, word, 0).await;
-        let preview = publish_operation(
-            &app,
-            &ada,
-            "review",
-            json!({"submission_id":draft["submission_id"]}),
-        )
-        .await;
-        publish_operation(
-            &app,
-            &ada,
-            action,
-            json!({
-                "operation_id":Uuid::new_v4(),"submission_id":draft["submission_id"],
-                "preconditions":preview["preconditions"],"note":"Reviewed text"
-            }),
-        )
-        .await;
+        if number == 2 {
+            let discarded = version_operation(
+                &app,
+                &ada,
+                "discard_version",
+                json!({
+                    "operation_id":Uuid::new_v4(),"submission_id":saved["submission_id"]
+                }),
+            )
+            .await;
+            assert_eq!(discarded["status"], "discarded");
+        } else {
+            activate(&app, &ada, &created["page_id"], number, 1).await;
+        }
     }
     assert_hits(&app, &ada, "darkmatter", 0).await;
     assert_hits(&app, &ada, "STRASSE", 0).await;
     assert_hits(&app, &ada, "periapsis", 0).await;
     assert_hits(&app, &ada, "apoapsis", 1).await;
 
-    let private=publish_operation(&app,&agent,"create_page",json!({
+    // Reactivation must re-project the selected package even when its number
+    // is lower than the preceding version. Discarded bytes stay unsearchable.
+    activate(&app, &ada, &created["page_id"], 1, 2).await;
+    assert_hits(&app, &ada, "STRASSE", 1).await;
+    assert_hits(&app, &ada, "darkmatter", 0).await;
+    assert_hits(&app, &ada, "apoapsis", 0).await;
+    activate(&app, &ada, &created["page_id"], 3, 3).await;
+    assert_hits(&app, &ada, "apoapsis", 1).await;
+    let private=version_operation(&app,&agent,"create_page",json!({
         "operation_id":Uuid::new_v4(),"parent_id":id(8),"title":"Celestial Forecast","files":files("neutrino")
     })).await;
-    assert_eq!(private["status"], "pending");
+    assert_eq!(private["status"], "saved");
     for actor in [&ada, &sam] {
         assert_hits(&app, actor, "neutrino", 0).await;
         assert_hits(&app, actor, "celestial", 0).await;
@@ -757,21 +775,21 @@ async fn index_tracks_human_publication_and_excludes_private_proposals() {
         assert_hits(&app, &ada, query, 0).await;
     }
     assert_hits(&app, &ada, "apoapsis", 1).await;
-    let preview = publish_operation(
+    let preview = version_operation(
         &app,
         &ada,
         "withdraw_preview",
         json!({
-           "page_id":created["page_id"],"revision":2
+           "page_id":created["page_id"],"revision":3
         }),
     )
     .await;
-    publish_operation(
+    version_operation(
         &app,
         &ada,
         "withdraw",
         json!({
-           "operation_id":Uuid::new_v4(),"page_id":created["page_id"],"revision":2,
+           "operation_id":Uuid::new_v4(),"page_id":created["page_id"],"revision":3,
            "reason":"Test index removal","preconditions":preview["preconditions"]
         }),
     )
@@ -808,7 +826,7 @@ async fn concurrent_opens_do_not_fail_over_recent_history() {
 }
 
 #[tokio::test]
-async fn disabled_grants_do_not_change_a_managers_move_audience() {
+async fn disabled_grants_do_not_change_an_editors_move_audience() {
     let (pg, app) = setup().await;
     let sam = person(2);
     let folder = call(
@@ -858,48 +876,29 @@ async fn disabled_grants_do_not_change_a_managers_move_audience() {
 }
 
 #[tokio::test]
-async fn owner_can_trash_and_restore_closed_unpublished_work_without_reserving_a_title() {
-    let (_pg, app) = setup().await;
-    let ada = person(1);
+async fn owner_can_trash_and_restore_a_saved_version_without_reserving_a_title() {
+    let (pg, app) = setup().await;
+    let (ada, agent) = version_actors(&app).await;
     let sam = person(2);
-    let agent = Actor {
-        session: false,
-        credential_id: id(5),
-        projects: vec![id(6)],
-        scopes: vec!["submit".into()],
-        ..ada.clone()
-    };
-    let draft = publish_operation(
+    let draft = version_operation(
         &app,
         &agent,
         "create_page",
         json!({
-            "operation_id":Uuid::new_v4(),"parent_id":id(8),"title":"Dawn","draft_only":true,
-            "files":[{"path":"index.html","text":"Unapproved work"}]
+            "operation_id":Uuid::new_v4(),"parent_id":id(8),"title":"Dawn",
+            "files":[{"path":"index.html","text":"Inactive version"}]
         }),
     )
     .await;
-    assert_eq!(draft["status"], "pending");
+    assert_eq!(draft["status"], "saved");
     let target = json!({"submission_id":draft["submission_id"]});
-    let review = publish_operation(&app, &ada, "review", target.clone()).await;
-    let request = json!({"expected_version":review["preconditions"]["item_version"],"item_id":draft["page_id"]});
-    assert_eq!(
-        invoke(&app, &ada, "trash_preview", request.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "not_found"
-    );
-    publish_operation(
-        &app,
-        &ada,
-        "reject",
-        json!({
-            "operation_id":Uuid::new_v4(),"submission_id":draft["submission_id"],
-            "preconditions":review["preconditions"],"note":"Needs work"
-        }),
-    )
-    .await;
+    let item: Uuid = serde_json::from_value(draft["page_id"].clone()).unwrap();
+    let version: i64 = sqlx::query_scalar("SELECT version FROM items WHERE id=$1")
+        .bind(item)
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+    let request = json!({"item_id":item,"expected_version":version});
     assert_eq!(
         invoke(&app, &sam, "trash_preview", request.clone())
             .await
@@ -928,13 +927,24 @@ async fn owner_can_trash_and_restore_closed_unpublished_work_without_reserving_a
     let result = call(&app, &sam, "search_pages", json!({"q":"Dawn"})).await;
     assert_eq!(result["items"].as_array().unwrap().len(), 1);
     assert_eq!(result["items"][0]["id"], folder["id"]);
-    let restored = publish_operation(&app, &ada, "review", target).await;
-    assert_eq!(restored["status"], "rejected");
+    let restored = version_operation(&app, &ada, "version_detail", target).await;
+    assert_eq!(restored["status"], "saved");
     assert!(restored["live_revision"].is_null());
+    let conflict = pages::execute(
+        &app,
+        &ada,
+        "activate_version",
+        json!({
+            "operation_id":Uuid::new_v4(),"page_id":item,"version_no":1,"expected_activation":0
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.code, "title_unavailable");
 }
 
 #[tokio::test]
-async fn withdrawn_heads_allow_browser_history_for_contributors_only() {
+async fn withdrawn_heads_allow_browser_history_for_editors_and_owners() {
     let (pg, app) = setup().await;
     let ada = person(1);
     let sam = person(2);
@@ -976,7 +986,7 @@ async fn withdrawn_heads_allow_browser_history_for_contributors_only() {
             .code,
         "not_found"
     );
-    sqlx::query("UPDATE item_grants SET role='contributor'")
+    sqlx::query("UPDATE item_grants SET role='editor'")
         .execute(&pg.runtime)
         .await
         .unwrap();
@@ -1145,13 +1155,16 @@ async fn folder_listing_scopes_withdrawal_check_to_selected_candidates() {
          SELECT md5('wd_pkg'||n)::uuid,'index.html','text/html',sha256('<h1>Common content</h1>'::bytea)
          FROM generate_series(1,1000) n;
          UPDATE packages SET sealed=true WHERE NOT sealed;
-         INSERT INTO submissions(id,page_id,package_id,submitted_by,policy_version,state,decided_by,decided_at)
+         INSERT INTO submissions(id,page_id,package_id,submitted_by,version_no,state)
          SELECT md5('wd_sub'||n)::uuid,md5('wd_page'||n)::uuid,md5('wd_pkg'||n)::uuid,
-                '00000000-0000-0000-0000-000000000005',1,'published','00000000-0000-0000-0000-000000000005',now()
+                '00000000-0000-0000-0000-000000000005',1,'activated'
          FROM generate_series(1,1000) n;
          INSERT INTO publications(page_id,revision_no,submission_id)
          SELECT md5('wd_page'||n)::uuid,1,md5('wd_sub'||n)::uuid FROM generate_series(1,1000) n;
-         UPDATE page_heads SET live_no=1 WHERE live_no IS NULL;
+         INSERT INTO activations(page_id,activation_no,version_no,activated_by)
+         SELECT md5('wd_page'||n)::uuid,1,1,'00000000-0000-0000-0000-000000000004'
+         FROM generate_series(1,1000) n;
+         UPDATE page_heads SET live_no=1,activation_no=1 WHERE live_no IS NULL;
          INSERT INTO withdrawals(package_id,withdrawn_by,reason)
          SELECT md5('wd_pkg'||n)::uuid,'00000000-0000-0000-0000-000000000001','cleanup'
          FROM generate_series(1,1000) n;

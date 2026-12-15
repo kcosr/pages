@@ -94,17 +94,21 @@ pub enum File {
 
 input!(Create {
     operation_id: Uuid, project_id: Option<Uuid>, parent_id: Option<Uuid>, #[schemars(length(min=1,max=180))] title: String,
-    files: Option<Vec<File>>, upload_id: Option<Uuid>, draft_only: Option<bool>,
+    files: Option<Vec<File>>, upload_id: Option<Uuid>,
     #[schemars(length(max=2000))] message: Option<String>
 });
 input!(Update {
     operation_id: Uuid, page_id: Uuid, #[schemars(range(min=1))] expected_revision: Option<u64>,
-    files: Option<Vec<File>>, upload_id: Option<Uuid>, draft_only: Option<bool>,
+    files: Option<Vec<File>>, upload_id: Option<Uuid>,
     #[schemars(length(max=2000))] message: Option<String>
 });
-input!(Restore {
-    operation_id: Uuid, page_id: Uuid, #[schemars(range(min=1))] revision: u64, #[schemars(range(min=1))] expected_revision: u64,
-    draft_only: Option<bool>, #[schemars(length(max=2000))] message: Option<String>
+input!(Activate {
+    operation_id: Uuid,
+    page_id: Uuid,
+    #[schemars(range(min = 1))]
+    version_no: u64,
+    #[schemars(description = "Current activation counter. Use 0 before the first activation.")]
+    expected_activation: u64
 });
 
 pub(super) fn schema<T: JsonSchema>() -> Value {
@@ -132,7 +136,7 @@ pub(super) fn package_schema<T: JsonSchema>(update: bool) -> Value {
             .unwrap()
             .push(json!("expected_revision"));
         s["properties"]["expected_revision"]["description"] =
-            json!("Required live revision. Use null only before the first publication.");
+            json!("Required active version number. Use null when the page has no active version.");
     }
     s
 }

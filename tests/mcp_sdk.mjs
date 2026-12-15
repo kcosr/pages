@@ -18,7 +18,7 @@ export async function openPagesMcp(origin, token) {
   async function call(name, args = {}) {
     const result = await client.callTool({ name, arguments: args })
     assert(!result.isError, name + ' failed with ' + result.structuredContent?.error?.code)
-    assert(result.structuredContent && result.content.some(c => c.type === 'text'))
+    assert(result.structuredContent && result.content.some((c) => c.type === 'text'))
     return result.structuredContent
   }
   return { client, tools, call, close: () => client.close() }
@@ -33,39 +33,69 @@ async function verify() {
   try {
     assert.equal(client.getServerVersion()?.name, 'pages')
     assert.equal(tools.length, 16)
+    assert.equal(tools.find((t) => t.name === 'activate_version').annotations.destructiveHint, true)
     const project = (await call('list_projects')).items[0]
     assert.equal(project.id, settings.project)
     const first = '<h1>Stellarphotometry</h1>'
     const created = await call('create_page', {
-      operation_id: crypto.randomUUID(), project_id: project.id,
-      title: 'SDK observation notes', files: [{ path: 'index.html', text: first }],
+      operation_id: crypto.randomUUID(),
+      project_id: project.id,
+      title: 'SDK observation notes',
+      files: [{ path: 'index.html', text: first }],
     })
-    assert.equal(created.status, 'published')
-    assert.equal(created.published_revision, 1)
+    assert.equal(created.status, 'saved')
+    assert.equal(created.version_no, 1)
+    assert.equal(created.live_revision, null)
+    assert.equal(created.activation_no, 0)
+    assert.equal(created.can_activate, true)
     const page_id = created.page_id
+    const firstActive = await call('activate_version', {
+      operation_id: crypto.randomUUID(),
+      page_id,
+      version_no: 1,
+      expected_activation: 0,
+    })
+    assert.equal(firstActive.status, 'active')
+    assert.equal(firstActive.activation_no, 1)
     const hits = await call('search_pages', { q: 'Stellarphotometry', include_text: true })
-    assert.deepEqual(hits.items.map(item => item.id), [page_id])
+    assert.deepEqual(
+      hits.items.map((item) => item.id),
+      [page_id],
+    )
     const source = await call('read_page_files', { page_id, path: 'index.html', revision: 1 })
     assert.equal(Buffer.from(source.data_base64, 'base64').toString(), first)
     const updated = '<h1>Galacticspectroscopy</h1>'
     const operation_id = crypto.randomUUID()
-    const proposal = await call('update_page', {
-      operation_id, page_id, expected_revision: 1, files: [{ path: 'index.html', text: updated }],
+    const saved = await call('create_version', {
+      operation_id,
+      page_id,
+      expected_revision: 1,
+      files: [{ path: 'index.html', text: updated }],
     })
-    assert.equal(proposal.status, 'pending')
-    assert.equal(proposal.live_revision, 1)
-    const submission_id = proposal.submission_id
-    assert.equal((await call('get_submission', { submission_id })).status, 'pending')
+    assert.equal(saved.status, 'saved')
+    assert.equal(saved.live_revision, 1)
+    assert.equal(saved.version_no, 2)
+    const submission_id = saved.submission_id
+    assert.equal((await call('get_submission', { submission_id })).status, 'saved')
     assert.equal((await call('get_page', { page_id })).live_no, 1)
-    // Wait for a real browser-session decision at the HTTP boundary.
-    console.log(submission_id)
-    assert.equal((await lines.next()).value, 'decided')
-    const status = await call('get_submission', { submission_id })
-    assert.equal(status.status, 'published')
-    assert.equal(status.published_revision, 2)
-    assert.deepEqual(await call('get_operation', { operation_id }), proposal)
-    const live = await call('read_page_files', { page_id, path: 'index.html', revision: 2 })
-    assert.equal(Buffer.from(live.data_base64, 'base64').toString(), updated)
+    const inactive = await call('read_page_files', { page_id, path: 'index.html', revision: 2 })
+    assert.equal(Buffer.from(inactive.data_base64, 'base64').toString(), updated)
+    const versions = await call('list_versions', { page_id })
+    assert.deepEqual(
+      versions.items.map((item) => item.status),
+      ['saved', 'active'],
+    )
+    const active = await call('activate_version', {
+      operation_id: crypto.randomUUID(),
+      page_id,
+      version_no: 2,
+      expected_activation: saved.activation_no,
+    })
+    assert.equal(active.status, 'active')
+    assert.equal(active.activation_no, 2)
+    assert.equal((await call('get_submission', { submission_id })).status, 'active')
+    assert.equal((await call('get_page', { page_id })).live_no, 2)
+    assert.deepEqual(await call('get_operation', { operation_id }), saved)
     assert.deepEqual((await call('search_pages', { q: 'Stellarphotometry', include_text: true })).items, [])
   } finally {
     input.close()

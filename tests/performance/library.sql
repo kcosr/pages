@@ -1,4 +1,4 @@
--- Synthetic published pages. All immutable packages can refer to one small
+-- Synthetic active pages. All immutable packages can refer to one small
 -- shared blob. Insert through the regular constraints and sealing triggers.
 BEGIN;
 SET LOCAL statement_timeout = '120s';
@@ -24,14 +24,17 @@ FROM generate_series(0,49999) n;
 UPDATE packages SET sealed=true WHERE NOT sealed;
 -- The pre-existing library predates the timed submissions and is outside
 -- the account's rolling one-minute rate window.
-INSERT INTO submissions(id,page_id,package_id,submitted_by,policy_version,state,decided_by,decided_at,submitted_at)
+INSERT INTO submissions(id,page_id,package_id,submitted_by,version_no,state,submitted_at)
 SELECT md5('submission'||n)::uuid,md5('report'||n)::uuid,md5('package'||n)::uuid,
-    id,1,'published',id,now()-interval '1 day',now()-interval '1 day'
+    id,1,'activated',now()-interval '1 day'
 FROM generate_series(0,49999) n CROSS JOIN credentials
 WHERE credentials.id='00000000-0000-0000-0000-000000000005';
 INSERT INTO publications(page_id,revision_no,submission_id)
 SELECT md5('report'||n)::uuid,1,md5('submission'||n)::uuid FROM generate_series(0,49999) n;
-UPDATE page_heads SET live_no=1 WHERE live_no IS NULL;
+INSERT INTO activations(page_id,activation_no,version_no,activated_by,activated_at)
+SELECT md5('report'||n)::uuid,1,1,'00000000-0000-0000-0000-000000000004',now()-interval '1 day'
+FROM generate_series(0,49999) n;
+UPDATE page_heads SET live_no=1,activation_no=1 WHERE live_no IS NULL;
 INSERT INTO page_text(page_id,revision_no,body,folded)
 SELECT md5('report'||n)::uuid,1,'Common content','common content' FROM generate_series(0,49999) n;
 

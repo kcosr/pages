@@ -292,8 +292,8 @@ impl Node {
                 owner,
                 "/account/tokens",
                 json!({"operation_id":Uuid::new_v4(),
-            "label":"Cross-instance publishing","project_ids":[project],"expires_days":1,
-            "scopes":["browse","source","submit","publish","organize"]}),
+            "label":"Cross-instance automation","project_ids":[project],"expires_days":1,
+            "scopes":["browse","source","submit","activate","organize"]}),
             )
             .await;
         (
@@ -335,7 +335,33 @@ impl Node {
 const ORIGINAL: &str = "<h1>Originalstar</h1>";
 const UPDATED: &str = "<h1>Revisedstar</h1>";
 
-async fn staged_publication(a: &Node, b: &Node, agent: &Auth, project: &str) -> Value {
+fn activation(version: i64, expected: i64) -> Value {
+    json!({"operation_id":Uuid::new_v4(),"version_no":version,"expected_activation":expected})
+}
+
+async fn activate_first(node: &Node, actor: &Auth, saved: &Value) -> Value {
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["version_no"], 1);
+    assert_eq!(saved["activation_no"], 0);
+    assert!(saved["viewer_url"].is_null());
+    assert!(saved["live_revision"].is_null());
+    let page = field(saved, "page_id");
+    let active = node
+        .post(
+            actor,
+            &format!("/pages/{page}/activations"),
+            activation(1, 0),
+        )
+        .await;
+    assert_eq!(active["status"], "active");
+    assert_eq!(active["live_revision"], 1);
+    assert_eq!(active["activation_no"], 1);
+    assert_eq!(active["manifest_hash"], saved["manifest_hash"]);
+    assert_eq!(active["viewer_url"], format!("{ORIGIN}/p/{page}"));
+    active
+}
+
+async fn staged_activation(a: &Node, b: &Node, owner: &Auth, agent: &Auth, project: &str) -> Value {
     let notes = "A".repeat(100_000);
     let package = [("index.html", ORIGINAL), ("notes.txt", notes.as_str())];
     let manifest=package.map(|(path,text)|json!({"path":path,"size":text.len(),"sha256":hex::encode(digest(text.as_bytes()))}));
@@ -379,10 +405,21 @@ async fn staged_publication(a: &Node, b: &Node, agent: &Auth, project: &str) -> 
     assert_eq!(sealed["sealed"], true);
     let create = json!({"operation_id":Uuid::new_v4(),"project_id":project,"title":"Observatory","upload_id":upload});
     let first = a.post(agent, "/pages", create.clone()).await;
-    assert_eq!(first["status"], "published");
+    assert_eq!(first["status"], "saved");
     assert_eq!(first["manifest_hash"], sealed["manifest_hash"]);
     assert_eq!(b.post(agent, "/pages", create).await, first);
-    first
+    let page = field(&first, "page_id");
+    let url = format!("/pages/{page}/activations");
+    expect(
+        b.request(agent, Method::POST, &url).json(&activation(1, 0)),
+        403,
+    )
+    .await;
+    let policy = format!("/projects/{project}/activation-policy");
+    let initial = b.get(owner, &policy).await;
+    assert_eq!(initial["effective"], "human");
+    a.put(owner,&policy,json!({"operation_id":Uuid::new_v4(),"policy":"allow","access_version":initial["access_version"]})).await;
+    activate_first(b, agent, &first).await
 }
 
 async fn cursor(a: &Node, b: &Node, agent: &Auth, project: &str, page: &str) {
@@ -436,7 +473,7 @@ async fn grant(worker: &Node, owner: &Auth, page: &str, entries: Value) {
         .await;
 }
 
-async fn review_and_enable(
+async fn activate_and_enable(
     setup: &Installation,
     a: &Node,
     b: &Node,
@@ -444,12 +481,12 @@ async fn review_and_enable(
     agent: &Auth,
     page: &str,
 ) {
-    let path = format!("/pages/{page}/submissions");
+    let path = format!("/pages/{page}/versions");
     let change = json!({"operation_id":Uuid::new_v4(),"expected_revision":1,
         "files":[{"path":"index.html","text":UPDATED}]});
-    let pending = b.post(agent, &path, change.clone()).await;
-    assert_eq!(pending["status"], "pending");
-    let submission = format!("/submissions/{}", field(&pending, "submission_id"));
+    let saved = b.post(agent, &path, change.clone()).await;
+    assert_eq!(saved["status"], "saved");
+    let submission = format!("/submissions/{}", field(&saved, "submission_id"));
     let work = a
         .post(
             owner,
@@ -459,7 +496,7 @@ async fn review_and_enable(
         )
         .await;
     let editor = format!("/editor/drafts/{}", field(&work, "submission_id"));
-    let history = format!("/pages/{page}/revisions");
+    let history = path.clone();
     let before = a.get(agent, &history).await;
     let scopes = b.get(owner, "/account/tokens").await;
     let original_view = b.post(owner, "/views", json!({"page_id":page})).await;
@@ -481,7 +518,7 @@ async fn review_and_enable(
         assert_eq!(after["items"][0][key], scopes["items"][0][key]);
     }
     assert_eq!(b.get(owner, &editor).await["status"], "working");
-    assert_eq!(a.get(agent, &submission).await["status"], "pending");
+    assert_eq!(a.get(agent, &submission).await["status"], "saved");
     a.read(&original_view, ORIGINAL).await;
     b.read(&previous, ORIGINAL).await;
     let snapshot = b
@@ -527,16 +564,26 @@ async fn review_and_enable(
     )
     .await;
 
-    let reviewed = a.get(owner, &format!("{submission}/review")).await;
-    assert_eq!(reviewed["can_publish"], true);
-    let decision = json!({"operation_id":Uuid::new_v4(),"preconditions":reviewed["preconditions"]});
-    let publish = format!("{submission}/publish");
+    let detail = a.get(owner, &format!("{submission}/version")).await;
+    assert_eq!(detail["can_activate"], true);
+    assert_eq!(detail["version_no"], 2);
+    let request = activation(2, 1);
+    let activate = format!("/pages/{page}/activations");
     let (left, right) = tokio::join!(
-        b.post(owner, &publish, decision.clone()),
-        a.post(owner, &publish, decision)
+        b.post(owner, &activate, request.clone()),
+        a.post(owner, &activate, request)
     );
     assert_eq!(left, right);
-    assert_eq!(a.get(agent, &submission).await["published_revision"], 2);
+    assert_eq!(left["activation_no"], 2);
+    assert_eq!(a.get(agent, &submission).await["live_revision"], 2);
+    let events = b.get(owner, &activate).await;
+    let events = events["items"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    for (event, n, automated) in [(&events[0], 2, false), (&events[1], 1, true)] {
+        assert_eq!(event["version_no"], n);
+        assert_eq!(event["activation_no"], n);
+        assert_eq!(event["agent"], automated);
+    }
     assert_eq!(
         b.get(agent, &history).await["items"]
             .as_array()
@@ -544,14 +591,14 @@ async fn review_and_enable(
             .len(),
         2
     );
-    assert_eq!(a.post(agent, &path, change.clone()).await, pending);
+    assert_eq!(a.post(agent, &path, change.clone()).await, saved);
     assert_eq!(
         b.get(
             agent,
             &format!("/operations/{}", field(&change, "operation_id"))
         )
         .await,
-        pending
+        saved
     );
     expect(
         b.request(owner, Method::POST, "/views/renew")
@@ -619,9 +666,9 @@ async fn outage(
         .execute(&mut *gate)
         .await
         .unwrap();
-    let path = format!("/pages/{}/submissions", field(ticket, "page_id"));
+    let path = format!("/pages/{}/versions", field(ticket, "page_id"));
     let change = json!({"operation_id":Uuid::new_v4(),"expected_revision":2,
-        "files":[{"path":"index.html","text":"Review after interruption"}]});
+        "files":[{"path":"index.html","text":"Save after interruption"}]});
     let request = tokio::spawn(response(
         a.request(agent, Method::POST, &path).json(&change),
     ));
@@ -647,10 +694,10 @@ async fn outage(
     tokio::join!(a.ready(), b.ready());
     assert_eq!(b.get(owner, "/session").await["multi_user"], true);
     assert_eq!(count(&pg.runtime, objects).await, before);
-    let pending = b.post(agent, &path, change.clone()).await;
-    assert_eq!(pending["status"], "pending");
-    assert_eq!(pending["live_revision"], 2);
-    assert_eq!(a.post(agent, &path, change).await, pending);
+    let saved = b.post(agent, &path, change.clone()).await;
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["live_revision"], 2);
+    assert_eq!(a.post(agent, &path, change).await, saved);
     a.read(ticket, UPDATED).await;
 }
 
@@ -998,10 +1045,10 @@ async fn two_processes_share_authority_survive_loss_and_recover() {
     oauth_on_two_workers(&a, &b, &owner, project, &pg.runtime).await;
     a.settings(&owner, false).await;
     let (agent, token_id) = b.token(&owner, project).await;
-    let created = staged_publication(&a, &b, &agent, project).await;
+    let created = staged_activation(&a, &b, &owner, &agent, project).await;
     let page = field(&created, "page_id");
     cursor(&a, &b, &agent, project, page).await;
-    review_and_enable(&setup, &a, &b, &owner, &agent, page).await;
+    activate_and_enable(&setup, &a, &b, &owner, &agent, page).await;
     let view = json!({"page_id":page});
     let ticket = a.post(&owner, "/views", view.clone()).await;
     b.read(&ticket, UPDATED).await;
@@ -1085,7 +1132,7 @@ async fn two_processes_share_authority_survive_loss_and_recover() {
         "title":"After recovery","files":[{"path":"index.html","text":"Recovered"}]}),
         )
         .await;
-    assert_eq!(after["status"], "published");
+    activate_first(&c, &new_owner, &after).await;
     c.read(
         &c.post(&new_owner, "/views", json!({"page_id":after["page_id"]}))
             .await,
@@ -1115,7 +1162,7 @@ async fn two_processes_share_authority_survive_loss_and_recover() {
             "Revisedstar",
             "Originalstar",
             "Private notes",
-            "Review after interruption",
+            "Save after interruption",
         ] {
             assert!(
                 !log.contains(private),
@@ -1123,6 +1170,115 @@ async fn two_processes_share_authority_survive_loss_and_recover() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn concurrent_activations_and_rollback_share_a_generation_across_instances() {
+    let pg = Postgres::empty().await;
+    let setup = Installation::new(&pg.owner_url, &pg.runtime_url);
+    let mut a = setup.launch("a");
+    let mut b = setup.launch("b");
+    tokio::join!(a.ready(), b.ready());
+    let (owner, session) = a.login("ada", &setup.password).await;
+    let files = |body: &str| json!([{"path":"index.html","text":body}]);
+    let first = a
+        .post(
+            &owner,
+            "/pages",
+            json!({
+                "operation_id":Uuid::new_v4(),"project_id":session["project_id"],
+                "title":"Station log","files":files("First")
+            }),
+        )
+        .await;
+    activate_first(&b, &owner, &first).await;
+    let page = field(&first, "page_id");
+    let target = format!("/pages/{page}");
+    let versions = format!("{target}/versions");
+    let activations = format!("{target}/activations");
+    for (node, n, body) in [(&a, 2, "Second"), (&b, 3, "Third")] {
+        let saved = node
+            .post(
+                &owner,
+                &versions,
+                json!({
+                    "operation_id":Uuid::new_v4(),"expected_revision":1,"files":files(body)
+                }),
+            )
+            .await;
+        assert_eq!(saved["version_no"], n);
+        assert_eq!(saved["status"], "saved");
+        assert_eq!(saved["live_revision"], 1);
+        assert_eq!(saved["activation_no"], 1);
+    }
+    let activate =
+        |node: &Node, input: &Value| node.request(&owner, Method::POST, &activations).json(input);
+    let second = activation(2, 1);
+    let third = activation(3, 1);
+    let (left, right) = tokio::join!(
+        response(activate(&a, &second)),
+        response(activate(&b, &third))
+    );
+    let (success, conflict, winner, body, retry) =
+        match (left.status().as_u16(), right.status().as_u16()) {
+            (200, 409) => (left, right, 2, "Second", second),
+            (409, 200) => (right, left, 3, "Third", third),
+            other => panic!("expected one successful activation and one conflict, got {other:?}"),
+        };
+    let receipt: Value = success.json().await.unwrap();
+    assert_eq!(receipt["activation_no"], 2);
+    assert_eq!(receipt["live_revision"], winner);
+    let conflict_code = |r: Response| async {
+        assert_eq!(r.status(), 409);
+        assert_eq!(
+            r.json::<Value>().await.unwrap()["error"]["code"],
+            "activation_conflict"
+        );
+    };
+    conflict_code(conflict).await;
+    let view = json!({"page_id":page});
+    for (node, content) in [(&a, &b), (&b, &a)] {
+        let current = node.get(&owner, &target).await;
+        assert_eq!(current["live_no"], winner);
+        assert_eq!(current["activation_no"], 2);
+        content
+            .read(&node.post(&owner, "/views", view.clone()).await, body)
+            .await;
+    }
+    let restored = a.post(&owner, &activations, activation(1, 2)).await;
+    assert_eq!(restored["activation_no"], 3);
+    assert_eq!(restored["live_revision"], 1);
+    b.read(&a.post(&owner, "/views", view).await, "First").await;
+    // The live version is 1 again, yet a stale action prepared at the first
+    // activation is invalid. A receipt replay must have no additional effects.
+    conflict_code(response(activate(&b, &activation(winner, 1))).await).await;
+    conflict_code(response(activate(&b, &activation(1, 3))).await).await;
+    assert_eq!(b.post(&owner, &activations, retry).await, receipt);
+    let history = b.get(&owner, &activations).await;
+    let events = history["items"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    for (event, (number, version)) in events.iter().zip([(3, 1), (2, winner), (1, 1)]) {
+        assert_eq!(event["activation_no"], number);
+        assert_eq!(event["version_no"], version);
+        assert_eq!(event["agent"], false);
+    }
+    let all = a.get(&owner, &versions).await;
+    let items = all["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for (item, number) in items.iter().zip([3, 2, 1]) {
+        assert_eq!(item["revision"], number);
+        let expected = if number == 1 {
+            "active"
+        } else if number == winner {
+            "previous"
+        } else {
+            "saved"
+        };
+        assert_eq!(item["status"], expected);
+    }
+    a.terminate();
+    b.terminate();
+    tokio::join!(a.drained(), b.drained());
 }
 
 // Same PostgreSQL server and fixed application roles, two database URL paths.
@@ -1197,6 +1353,7 @@ async fn named_test_and_production_databases_use_independent_libraries() {
             "project_id":project,"title":title,"files":[{"path":"index.html","text":title}]}),
             )
             .await;
+        activate_first(here, user, &entry).await;
         let view = here
             .post(user, "/views", json!({"page_id":entry["page_id"]}))
             .await;

@@ -10,7 +10,7 @@ Sign in at the Pages address your operator provided. A single-user installation 
 
 *The local sign-in screen. On a team installation, you may also see a Microsoft sign-in option.*
 
-Select a folder to see what it contains. Select a page to read it. You can always use **Library** to switch pages. If the library is empty, create a page or publish from a folder of files.
+Select a folder to see what it contains. Select a page to read it. You can always use **Library** to switch pages. If the library is empty, create a page or import a folder of files. Save a private draft while you work. Save a numbered version to let other editors inspect it. Choose **Activate** when it’s ready for readers.
 
 If you cannot sign in, check the address and username with the operator. Use your local account password here. If you use Microsoft, choose **Sign in with Microsoft**.
 
@@ -24,9 +24,9 @@ Open **Help** from the management menu to search this guide. Help opens in anoth
 | Find a phrase or title | [Search the library](search.md) |
 | Connect a CLI or agent, approve access or disconnect | [Connect an app with OAuth](oauth.md) |
 | Manage optional API tokens or change my password | [Account and site settings](accounts.md) |
-| Submit HTML, images and scripts | [Publish from a folder, CLI, HTTP or MCP](publishing.md) |
+| Send HTML, images and scripts | [Create pages from a folder, CLI, HTTP or MCP](publishing.md) |
 | Make changes in my browser | [Edit a page and save a draft](editing.md) |
-| Compare files, publish or restore an earlier version | [Review a draft and manage revisions](review.md) |
+| Check changes or roll back | [Preview, compare and activate versions](versions.md) |
 | Invite people and assign roles | [Set up a team](teams.md) |
 | Choose who can browse or open a link | [Share a page or folder](sharing.md) |
 | Use Microsoft sign-in or refresh groups | [Microsoft Entra and Graph](microsoft.md) |

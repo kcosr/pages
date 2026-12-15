@@ -14,11 +14,11 @@ export interface AgentOperations {
   }
   get_page: {
     input: { page_id: string; }
-    result: { allowed_actions: Array<string>; changed_at: string; excerpt?: string | null; id: string; kind: string; live_no: number | null; match_reason?: string; parent_id: string | null; path: Array<{ id: string; kind: string; title: string; }>; project_id: string | null; role: string; title: string; version: number; }
+    result: { activation_no: number; allowed_actions: Array<string>; changed_at: string; excerpt?: string | null; id: string; kind: string; live_no: number | null; match_reason?: string; parent_id: string | null; path: Array<{ id: string; kind: string; title: string; }>; project_id: string | null; role: string; title: string; version: number; }
   }
-  list_revisions: {
+  list_versions: {
     input: { cursor?: string | null; limit?: number | null; page_id: string; }
-    result: { items: Array<{ author: string; manifest_hash: string; message: string | null; published_at: string; publisher: string; restore_revision: number | null; revision: number; submission_id: string; withdrawn: boolean; }>; next_cursor: string | null; }
+    result: { items: Array<{ activation_no: number; agent: boolean; author: string; credential: string; live_revision: number | null; manifest_hash: string; message: string | null; revision: number; status: "saved" | "active" | "previous"; submission_id: string; submitted_at: string; withdrawn: boolean; }>; next_cursor: string | null; }
   }
   read_page_files: {
     input: { limit?: number | null; offset?: number | null; page_id: string; path?: string | null; revision: number; }
@@ -41,24 +41,24 @@ export interface AgentOperations {
     result: { chunk_size: number; expires_at: string; manifest_hash: string; project_id?: string | null; received_chunks: Array<number>; sealed: boolean; total_bytes: number; upload_id: string; }
   }
   create_page: {
-    input: { draft_only?: boolean | null; files?: Array<{ path: string; text: string; } | { data_base64: string; path: string; }>; message?: string | null; operation_id: string; parent_id?: string | null; project_id?: string | null; title: string; upload_id?: string; } & ({ files: NonNullable<Array<{ path: string; text: string; } | { data_base64: string; path: string; }>>; upload_id?: never } | { upload_id: string; files?: never })
-    result: { author?: string; base_revision: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision: number | null; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision: number | null; review_reason: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; }
+    input: { files?: Array<{ path: string; text: string; } | { data_base64: string; path: string; }>; message?: string | null; operation_id: string; parent_id?: string | null; project_id?: string | null; title: string; upload_id?: string; } & ({ files: NonNullable<Array<{ path: string; text: string; } | { data_base64: string; path: string; }>>; upload_id?: never } | { upload_id: string; files?: never })
+    result: { activation_no: number; agent: boolean; author: string; base_activation: number; base_revision: number | null; can_activate: boolean; can_discard?: boolean; can_edit?: boolean; can_manage_policy?: boolean; can_trash?: boolean; can_withdraw?: boolean; credential: string; expected_version?: number; live_revision: number | null; live_withdrawn?: boolean; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; status: "saved"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; version_no: number; version_url: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; }
   }
-  update_page: {
-    input: { draft_only?: boolean | null; expected_revision: number | null; files?: Array<{ path: string; text: string; } | { data_base64: string; path: string; }>; message?: string | null; operation_id: string; page_id: string; upload_id?: string; } & ({ files: NonNullable<Array<{ path: string; text: string; } | { data_base64: string; path: string; }>>; upload_id?: never } | { upload_id: string; files?: never })
-    result: { author?: string; base_revision: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision: number | null; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision: number | null; review_reason: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; }
+  create_version: {
+    input: { expected_revision: number | null; files?: Array<{ path: string; text: string; } | { data_base64: string; path: string; }>; message?: string | null; operation_id: string; page_id: string; upload_id?: string; } & ({ files: NonNullable<Array<{ path: string; text: string; } | { data_base64: string; path: string; }>>; upload_id?: never } | { upload_id: string; files?: never })
+    result: { activation_no: number; agent: boolean; author: string; base_activation: number; base_revision: number | null; can_activate: boolean; can_discard?: boolean; can_edit?: boolean; can_manage_policy?: boolean; can_trash?: boolean; can_withdraw?: boolean; credential: string; expected_version?: number; live_revision: number | null; live_withdrawn?: boolean; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; status: "saved"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; version_no: number; version_url: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; }
   }
-  restore_revision: {
-    input: { draft_only?: boolean | null; expected_revision: number; message?: string | null; operation_id: string; page_id: string; revision: number; }
-    result: { author?: string; base_revision: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision: number | null; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision: number | null; review_reason: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; }
+  activate_version: {
+    input: { expected_activation: number; operation_id: string; page_id: string; version_no: number; }
+    result: { activation_no: number; agent: boolean; author: string; base_activation: number; base_revision: number | null; can_activate: boolean; can_discard?: boolean; can_edit?: boolean; can_manage_policy?: boolean; can_trash?: boolean; can_withdraw?: boolean; credential: string; expected_version?: number; live_revision: number | null; live_withdrawn?: boolean; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; status: "active"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; version_no: number; version_url: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; }
   }
   get_submission: {
     input: { submission_id: string; }
-    result: { author?: string; base_revision?: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision?: number | null; manifest_hash?: string; message?: string | null; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision?: number | null; review_reason?: string | null; review_url?: string | null; status: string; submission_id: string; submitted_at?: string; title?: string; viewer_url?: string | null; withdrawn?: boolean; }
+    result: { activation_no: number; agent: boolean; author: string; base_activation: number; base_revision: number | null; can_activate: boolean; can_discard?: boolean; can_edit?: boolean; can_manage_policy?: boolean; can_trash?: boolean; can_withdraw?: boolean; credential: string; expected_version?: number; live_revision: number | null; live_withdrawn?: boolean; manifest_hash: string; message?: string | null; page_id: string; parent_id?: string | null; project_id?: string | null; status: "saved" | "active" | "previous" | "discarded"; submission_id: string; submitted_at?: string; title?: string; version_no: number; version_url: string; viewer_url: string | null; withdrawn?: boolean; }
   }
   get_operation: {
     input: { operation_id: string; }
-    result: { author?: string; base_revision: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision: number | null; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision: number | null; review_reason: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; } | { id: string; kind: string; parent_id: string | null; project_id: string | null; title: string; version: number; } | { chunk_size: number; expires_at: string; manifest_hash: string; project_id?: string | null; received_chunks: Array<number>; sealed: boolean; total_bytes: number; upload_id: string; } | { status: "removed"; }
+    result: { activation_no: number; agent: boolean; author: string; base_activation: number; base_revision: number | null; can_activate: boolean; can_discard?: boolean; can_edit?: boolean; can_manage_policy?: boolean; can_trash?: boolean; can_withdraw?: boolean; credential: string; expected_version?: number; live_revision: number | null; live_withdrawn?: boolean; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; status: "saved" | "active"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; version_no: number; version_url: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; } | { id: string; kind: string; parent_id: string | null; project_id: string | null; title: string; version: number; } | { chunk_size: number; expires_at: string; manifest_hash: string; project_id?: string | null; received_chunks: Array<number>; sealed: boolean; total_bytes: number; upload_id: string; } | { status: "removed"; }
   }
   create_folder: {
     input: { operation_id: string; parent_id?: string | null; project_id?: string | null; title: string; }
@@ -71,15 +71,15 @@ const endpoints = {
   list_items: ['GET', '/items'],
   search_pages: ['GET', '/search'],
   get_page: ['GET', '/pages/{page_id}'],
-  list_revisions: ['GET', '/pages/{page_id}/revisions'],
+  list_versions: ['GET', '/pages/{page_id}/versions'],
   read_page_files: ['GET', '/pages/{page_id}/files'],
   start_upload: ['POST', '/uploads'],
   get_upload: ['GET', '/uploads/{upload_id}'],
   put_upload_chunk: ['PUT', '/uploads/{upload_id}/chunks/{index}'],
   seal_upload: ['POST', '/uploads/{upload_id}/seal'],
   create_page: ['POST', '/pages'],
-  update_page: ['POST', '/pages/{page_id}/submissions'],
-  restore_revision: ['POST', '/pages/{page_id}/restores'],
+  create_version: ['POST', '/pages/{page_id}/versions'],
+  activate_version: ['POST', '/pages/{page_id}/activations'],
   get_submission: ['GET', '/submissions/{submission_id}'],
   get_operation: ['GET', '/operations/{operation_id}'],
   create_folder: ['POST', '/folders'],

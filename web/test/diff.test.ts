@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { lineDiff } from '../src/review/diff.ts'
+import { lineDiff } from '../src/versions/diff.ts'
 test('line comparison reports inserted and removed lines with stable numbering', () => {
   const { rows, cut } = lineDiff('Keep\nOld\nKeep', 'Keep\nNew\nKeep\nAnother')
   assert.deepEqual(rows, [

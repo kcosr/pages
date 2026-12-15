@@ -151,11 +151,12 @@ const agentCommands = {
   list: 'limit cursor project parent folder shared',
   search: 'limit cursor project folder kind include-text',
   get: 'page',
-  history: 'page limit cursor',
-  files: 'page revision path offset limit',
+  'list-versions': 'page limit cursor',
+  files: 'page version path offset limit',
   'folder create': 'project parent folder name operation-id',
-  publish: 'project parent folder name page expected-revision draft-only message operation-id',
-  restore: 'page revision expected-revision draft-only message operation-id',
+  'create-page': 'project parent folder name message operation-id',
+  'create-version': 'page expected-active-version message operation-id',
+  'activate-version': 'page version expected-activation operation-id',
   status: 'submission',
   receipt: 'operation',
 }
@@ -292,13 +293,16 @@ for (const [file, { doc }] of source) checkDocument(file, doc)
 assert.deepEqual(routes, new Set(articles.filter((id) => id !== 'start')), 'Start article must link to all tasks')
 checkContextLinks()
 for (const key of [
-  'README.md:publish',
-  'docs/guide/publishing.md:publish',
+  'README.md:create-page',
+  'docs/guide/publishing.md:create-page',
+  'docs/guide/publishing.md:create-version',
+  'docs/guide/publishing.md:list-versions',
+  'docs/guide/publishing.md:activate-version',
   'docs/guide/publishing.md:receipt',
   'docs/guide/publishing.md:status',
   'docs/guide/oauth.md:login',
   'docs/guide/oauth.md:logout',
-  'docs/guide/oauth.md:publish',
+  'docs/guide/oauth.md:create-page',
 ]) {
   assert(examples.has(key), 'Missing CLI example ' + key)
 }

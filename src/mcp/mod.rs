@@ -112,10 +112,12 @@ fn tool_result(result: Result<Value>) -> CallToolResult {
     let (mut reply, value) = match result {
         Ok(value) => {
             let mut message = contracts::summary(&value);
-            if let Some(url) = value["review_url"]
-                .as_str()
-                .or_else(|| value["viewer_url"].as_str())
-            {
+            let link = if value["status"] == "active" {
+                "viewer_url"
+            } else {
+                "version_url"
+            };
+            if let Some(url) = value[link].as_str() {
                 message.push(' ');
                 message.push_str(url);
             }
@@ -216,7 +218,7 @@ pub async fn handle(
             json!(InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
                 .with_protocol_version(ProtocolVersion::V_2025_11_25)
                 .with_server_info(Implementation::new("pages",env!("CARGO_PKG_VERSION")))
-                .with_instructions("Use a new operation_id for each write and query get_operation before retrying. Pending submissions need human review."))
+                .with_instructions("Use a fresh operation_id for each mutation and query get_operation before retrying. create_page and create_version save inactive versions. Use activate_version separately to change what readers see."))
         }
         "ping" if fields(&[]) => json!({}),
         "tools/list" if fields(&[]) => {

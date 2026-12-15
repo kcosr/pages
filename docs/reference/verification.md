@@ -21,9 +21,11 @@ web/node_modules/.bin/playwright install chromium firefox webkit
 scripts/verify
 ```
 
-The default command reinstalls dependencies, checks formatting, compiles the embedded UI and runs frontend, Rust and PostgreSQL tests. It also runs the [installation test](../../tests/quickstart.rs) with private connection files, the noninteractive `--password-file` option and temporary listener ports. It follows the [interactive quick start](../../README.md#publish-the-example) with `pages login --scope browse,submit,publish --no-browser`, a real consent request and the publication of [the example](../../examples/webb/). Personal API tokens stay disabled. The live browser runs cover the personal and team settings, an HTTPS sandbox, the [two-reader exercise](../../web/test/reader.mjs) and the [CLI, MCP and browser journey](../../tests/guide/journey.mjs).
+The default command reinstalls dependencies, checks formatting, compiles the embedded UI and runs frontend, Rust and PostgreSQL tests. The live browser runs cover personal and team settings, an HTTPS sandbox, the [two-reader exercise](../../web/test/reader.mjs) and the [CLI, MCP and browser journey](../../tests/guide/journey.mjs).
 
-To run a smaller group after the initial build, use `scripts/check 04` for publication or `scripts/check 12` for OAuth, CLI and consent. [The script](../../scripts/check) gives the exact tests for each numbered milestone. Keep the compiled client current by running `npm run build --prefix web` before focused Rust checks. A watch build is available through `npm run dev --prefix web`. Rebuild and restart Pages after web changes to update the embedded bundle.
+The [installation test](../../tests/quickstart.rs) uses private connection files, the noninteractive `--password-file` option and temporary listener ports. The [interactive quick start](../../README.md) has a human preview and activate [the example](../../examples/webb/). The automated test also exercises the optional agent activation path. It uses `pages login --scope browse,submit,activate --no-browser`, completes consent and has the owner explicitly allow agent activation in the personal project. It verifies that `create-page` saves inactive v1, `activate-version` switches the page to v1 and the content host returns the original package bytes. Personal API tokens stay disabled.
+
+For a focused check after the initial build, use `scripts/check 02` for PostgreSQL and cross-instance activation conflicts, `scripts/check 04` for CLI saves and receipts, `scripts/check 05` for the viewer, `scripts/check 07` for version history, activation policy and rollback, or `scripts/check 12` for OAuth, CLI and consent. [The script](../../scripts/check) lists the exact tests for each milestone. Keep the compiled client current by running `npm run build --prefix web` before focused Rust checks. A watch build is available through `npm run dev --prefix web`. Rebuild and restart Pages after web changes to update the embedded bundle.
 
 ### Full acceptance
 
@@ -45,8 +47,8 @@ The [task list](../../tests/guide/tasks.mjs) identifies each article and require
 ```sh
 npm run guide:check --prefix web
 npm run guide:capture --prefix web -- --list
-npm run guide:capture --prefix web -- --check review
-PAGES_TEST_RELEASE=1 npm run guide:capture --prefix web -- review
+npm run guide:capture --prefix web -- --check versions
+PAGES_TEST_RELEASE=1 npm run guide:capture --prefix web -- versions
 ```
 
 Omit the article ID to exercise every task and the reader journey. The `--check` option keeps images in memory. Without it the command replaces the illustrations for the selected article. Inspect changes at reading size and in the zoom dialog. Confirm that callouts match the instructions and no live information is visible. Synthetic identifiers and event times can change. Rebuild the web client and binary after accepting new figures. The reader test opens each chapter without a GitHub session, verifies the exact number of figures, decodes the images and exercises zoom with the keyboard at phone width.

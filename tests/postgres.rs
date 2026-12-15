@@ -2,7 +2,8 @@
 mod fixture;
 
 use fixture::Postgres;
-use pages::postgres;
+use pages::{App, auth, execute, postgres};
+use serde_json::json;
 
 #[tokio::test]
 async fn migration_and_constraints() {
@@ -21,7 +22,7 @@ async fn migration_and_constraints() {
     // Bootstrap assertions include the deliberately owner-only mode change.
     // Repeat the remaining checks with the actual service grants.
     let all = include_str!("../design/checks.sql");
-    check_negatives(&pg.owner, all, 35).await;
+    check_negatives(&pg.owner, all, 40).await;
     sqlx::query("UPDATE site SET multi_user=true")
         .execute(&pg.owner)
         .await
@@ -30,7 +31,7 @@ async fn migration_and_constraints() {
     check_negatives(
         &pg.runtime,
         &format!("BEGIN; SET LOCAL search_path=pages,pg_temp; {checks}"),
-        33,
+        38,
     )
     .await;
 }
@@ -140,9 +141,11 @@ async fn runtime_privileges_and_schema_drift() {
         "DELETE FROM blobs",
         "UPDATE packages SET manifest_hash=sha256('different'::bytea)",
         "UPDATE submissions SET package_id=gen_random_uuid()",
-        "UPDATE submissions SET review_requested_at=now()",
+        "UPDATE submissions SET submitted_at=now()",
         "UPDATE submissions SET base_no=NULL",
-        "UPDATE submissions SET review_reason=NULL",
+        "UPDATE submissions SET base_activation=2",
+        "UPDATE activations SET version_no=2",
+        "DELETE FROM activations",
         "UPDATE publications SET revision_no=42",
         "DELETE FROM publications",
         "DELETE FROM submissions",
@@ -163,12 +166,12 @@ async fn runtime_privileges_and_schema_drift() {
     ] {
         denied(db, denied_sql).await;
     }
-    sqlx::query("ALTER TABLE submissions DISABLE TRIGGER terminal_decision")
+    sqlx::query("ALTER TABLE submissions DISABLE TRIGGER version_transition")
         .execute(&pg.owner)
         .await
         .unwrap();
     assert!(postgres::verify(db).await.is_err());
-    sqlx::query("ALTER TABLE submissions ENABLE TRIGGER terminal_decision")
+    sqlx::query("ALTER TABLE submissions ENABLE TRIGGER version_transition")
         .execute(&pg.owner)
         .await
         .unwrap();
@@ -249,6 +252,16 @@ async fn trash(pool: &PgPool, project: u128, root: u128, members: &[u128]) -> Uu
     batch
 }
 
+async fn browser(db: &PgPool) -> (App, pages::Actor) {
+    let app = App::test(db.clone());
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("cookie", "__Host-pages=browser".parse().unwrap());
+    let actor = auth::authenticate(&app, &headers, false, "/api/v1")
+        .await
+        .unwrap();
+    (app, actor)
+}
+
 #[tokio::test]
 async fn editor_transfer_and_confirmed_purge() {
     let pg = Postgres::new().await;
@@ -258,65 +271,83 @@ async fn editor_transfer_and_confirmed_purge() {
     assert_eq!(role(db, 2, 6, None).await, 0);
     assert_eq!(role(db, 2, 6, Some(9)).await, 3);
     assert_eq!(role(db, 2, 6, Some(10)).await, 0);
-    let working = "INSERT INTO submissions(page_id,package_id,base_no,submitted_by,policy_version,
-         review_reason,state,replaces_submission_id)
-         VALUES ($1,$2,1,$3,1,'editor','working',$4) RETURNING id";
+    let (app, owner) = browser(db).await;
     let mut last = None::<Uuid>;
-    for edit in 0..3 {
-        let draft: Uuid = sqlx::query_scalar(working)
-            .bind(id(9))
-            .bind(id(11))
-            .bind(id(4))
-            .bind(last)
-            .fetch_one(db)
-            .await
-            .unwrap();
+    let mut manifest = serde_json::Value::Null;
+    for _ in 0..3 {
+        let mut input = json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"expected_revision":1,
+            "files":[{"path":"index.html","text":"<h1>Common content</h1>"}]});
+        if let Some(prior) = last {
+            input["replaces_submission_id"] = json!(prior);
+        }
+        let draft = execute(&app, &owner, "editor_save", input).await.unwrap();
+        assert_eq!(draft["status"], "working");
         assert!(transfer(db).await.is_err());
         if let Some(replaced) = last {
-            let duplicate = sqlx::query(working)
-                .bind(id(9))
-                .bind(id(11))
-                .bind(id(4))
-                .bind(replaced)
-                .execute(db)
-                .await
-                .unwrap_err();
+            // The database also rejects a competing successor to this draft.
+            let duplicate = sqlx::query("INSERT INTO submissions
+                (page_id,package_id,base_no,base_activation,submitted_by,state,replaces_submission_id)
+                VALUES ($1,$2,1,1,$3,'working',$4)")
+                .bind(id(9)).bind(id(11)).bind(id(4)).bind(replaced)
+                .execute(db).await.unwrap_err();
             assert_eq!(
                 duplicate.as_database_error().unwrap().code().as_deref(),
                 Some("23505")
             );
         }
-        if edit < 2 {
-            sqlx::query("UPDATE submissions SET state='superseded',decided_at=now(),decided_by=$1 WHERE id=$2")
-                .bind(id(4)).bind(draft).execute(db).await.unwrap();
-        }
-        last = Some(draft);
+        last = Some(serde_json::from_value(draft["submission_id"].clone()).unwrap());
+        manifest = draft["manifest_hash"].clone();
     }
     let draft = last.unwrap();
-    let reject =
-        "UPDATE submissions SET state='rejected',decided_at=now(),decided_by=$1 WHERE id=$2";
-    assert!(
-        sqlx::query(reject)
-            .bind(id(4))
-            .bind(draft)
-            .execute(db)
-            .await
-            .is_err()
+    let illegal = sqlx::query("UPDATE submissions SET state='activated',version_no=2 WHERE id=$1")
+        .bind(draft)
+        .execute(db)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        illegal.as_database_error().unwrap().code().as_deref(),
+        Some("23514")
     );
-    sqlx::query("UPDATE submissions SET state='pending' WHERE id=$1")
-        .bind(draft)
-        .execute(db)
-        .await
-        .unwrap();
+    let saved=execute(&app,&owner,"editor_version",json!({
+        "operation_id":Uuid::new_v4(),"submission_id":draft,"manifest_hash":manifest,"activate":false
+    })).await.unwrap();
+    assert_eq!(saved["version_no"], 2);
     assert!(transfer(db).await.is_err());
-    sqlx::query(reject)
-        .bind(id(4))
-        .bind(draft)
-        .execute(db)
-        .await
-        .unwrap();
-    assert_eq!(count(db,"SELECT count(*) FROM submissions WHERE review_requested_at IS NOT NULL AND state='rejected'").await,1);
-    assert_eq!(count(db,"SELECT count(*) FROM submissions WHERE review_requested_at IS NOT NULL AND state='superseded'").await,0);
+    let discarded = execute(
+        &app,
+        &owner,
+        "discard_version",
+        json!({
+            "operation_id":Uuid::new_v4(),"submission_id":draft
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(discarded["status"], "discarded");
+    assert_eq!(
+        count(
+            db,
+            "SELECT count(*) FROM submissions WHERE version_no IS NOT NULL AND state='discarded'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            db,
+            "SELECT count(*) FROM submissions WHERE version_no IS NULL AND state='discarded'"
+        )
+        .await,
+        2
+    );
+    let receipts = count(
+        db,
+        "SELECT count(*) FROM receipts WHERE item_id='00000000-0000-0000-0000-000000000009'",
+    )
+    .await;
+    let events = count(db, "SELECT count(*) FROM audit_events").await;
+    assert_eq!(receipts, 6);
+    assert_eq!(events, 6);
     let prior = trash(db, 6, 9, &[9]).await;
     assert!(transfer(db).await.is_err());
     sqlx::query("UPDATE items SET trash_id=NULL WHERE trash_id=$1")
@@ -441,7 +472,9 @@ async fn editor_transfer_and_confirmed_purge() {
     assert_eq!(count(db, "SELECT expire_purge_confirmations(100)").await, 0);
     assert_eq!(count(db, "SELECT count(*) FROM publications").await, 1);
     assert_eq!(count(db, "SELECT count(*) FROM items").await, 2);
-    assert_eq!(count(db, "SELECT count(*) FROM audit_events").await, 1);
+    assert_eq!(count(db, "SELECT count(*) FROM audit_events").await, events);
+    assert_eq!(count(db, "SELECT count(*) FROM activations").await, 1);
+    assert_eq!(count(db, "SELECT count(*) FROM submissions").await, 1);
     assert_eq!(
         count(
             db,
@@ -449,7 +482,7 @@ async fn editor_transfer_and_confirmed_purge() {
         AND submission_id IS NULL AND result='{\"status\":\"removed\"}'::jsonb"
         )
         .await,
-        1
+        receipts
     );
     // Only the unrelated project still references the common digest.
     assert_eq!(count(db, "SELECT collect_blobs(10)").await, 0);
@@ -482,78 +515,96 @@ async fn wait_for_blocked(db: &PgPool, waiter: i32) {
 }
 
 #[tokio::test]
-async fn concurrent_reviews_serialize_at_head() {
+async fn concurrent_activations_serialize_at_head_and_keep_the_projection_consistent() {
     let pg = Postgres::new().await;
     seed(&pg).await;
     let db = &pg.runtime;
-    let draft: Uuid = sqlx::query_scalar(
-        "INSERT INTO submissions
-        (page_id,package_id,base_no,submitted_by,policy_version,review_reason)
-         VALUES ($1,$2,1,$3,1,'policy') RETURNING id",
+    sqlx::query("UPDATE site SET index_text=true")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    let (app, actor) = browser(db).await;
+    let version = execute(
+        &app,
+        &actor,
+        "create_version",
+        json!({
+            "operation_id":Uuid::new_v4(),"page_id":id(9),"expected_revision":1,
+            "files":[{"path":"index.html","text":"<h1>Updated atlas</h1>"}]
+        }),
     )
-    .bind(id(9))
-    .bind(id(11))
-    .bind(id(5))
-    .fetch_one(db)
     .await
     .unwrap();
-    let mut first = db.begin().await.unwrap();
-    let mut second = db.begin().await.unwrap();
-    let locking = "SELECT live_no FROM page_heads WHERE page_id=$1 FOR UPDATE";
-    let before: i64 = sqlx::query_scalar(locking)
+    assert_eq!(version["status"], "saved");
+    assert_eq!(version["version_no"], 2);
+    // Force overlapping real requests. The page row remains locked until
+    // both independent database sessions have reached a lock in the write.
+    let mut gate = pg.owner.begin().await.unwrap();
+    sqlx::query("SELECT live_no FROM page_heads WHERE page_id=$1 FOR UPDATE")
         .bind(id(9))
-        .fetch_one(&mut *first)
+        .execute(&mut *gate)
         .await
         .unwrap();
-    assert_eq!(before, 1);
-    let waiter: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *second)
-        .await
-        .unwrap();
-    let decide = "UPDATE submissions SET state='published', decided_by=$1, decided_at=now()
-        WHERE id=$2 AND state='pending'";
-    let loser = tokio::spawn(async move {
-        let seen: i64 = sqlx::query_scalar(locking)
-            .bind(id(9))
-            .fetch_one(&mut *second)
+    let mut requests = Vec::new();
+    for _ in 0..2 {
+        let actor = actor.clone();
+        let app = App::test(
+            postgres::connect_with_limit(&pg.runtime_url, 1)
+                .await
+                .unwrap(),
+        );
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&app.pool)
             .await
             .unwrap();
-        let result = sqlx::query(decide)
-            .bind(id(4))
-            .bind(draft)
-            .execute(&mut *second)
-            .await
-            .unwrap();
-        second.commit().await.unwrap();
-        (seen, result.rows_affected())
-    });
-    wait_for_blocked(db, waiter).await;
-    sqlx::query(decide)
-        .bind(id(4))
-        .bind(draft)
-        .execute(&mut *first)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO publications(page_id,revision_no,submission_id) VALUES($1,2,$2)")
-        .bind(id(9))
-        .bind(draft)
-        .execute(&mut *first)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE page_heads SET live_no=2 WHERE page_id=$1")
-        .bind(id(9))
-        .execute(&mut *first)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE page_text SET revision_no=2 WHERE page_id=$1")
-        .bind(id(9))
-        .execute(&mut *first)
-        .await
-        .unwrap();
-    first.commit().await.unwrap();
-    assert_eq!(loser.await.unwrap(), (2, 0));
+        let attempt = tokio::spawn(async move {
+            execute(&app,&actor,"activate_version",json!({
+                "operation_id":Uuid::new_v4(),"page_id":id(9),"version_no":2,"expected_activation":1
+            })).await
+        });
+        wait_for_blocked(db, pid).await;
+        requests.push(attempt);
+    }
+    gate.commit().await.unwrap();
+    let mut winner = 0;
+    let mut conflict = 0;
+    for request in requests {
+        match request.await.unwrap() {
+            Ok(receipt) => {
+                assert_eq!(receipt["activation_no"], 2);
+                assert_eq!(receipt["live_revision"], 2);
+                winner += 1;
+            }
+            Err(error) => {
+                assert_eq!(error.status.as_u16(), 409);
+                assert_eq!(error.code, "activation_conflict");
+                conflict += 1;
+            }
+        }
+    }
+    assert_eq!((winner, conflict), (1, 1));
     assert_eq!(
         count(db, "SELECT count(*) FROM publications WHERE revision_no=2").await,
+        1
+    );
+    assert_eq!(
+        count(db, "SELECT count(*) FROM activations WHERE activation_no=2").await,
+        1
+    );
+    assert_eq!(
+        count(
+            db,
+            "SELECT count(*) FROM receipts WHERE action='activate_version'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            db,
+            "SELECT count(*) FROM audit_events WHERE event='activate_version'"
+        )
+        .await,
         1
     );
     // A stale body projection cannot survive even a deferred transaction.
@@ -659,8 +710,6 @@ async fn orphan_collection_respects_claims_and_reinsertion() {
 
 #[tokio::test]
 async fn committed_receipt_survives_missing_reply() {
-    use pages::{App, auth, execute};
-    use serde_json::json;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -670,12 +719,7 @@ async fn committed_receipt_survives_missing_reply() {
 
     let pg = Postgres::new().await;
     seed(&pg).await;
-    let app = App::test(pg.runtime.clone());
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert("cookie", "__Host-pages=browser".parse().unwrap());
-    let actor = auth::authenticate(&app, &headers, false, "/api/v1")
-        .await
-        .unwrap();
+    let (app, actor) = browser(&pg.runtime).await;
     let operation = Uuid::new_v4();
     let input = json!({"operation_id":operation,"title":"Observed once","project_id":id(6)});
     let version = || {

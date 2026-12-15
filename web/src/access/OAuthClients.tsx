@@ -153,8 +153,8 @@ function ClientChange({ client, close, done }: { client: Client; close: () => vo
           <p className="notice error">
             <ShieldAlert />
             This revokes {client.connected_count} active connection{client.connected_count === 1 ? '' : 's'} and
-            cancels pending requests for everyone. Pending proposals from these connections can no longer be
-            published. Users must authorize the app again if you re-enable it.
+            cancels pending requests for everyone. Versions saved through these connections cannot be activated for
+            the first time. Users must authorize the app again if you re-enable it.
           </p>
         ) : (
           <p>Users can connect this app again. Each person must approve a new request.</p>

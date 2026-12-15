@@ -39,7 +39,7 @@ async function authorize({ page, origin, sensitive }, client, { approve = true, 
     await page.getByRole('heading', { name: 'Connect ' + name + ' to Pages?' }).waitFor()
     const permissions = page.getByRole('group', { name: 'Permissions' })
     const projects = page.getByRole('group', { name: 'Projects' })
-    await permissions.getByText('Submit drafts', { exact: true }).waitFor()
+    await permissions.getByText('Save versions', { exact: true }).waitFor()
     assert(await projects.getByRole('checkbox', { name: 'My pages' }).isChecked())
     const allow = button(page, 'Allow access')
     if (figure) await figure(page, 'oauth/consent', [permissions, projects, allow], ['left', 'left', 'right'])
@@ -100,7 +100,7 @@ export async function capture(context) {
   const type = dialog.getByRole('combobox', { name: 'Client type' })
   await type.selectOption('public')
   await field('Redirect URI').fill(callback)
-  await field('Submit drafts').check()
+  await field('Save versions').check()
   const register = button(dialog, 'Register client')
   await figure(page, 'oauth/register', [
     field('Client name'),
@@ -134,7 +134,6 @@ export async function capture(context) {
       project_id: project,
       parent_id: folder,
       title: 'Observation log',
-      draft_only: true,
       message: 'Check the observation times',
       files: [
         {
@@ -143,20 +142,25 @@ export async function capture(context) {
         },
       ],
     })
-    assert.equal(receipt.status, 'pending')
+    assert.equal(receipt.status, 'saved')
     assert.deepEqual(await call('get_operation', { operation_id: receipt.operation_id }), receipt)
   } finally {
     await close()
   }
   await page.setViewportSize({ width: 1180, height: 825 })
-  await page.goto(receipt.review_url)
-  await figure(page, 'oauth/proposal', [
-    page.getByText('pending', { exact: true }),
-    page.locator('.review > div').filter({ hasText: name }),
-    page.locator('.review-audience'),
-  ])
-  const review = '/submissions/' + receipt.submission_id + '/review'
-  assert.equal((await api(review)).can_publish, true)
+  await page.goto(receipt.version_url)
+  await figure(
+    page,
+    'oauth/version',
+    [
+      page.getByText('Inactive', { exact: true }),
+      page.locator('.version-detail > div').filter({ hasText: name }),
+      page.locator('.version-audience'),
+    ],
+    ['right', 'left', 'left'],
+  )
+  const detail = '/submissions/' + receipt.submission_id + '/version'
+  assert.equal((await api(detail)).can_activate, true)
   await click('Management menu')
   await click('Account and tokens')
   await page.setViewportSize({ width: 1000, height: 765 })
@@ -168,7 +172,10 @@ export async function capture(context) {
   await click('Disconnect app')
   await row.waitFor({ state: 'detached' })
   await checkRevoked(origin, token)
-  assert.equal((await api(review)).can_publish, false)
+  assert.equal((await api(detail)).can_activate, false)
+  await page.goto(receipt.version_url)
+  await page.locator('.version-detail .notice.error').waitFor()
+  assert.equal(await button(page, 'Activate').count(), 0)
 
   // Disable with an active grant so the confirmation shows the actual impact.
   await page.setViewportSize({ width: 900, height: 950 })

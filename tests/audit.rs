@@ -1,5 +1,5 @@
-//! Approval and sharing evidence travels in the mutation transaction. Project
-//! membership history is visible only to the current owner of a relevant project.
+//! Activation policy and sharing evidence travels in the mutation transaction. Project
+//! membership history is visible only to the current owners of a relevant project.
 #[path = "support/postgres.rs"]
 mod fixture;
 use fixture::Postgres;
@@ -128,7 +128,7 @@ async fn access_deltas_follow_the_current_owner_and_only_the_projects_affected_a
     assert_eq!(member_feed["items"].as_array().unwrap().len(), 2);
 
     let members = json!({"project_id":id(7),"access_version":version(&app,7).await,
-        "grants":[{"principal_id":id(3),"role":"contributor"}]});
+        "grants":[{"principal_id":id(2),"role":"owner"},{"principal_id":id(3),"role":"editor"}]});
     run(&app, &sam, "set_members", members.clone()).await;
     let mut stale = members;
     stale["operation_id"] = json!(Uuid::new_v4());
@@ -143,7 +143,7 @@ async fn access_deltas_follow_the_current_owner_and_only_the_projects_affected_a
     assert_eq!(feed["items"].as_array().unwrap().len(), 3);
     let changed = &event(&feed, "set_members")["details"];
     assert_eq!(changed["removed"][0]["role"], "viewer");
-    assert_eq!(changed["added"][0]["role"], "contributor");
+    assert_eq!(changed["added"][0]["role"], "editor");
     assert_eq!(changed["added"][0]["display_name"], "Stargazers");
     let admin = run(&app, &ada, "audit", json!({})).await;
     assert_eq!(event(&admin, "set_members")["details"], json!({}));
@@ -153,7 +153,7 @@ async fn access_deltas_follow_the_current_owner_and_only_the_projects_affected_a
         &sam,
         "set_members",
         json!({"project_id":id(7),"access_version":version(&app,7).await,
-        "grants":[]}),
+        "grants":[{"principal_id":id(2),"role":"owner"}]}),
     )
     .await;
     run(
@@ -168,7 +168,7 @@ async fn access_deltas_follow_the_current_owner_and_only_the_projects_affected_a
         &sam,
         "set_members",
         json!({"project_id":id(7),"access_version":version(&app,7).await,
-        "grants":[{"principal_id":id(3),"role":"viewer"}]}),
+        "grants":[{"principal_id":id(2),"role":"owner"},{"principal_id":id(3),"role":"viewer"}]}),
     )
     .await;
     let history = project(&app, &sam, 7).await;
@@ -187,29 +187,53 @@ async fn access_deltas_follow_the_current_owner_and_only_the_projects_affected_a
         &ada,
         "set_grants",
         json!({"item_id":id(8),"access_version":version(&app,6).await,
-        "grants":[{"principal_id":id(2),"role":"contributor"}]}),
+        "grants":[{"principal_id":id(2),"role":"editor"}]}),
     )
     .await;
     let feed = project(&app, &ada, 6).await;
     let grant = &event(&feed, "set_grants")["details"];
     assert_eq!(grant["target_display_name"], "Guides");
     assert_eq!(grant["added"][0]["principal_id"], json!(id(2)));
-    assert_eq!(grant["removed"][0]["role"], "manager");
+    assert_eq!(grant["removed"][0]["role"], "editor");
 
-    let mut transfer =
-        json!({"project_id":id(7),"access_version":version(&app,7).await,"owner_id":id(1)});
-    transfer["confirmation"] =
-        run(&app, &sam, "transfer_preview", transfer.clone()).await["confirmation"].clone();
-    run(&app, &sam, "transfer_owner", transfer).await;
+    let owners = |second: bool| {
+        let mut grants = vec![
+            json!({"principal_id":id(1),"role":"owner"}),
+            json!({"principal_id":id(3),"role":"viewer"}),
+        ];
+        if second {
+            grants.push(json!({"principal_id":id(2),"role":"owner"}));
+        }
+        grants
+    };
+    run(
+        &app,
+        &sam,
+        "set_members",
+        json!({"project_id":id(7),"access_version":version(&app,7).await,"grants":owners(true)}),
+    )
+    .await;
+    let introduced = project(&app, &ada, 7).await;
+    assert_eq!(introduced, project(&app, &sam, 7).await);
+    let owners_added = &event(&introduced, "set_members")["details"];
+    assert_eq!(owners_added["added"][0]["role"], "owner");
+    assert_eq!(owners_added["added"][0]["principal_id"], json!(id(1)));
+    run(
+        &app,
+        &ada,
+        "set_members",
+        json!({"project_id":id(7),"access_version":version(&app,7).await,"grants":owners(false)}),
+    )
+    .await;
     assert!(
         execute(&app, &sam, "project_audit", json!({"project_id":id(7)}))
             .await
             .is_err()
     );
     let now = project(&app, &ada, 7).await;
-    let owners = &event(&now, "transfer_owner")["details"];
-    assert_eq!(owners["added"][0]["role"], "owner");
-    assert_eq!(owners["added"][0]["principal_id"], json!(id(1)));
+    let owners = &event(&now, "set_members")["details"];
+    assert_eq!(owners["added"], json!([]));
+    assert_eq!(owners["removed"][0]["role"], "owner");
     assert_eq!(owners["removed"][0]["principal_id"], json!(id(2)));
     assert!(
         sqlx::query("DELETE FROM audit_project_impact")
@@ -323,8 +347,8 @@ async fn link_recipients_and_security_changes_are_audited_without_secrets() {
     run(
         &app,
         &ada,
-        "set_publishing_policy",
-        json!({"policy_version":1,"review_new":true,"review_updates":true}),
+        "set_activation_policy",
+        json!({"policy_version":1,"allow_team_activation":true}),
     )
     .await;
     let audit = run(&app, &ada, "audit", json!({})).await;
@@ -337,11 +361,11 @@ async fn link_recipients_and_security_changes_are_audited_without_secrets() {
         false
     );
     assert_eq!(
-        event(&audit, "set_publishing_policy")["details"]["before"]["review_new"],
+        event(&audit, "set_activation_policy")["details"]["before"]["allow_team_activation"],
         false
     );
     assert_eq!(
-        event(&audit, "set_publishing_policy")["details"]["after"]["review_new"],
+        event(&audit, "set_activation_policy")["details"]["after"]["allow_team_activation"],
         true
     );
     let user = &event(&audit, "update_user")["details"];
@@ -362,5 +386,50 @@ async fn link_recipients_and_security_changes_are_audited_without_secrets() {
     ] {
         assert!(!stored.contains(&sensitive));
         assert!(!audit.to_string().contains(&sensitive));
+    }
+}
+
+#[tokio::test]
+async fn project_and_item_policy_audit_tracks_both_sides_for_every_owner() {
+    let (_pg, app, ada, sam) = setup().await;
+    run(
+        &app,
+        &ada,
+        "set_members",
+        json!({"project_id":id(7),"access_version":1,
+         "grants":[{"principal_id":id(1),"role":"owner"},{"principal_id":id(2),"role":"owner"}]}),
+    )
+    .await;
+    let folder = run(
+        &app,
+        &sam,
+        "create_folder",
+        json!({"project_id":id(7),"title":"Guides"}),
+    )
+    .await;
+    run(
+        &app,
+        &sam,
+        "set_project_policy",
+        json!({"project_id":id(7),"access_version":version(&app,7).await,"policy":"allow"}),
+    )
+    .await;
+    run(
+        &app,
+        &sam,
+        "set_item_policy",
+        json!({"item_id":folder["id"],"access_version":version(&app,7).await,"policy":"human"}),
+    )
+    .await;
+    let feed = project(&app, &ada, 7).await;
+    assert_eq!(feed, project(&app, &sam, 7).await);
+    for (op, target, before, after) in [
+        ("set_project_policy", json!(id(7)), "human", "allow"),
+        ("set_item_policy", folder["id"].clone(), "inherit", "human"),
+    ] {
+        let detail = &event(&feed, op)["details"];
+        assert_eq!(detail["target_id"], target);
+        assert_eq!(detail["before"]["policy"], before);
+        assert_eq!(detail["after"]["policy"], after);
     }
 }

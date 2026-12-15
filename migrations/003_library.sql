@@ -4,6 +4,7 @@ CREATE TABLE projects (
     name text NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 180),
     owner_id uuid NOT NULL REFERENCES users,
     shared boolean NOT NULL,
+    agent_activation text NOT NULL DEFAULT 'human' CHECK (agent_activation IN ('allow','human')),
     suspended_at timestamptz,
     suspension_reason text,
     access_version bigint NOT NULL DEFAULT 1,
@@ -16,10 +17,19 @@ CREATE TABLE project_members (
     shared boolean NOT NULL DEFAULT true CHECK (shared),
     principal_id uuid NOT NULL REFERENCES principals,
     role grant_role NOT NULL,
+    -- Additional owners must be named users, never groups.
+    owner_user_id uuid GENERATED ALWAYS AS (CASE WHEN role='owner' THEN principal_id END) STORED REFERENCES users,
     PRIMARY KEY (project_id, principal_id),
     FOREIGN KEY (project_id, shared) REFERENCES projects (id, shared)
 );
 CREATE INDEX member_projects ON project_members (principal_id, project_id);
+
+-- A project always has one named custodian. Shared projects may have peers
+-- with identical authority. Only the personal root uses the custodian alone.
+CREATE VIEW project_owners AS
+    SELECT id AS project_id, owner_id AS user_id FROM projects
+    UNION
+    SELECT project_id, principal_id FROM project_members WHERE role='owner';
 
 -- A project is its virtual root. A NULL parent means a direct child of the root.
 CREATE TABLE items (
@@ -35,6 +45,7 @@ CREATE TABLE items (
     created_at timestamptz NOT NULL DEFAULT now(),
     changed_at timestamptz NOT NULL DEFAULT now(),
     version bigint NOT NULL DEFAULT 1 CHECK (version > 0),
+    agent_activation text NOT NULL DEFAULT 'inherit' CHECK (agent_activation IN ('inherit','allow','human')),
     trash_id uuid,
     UNIQUE (id, kind, listed),
     UNIQUE (project_id, id),
@@ -68,7 +79,7 @@ CREATE INDEX trash_contents ON items (trash_id) WHERE trash_id IS NOT NULL;
 CREATE TABLE item_grants (
     item_id uuid NOT NULL REFERENCES items,
     principal_id uuid NOT NULL REFERENCES principals,
-    role grant_role NOT NULL,
+    role grant_role NOT NULL CHECK (role <> 'owner'),
     PRIMARY KEY (item_id, principal_id)
 );
 CREATE INDEX grants_for_principal ON item_grants (principal_id, item_id);
@@ -89,13 +100,13 @@ CREATE TABLE oauth_clients (
     redirect_uri text NOT NULL CHECK (length(redirect_uri) BETWEEN 1 AND 2048),
     client_secret_hash hash32,
     scopes text[] NOT NULL CHECK (cardinality(scopes)>0 AND
-        scopes <@ ARRAY['browse','source','submit','publish','publish_shared','organize']),
+        scopes <@ ARRAY['browse','source','submit','activate','organize']),
     enabled boolean NOT NULL DEFAULT true,
     created_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO oauth_clients(client_id,name,redirect_uri,scopes)
     VALUES ('pages-cli','Pages CLI','http://127.0.0.1/oauth/callback',
-        ARRAY['browse','source','submit','publish','publish_shared','organize']);
+        ARRAY['browse','source','submit','activate','organize']);
 
 
 CREATE TABLE credentials (
@@ -123,9 +134,8 @@ CREATE TABLE credentials (
     CHECK ((kind = 'oauth') = (oauth_resource IS NOT NULL)),
     CHECK ((kind = 'oauth') = (secret_hash IS NULL)),
     CHECK ((kind <> 'session') = (cardinality(scopes) > 0)),
-    CHECK (scopes <@ ARRAY['browse','source','submit','publish','publish_shared','organize']::text[]),
-    CHECK (NOT ('publish_shared' = ANY(scopes)) OR 'publish' = ANY(scopes)),
-    CHECK (NOT ('publish' = ANY(scopes)) OR 'submit' = ANY(scopes))
+    CHECK (scopes <@ ARRAY['browse','source','submit','activate','organize']::text[]),
+    CHECK (NOT ('activate' = ANY(scopes)) OR 'submit' = ANY(scopes))
 );
 CREATE INDEX user_credentials ON credentials (user_id, kind) WHERE revoked_at IS NULL;
 -- An empty project selection confers no authority. Only an agent may receive scopes.

@@ -73,7 +73,7 @@ impl Config {
     pub fn check_sizes(&self, op: &str, input: &serde_json::Value) -> Result<()> {
         let Some(files) = (match op {
             "start_upload" => input["manifest"].as_array(),
-            "editor_save" | "create_page" | "update_page" => input["files"].as_array(),
+            "editor_save" | "create_page" | "create_version" => input["files"].as_array(),
             _ => None,
         }) else {
             return Ok(());

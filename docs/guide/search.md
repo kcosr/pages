@@ -29,7 +29,7 @@ Open **Field guides** in the main pane. Once the folder title appears, select **
 
 Try two or three starting letters if you remember the beginning of a name. For a word inside the title, try at least three letters. Exact titles and prefixes appear before looser matches. Choose **Show more** if there are more results.
 
-## Find words inside a published page
+## Find words inside an active page
 
 Search for `exposure`. That word is in the sample guide’s instructions. A title search alone can return **No matches**.
 
@@ -37,9 +37,9 @@ Search for `exposure`. That word is in the sample guide’s instructions. A titl
 
 *The search term (1) has no title match (2). Try including page text.*
 
-If you already see **Include page text**, skip to the next step. Otherwise, an administrator can open **Management menu → Settings → Publishing**, find **Site settings**, select **Index published page text** and choose **Save site settings**. Use **Refresh index progress** to check how many published pages are ready. Reload Pages after an administrator enables the option.
+If you already see **Include page text**, skip to the next step. Otherwise, an administrator can open **Management menu → Settings → Site settings**, select **Index active page text** and choose **Save site settings**. Use **Refresh index progress** to check how many active pages are ready. Reload Pages after an administrator enables the option.
 
-![Site settings with Index published page text enabled and Save site settings highlighted.](images/search/settings.png)
+![Site settings with Index active page text enabled and Save site settings highlighted.](images/search/settings.png)
 
 *An administrator enables indexing (1) and saves the site settings (2). Existing pages may take time to appear.*
 
@@ -52,7 +52,7 @@ Select **Include page text** and look for a short excerpt under **Through Webb�
 ## If a page is missing
 
 - Clear the sidebar filter, choose **Entire library** and reset **Type** to **Pages and folders**.
-- Try a word from the published HTML. Text drawn in an image or added by a script may be absent from the index.
+- Try a word from the active version’s HTML. Text drawn in an image or added by a script may be absent from the index.
 - For a page just restored from Trash, search by title first. The background indexer may still be processing its text.
-- Check **Drafts** for unpublished changes or ask the owner to [check Trash](recovery.md).
+- Check **Drafts** for private drafts or inactive versions or ask the owner to [check Trash](recovery.md).
 - A view-only link opens the shared page directly. Use the original link or ask the owner for [library access](sharing.md) to find it in search.

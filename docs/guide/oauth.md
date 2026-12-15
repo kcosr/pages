@@ -13,16 +13,16 @@ pages login
 
 Leave the command running and finish within five minutes. If your browser does not open, follow the printed address on the same computer. Use `pages login --no-browser` to open it yourself. Sign in if prompted, then [review the request](oauth.md#review-the-request). When the browser says you can close the tab, return to your terminal and check that sign-in succeeded.
 
-The default permissions are **Browse folders and titles** and **Submit drafts**. Check that the project appears before submitting your file.
+The default permissions are **Browse folders and titles** and **Save versions**. Check that the project appears before sending your file.
 
 ```sh
 pages projects
-pages publish ./observations.html --name "Observation log" --draft-only --json
+pages create-page ./observations.html --name "Observation log" --json
 ```
 
-The receipt should say `pending`. Open the `review_url` to check the proposal. See [publishing a folder](publishing.md) to allow immediate publication or recover a receipt after a timeout.
+The receipt should say `saved`. Open the `version_url` to check the files and choose whether to [activate the version](versions.md). See [creating pages from a folder](publishing.md) for optional agent activation and receipt recovery.
 
-When you finish using this account on the computer, sign out of the CLI. Reviewers can still publish drafts you submitted.
+When you finish using this account on the computer, sign out of the CLI. The versions you saved stay available to editors.
 
 ```sh
 pages logout
@@ -34,24 +34,24 @@ An explicit API token takes precedence over a saved login. Before signing in or 
 
 1. In your client, enter your Pages address followed by `/mcp`, for example `https://pages.example.org/mcp`. Choose Streamable HTTP and OAuth.
 2. Use the **Client ID** supplied by your Pages administrator. If the app needs to be registered, give the administrator its callback address and required permissions. See [register an app](oauth.md#register-an-app).
-3. Start the connection in your app. Finish in the browser tab it opens. For this example, **Observation assistant** asks to browse folders and submit drafts.
+3. Start the connection in your app. Finish in the browser tab it opens. For this example, **Observation assistant** asks to browse folders and save versions.
 
 ## Review the request
 
 1. Check your Pages address, signed-in account, app name and callback address. Check the requested resource. The CLI uses `/api/v1` and an MCP client uses `/mcp`.
 2. Read **Permissions**. If you did not start this request or the app asks for more access than it needs, choose **Deny access**. To grant fewer permissions, start again from the app with a narrower request.
-3. Under **Projects**, select only the projects this app needs. Check **My pages** if the agent will work in your personal library. An app can only act within your own access and the site's publishing policy.
+3. Under **Projects**, select only the projects this app needs. Check **My pages** if the agent will work in your personal library. An app can only act within your own access and the applicable [activation policy](accounts.md#choose-where-an-agent-can-activate).
 4. Choose **Allow access** to return to the app. The app can keep access for up to 30 days. On a phone, finish in the same browser. With a keyboard, press Tab to move between controls and Space to toggle a project.
 
 ![Consent for Observation assistant showing requested permissions, selected projects and Allow access.](images/oauth/consent.png)
 
 *Read the permissions (1), check the selected projects (2) and allow access (3) only if you recognize the request.*
 
-Ask the app to list your projects and submit a draft in **Field guides**. In Pages, open **Drafts** or follow the review link in the receipt.
+Ask the app to list your projects and save a new version in **Field guides**. In Pages, open **Drafts** or follow the version link in the receipt.
 
-![Observation log waiting for review, with the submitting app and audience highlighted.](images/oauth/proposal.png)
+![Inactive version of Observation log with the app and audience highlighted.](images/oauth/version.png)
 
-*Pending (1) keeps the proposal in review. Check who sent it and which app they used (2), then check the audience (3).*
+*Inactive (1) means readers cannot see these changes yet. Check the author and app (2) and who will see the page after activation (3).*
 
 ## Disconnect an app
 
@@ -61,7 +61,7 @@ Open the **Management menu → Account and tokens**. In **Connected apps**, chec
 
 *Match the app and projects (1) before selecting Disconnect (2).*
 
-Confirm with **Disconnect app**. Requests through this connection stop working. **Pending drafts sent through this connection can no longer be published.** Ask the author for a fresh submission if needed. To change projects or permissions, start a new connection and review the next request. Signing out of your browser alone leaves app connections active.
+Confirm with **Disconnect app**. Requests through this connection stop working. **Disconnect also blocks the first activation of versions saved through this connection.** Check versions already active and [withdraw sensitive files](versions.md#stop-access-to-a-sensitive-package) if needed. To change projects or permissions, start a new connection and review the next request. Signing out of your browser alone leaves app connections active.
 
 ![Confirmation to disconnect Observation assistant from the signed-in account.](images/oauth/disconnect.png)
 
@@ -74,13 +74,13 @@ An administrator sets this up once for each additional client. Registration lets
 1. Open **Settings → OAuth clients** and select **Register client**. If prompted, sign in again and repeat the action within five minutes.
 2. Choose a recognizable **Client name**. For **Client type**, choose **Public** for an installed app or **Confidential** for a server that can keep a secret. A public client still needs your consent.
 3. Enter the **Redirect URI** supplied by the app. This is its exact callback address. Use HTTPS for a hosted app. An installed public app can use the local address shown here. If its registered address omits the port, the app can choose a temporary port each time it connects. Copy the path exactly.
-4. Under **Permissions**, select the most the app may request. For this example, select **Browse folders and titles** and **Submit drafts**. Choose **Register client**.
+4. Under **Permissions**, select the most the app may request. For this example, select **Browse folders and titles** and **Save versions**. Choose **Register client**.
 
-![Register client dialog with Observation assistant, public client type, redirect address and draft permissions.](images/oauth/register.png)
+![Register client dialog with Observation assistant, public client type, redirect address and version permissions.](images/oauth/register.png)
 
 *Enter the name (1), choose the type (2), check the callback (3) and permission limits (4), then register the client (5).*
 
-Copy the **Client ID** into the app's OAuth settings. A confidential client also receives a **Client secret** once. Store that secret securely on the server before selecting **Done**. Keep it out of chat, published files and screenshots.
+Copy the **Client ID** into the app's OAuth settings. A confidential client also receives a **Client secret** once. Store that secret securely on the server before selecting **Done**. Keep it out of chat, page files and screenshots.
 
 ![Confirmation for the public Observation assistant client with its Client ID and Done button.](images/oauth/registered.png)
 
@@ -88,7 +88,7 @@ Copy the **Client ID** into the app's OAuth settings. A confidential client also
 
 ## Disable a client for everyone
 
-In **Settings → OAuth clients**, find the client by name and ID. Choose **Disable**. Review how many connections are affected and select **Disable client**. Pages ends the client's existing connections and pending consent requests. Pending drafts from those connections are blocked from publication. Choosing **Enable** later lets people start new connections. Everyone must approve access again.
+In **Settings → OAuth clients**, find the client by name and ID. Choose **Disable**. Review how many connections are affected and select **Disable client**. Pages ends the client's existing connections and pending consent requests. Versions saved through those active connections can no longer be activated for the first time. Existing active versions stay in place. Choosing **Enable** later lets people start new connections. Everyone must approve access again.
 
 ![Administrator confirmation to disable Observation assistant and end its active connections.](images/oauth/disable.png)
 

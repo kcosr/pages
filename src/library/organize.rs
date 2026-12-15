@@ -91,7 +91,7 @@ impl Project {
 struct Locks(Vec<Project>);
 
 impl Locks {
-    /// Projects serialize tree edits, grants and first publications. Determine
+    /// Projects serialize tree edits, grants and first activations. Determine
     /// both projects first, then acquire their rows in UUID order.
     async fn take(db: &mut PgConnection, ids: &[Uuid]) -> Result<Self> {
         let projects = sqlx::query_as::<_, Project>(
@@ -167,9 +167,9 @@ async fn ensure_title(
 
 pub(super) async fn create(db: &mut PgConnection, actor: &Actor, input: Create) -> Result<Value> {
     let key = title_key(&input.title)?;
-    let project = destination(db, actor, input.project_id, input.parent_id, Role::Manager).await?;
+    let project = destination(db, actor, input.project_id, input.parent_id, Role::Editor).await?;
     Locks::take(db, &[project]).await?.get(project)?;
-    destination(db, actor, Some(project), input.parent_id, Role::Manager).await?;
+    destination(db, actor, Some(project), input.parent_id, Role::Editor).await?;
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO items(project_id,parent_id,kind,listed,title,title_key,created_by)
          VALUES($1,$2,'folder',true,$3,$4,$5) RETURNING id",
@@ -194,23 +194,23 @@ pub(super) async fn rename(db: &mut PgConnection, actor: &Actor, input: Rename) 
     let project = containing_project(db, input.item_id).await?;
     Locks::take(db, &[project]).await?.get(project)?;
     let current = node(db, project, input.item_id).await?;
-    // A private working draft remains invisible even to a manager. A pending
-    // first publication may need a new title before the reviewer can publish.
+    // A private working draft remains invisible even to another editor. A saved
+    // version may need a new title before the editor can activate it.
     if !current.listed {
         let allowed: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM submissions s JOIN credentials c ON c.id=s.submitted_by
-             WHERE page_id=$1 AND (s.state='pending' OR (s.state='working' AND c.user_id=$2)))",
+             WHERE page_id=$1 AND (s.state='saved' OR (s.state='working' AND c.user_id=$2)))",
         )
         .bind(current.id)
         .bind(actor.user_id)
         .fetch_one(&mut *db)
         .await?;
-        if !allowed || role(db, actor, project, Some(current.id)).await? < Role::Manager {
+        if !allowed || role(db, actor, project, Some(current.id)).await? < Role::Editor {
             return Err(Error::missing());
         }
     }
-    require(db, actor, project, Some(current.id), Role::Manager).await?;
-    require(db, actor, project, current.parent_id, Role::Manager).await?;
+    require(db, actor, project, Some(current.id), Role::Editor).await?;
+    require(db, actor, project, current.parent_id, Role::Editor).await?;
     version(&current, input.expected_version)?;
     ensure_title(db, project, current.parent_id, current.id, &key).await?;
     sqlx::query(
@@ -242,8 +242,8 @@ async fn inherited(
             UNION SELECT f.id,f.parent_id FROM path a JOIN items f ON f.id=a.parent_id
             WHERE f.project_id=$1 AND f.trash_id IS NULL
         ), grants AS (
-            SELECT owner_id AS principal_id,'owner' AS role,'owner' AS via FROM projects WHERE id=$1
-            UNION ALL SELECT principal_id,role::text,'project' FROM project_members WHERE project_id=$1
+            SELECT user_id AS principal_id,'owner' AS role,'owner' AS via FROM project_owners WHERE project_id=$1
+            UNION ALL SELECT principal_id,role::text,'project' FROM project_members WHERE project_id=$1 AND role<>'owner'
             UNION ALL SELECT principal_id,role::text,item_id::text FROM item_grants g JOIN path p ON g.item_id=p.id
         )
         SELECT jsonb_build_object('principal_id',p.id,'display_name',p.display_name,
@@ -258,8 +258,7 @@ fn audience(entries: &[Value]) -> BTreeMap<&str, u8> {
     for entry in entries {
         let rank = match entry["role"].as_str() {
             Some("owner") => 4,
-            Some("manager") => 3,
-            Some("contributor") => 2,
+            Some("editor") => 3,
             _ => 1,
         };
         let id = entry["principal_id"].as_str().unwrap_or_default();
@@ -294,7 +293,7 @@ async fn statistics(db: &mut PgConnection, ids: &[Uuid], user_id: Uuid) -> Resul
 async fn transfer_checks(db: &mut PgConnection, ids: &[Uuid]) -> Result<()> {
     let blocked: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM items WHERE id=ANY($1) AND trash_id IS NOT NULL)
-         OR EXISTS(SELECT FROM submissions WHERE page_id=ANY($1) AND state IN ('working','pending'))
+         OR EXISTS(SELECT FROM submissions WHERE page_id=ANY($1) AND state IN ('working','saved'))
          OR EXISTS(SELECT FROM uploads WHERE (target_page_id=ANY($1) OR parent_id=ANY($1))
              AND consumed_by IS NULL AND expires_at>clock_timestamp())",
     )
@@ -304,7 +303,7 @@ async fn transfer_checks(db: &mut PgConnection, ids: &[Uuid]) -> Result<()> {
     if blocked {
         return Err(Error::conflict(
             "transfer_blocked",
-            "Resolve pending drafts, active uploads and nested Trash batches before transferring.",
+            "Resolve saved versions, working drafts, active uploads and nested Trash batches before transferring.",
         ));
     }
     Ok(())
@@ -347,7 +346,7 @@ impl Request {
                 let m: Move = parse(input)?;
                 let source = containing_project(db, m.item_id).await?;
                 let target =
-                    destination(db, actor, m.project_id, m.parent_id, Role::Manager).await?;
+                    destination(db, actor, m.project_id, m.parent_id, Role::Editor).await?;
                 if target != source {
                     actor.require_multi()?;
                 }
@@ -408,13 +407,15 @@ impl Request {
         }
         let owner = role(db, actor, self.source, None).await? == Role::Owner;
         if !root.listed
-            && (!owner || self.action == Action::Move || !super::rejected_only(db, root.id).await?)
+            && (!owner
+                || self.action == Action::Move
+                || !super::unlisted_saved(db, root.id).await?)
         {
             return Err(Error::missing());
         }
         if self.action == Action::Move {
-            require(db, actor, self.source, Some(root.id), Role::Manager).await?;
-            require(db, actor, self.source, root.parent_id, Role::Manager).await?;
+            require(db, actor, self.source, Some(root.id), Role::Editor).await?;
+            require(db, actor, self.source, root.parent_id, Role::Editor).await?;
         }
         if self.action != Action::Move || self.transfer() {
             require(db, actor, self.source, None, Role::Owner).await?;
@@ -423,14 +424,7 @@ impl Request {
             require(db, actor, self.destination, None, Role::Owner).await?;
         }
         if self.action != Action::Trash {
-            destination(
-                db,
-                actor,
-                Some(self.destination),
-                self.parent,
-                Role::Manager,
-            )
-            .await?;
+            destination(db, actor, Some(self.destination), self.parent, Role::Editor).await?;
         }
         if let Some(expected) = self.expected {
             version(root, expected)?;
@@ -508,6 +502,23 @@ pub(super) async fn change(
             "This move changes inherited access. Ask the project owner to review it.",
         ));
     }
+    // An override on the moved root protects the entire subtree from
+    // changes in its parent policy. Transfers discard all such overrides.
+    // Compare configured values even if the site currently blocks agents.
+    let (policy_before, policy_after): (String,String) = sqlx::query_as(
+        "SELECT effective_activation_policy($1,$2,false),
+                CASE WHEN $3 OR agent_activation='inherit' THEN effective_activation_policy($4,$5,false)
+                     ELSE agent_activation END
+         FROM items WHERE id=$2")
+        .bind(req.source).bind(root.id).bind(req.transfer()).bind(req.destination).bind(req.parent)
+        .fetch_one(&mut *db).await?;
+    if !owner && policy_before != policy_after {
+        return Err(Error::new(
+            403,
+            "owner_required",
+            "This move changes the agent activation policy. Ask a project owner to review it.",
+        ));
+    }
     let action = match req.action {
         Action::Move => "move",
         Action::Trash => "trash",
@@ -518,7 +529,17 @@ pub(super) async fn change(
             .fetch_one(&mut *db)
             .await?;
     let mut info = statistics(db, &ids, actor.user_id).await?;
+    info["activation_before"] = json!((req.action != Action::Restore).then_some(policy_before));
+    info["activation_after"] = json!((req.action != Action::Trash).then_some(policy_after));
+    info["reset_policies"] = json!(0);
     if req.transfer() {
+        let reset: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM items WHERE id=ANY($1) AND agent_activation<>'inherit'",
+        )
+        .bind(&ids)
+        .fetch_one(&mut *db)
+        .await?;
+        info["reset_policies"] = json!(reset);
         // Check on both preview and commit under the destination project lock.
         // Logical bytes include all retained packages, even shared blobs.
         let added = info["bytes"].as_i64().ok_or_else(Error::internal)?;

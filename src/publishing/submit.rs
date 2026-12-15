@@ -2,8 +2,9 @@ use super::{
     preparation::{Source, with_receipt},
     *,
 };
-use crate::contracts::input::{Create, File, Restore, Update};
+use crate::contracts::input::{Create, File, Update};
 use serde::Deserialize;
+use serde_json::json;
 
 pub(crate) const RETAINED_LIMIT: i64 = 2 * 1024 * 1024 * 1024;
 const SUBMISSIONS_PER_MINUTE: i64 = 120;
@@ -14,6 +15,7 @@ struct EditorSave {
     operation_id: Uuid,
     page_id: Option<Uuid>,
     expected_revision: Option<i64>,
+    expected_activation: Option<i64>,
     project_id: Option<Uuid>,
     parent_id: Option<Uuid>,
     title: Option<String>,
@@ -32,7 +34,7 @@ enum Target {
     Existing {
         page: Uuid,
         expected: Option<i64>,
-        restore: Option<i64>,
+        activation: Option<i64>,
     },
 }
 
@@ -40,7 +42,6 @@ struct Submission {
     operation: Uuid,
     target: Target,
     message: String,
-    draft_only: bool,
     upload: Option<Uuid>,
     working: bool,
     replaces: Option<Uuid>,
@@ -48,9 +49,7 @@ struct Submission {
 
 impl Submission {
     fn read(op: &str, input: &Value) -> Result<Self> {
-        if op != "restore_revision"
-            && (input.get("files").is_some() == input.get("upload_id").is_some())
-        {
+        if input.get("files").is_some() == input.get("upload_id").is_some() {
             return Err(Error::bad("Choose exactly one package input."));
         }
         let request = match op {
@@ -64,13 +63,12 @@ impl Submission {
                         title: c.title,
                     },
                     message: c.message.unwrap_or_default(),
-                    draft_only: c.draft_only.unwrap_or(false),
                     upload: c.upload_id,
                     working: false,
                     replaces: None,
                 }
             }
-            "update_page" => {
+            "create_version" => {
                 let u: Update = parse(input)?;
                 if input.get("expected_revision").is_none() {
                     return Err(Error::bad("Supply the expected live revision."));
@@ -80,27 +78,10 @@ impl Submission {
                     target: Target::Existing {
                         page: u.page_id,
                         expected: parse(&input["expected_revision"])?,
-                        restore: None,
+                        activation: None,
                     },
                     message: u.message.unwrap_or_default(),
-                    draft_only: u.draft_only.unwrap_or(false),
                     upload: u.upload_id,
-                    working: false,
-                    replaces: None,
-                }
-            }
-            "restore_revision" => {
-                let r: Restore = parse(input)?;
-                Self {
-                    operation: r.operation_id,
-                    target: Target::Existing {
-                        page: r.page_id,
-                        expected: Some(parse(&input["expected_revision"])?),
-                        restore: Some(parse(&input["revision"])?),
-                    },
-                    message: r.message.unwrap_or_default(),
-                    draft_only: r.draft_only.unwrap_or(false),
-                    upload: None,
                     working: false,
                     replaces: None,
                 }
@@ -123,10 +104,11 @@ impl Submission {
                     Target::Existing {
                         page,
                         expected: e.expected_revision,
-                        restore: None,
+                        activation: e.expected_activation,
                     }
                 } else {
                     if input.get("expected_revision").is_some()
+                        || e.expected_activation.is_some()
                         || e.replaces_submission_id.is_some()
                     {
                         return Err(Error::bad("A replacement requires an existing page."));
@@ -141,7 +123,6 @@ impl Submission {
                     operation: e.operation_id,
                     target,
                     message: e.message.unwrap_or_default(),
-                    draft_only: true,
                     upload: e.upload_id,
                     working: true,
                     replaces: e.replaces_submission_id,
@@ -154,65 +135,6 @@ impl Submission {
         }
         Ok(request)
     }
-}
-
-#[derive(sqlx::FromRow)]
-struct Settings {
-    review_new: bool,
-    review_updates: bool,
-    policy_version: i64,
-    index_text: bool,
-}
-
-#[derive(Clone, Copy)]
-enum SubmissionKind {
-    Create,
-    FirstPending,
-    Update,
-    ReplaceWithdrawn,
-    Working,
-}
-
-impl Settings {
-    fn reason(
-        &self,
-        kind: SubmissionKind,
-        actor: &Actor,
-        role: Role,
-        shared: bool,
-        draft_only: bool,
-    ) -> Option<&'static str> {
-        match kind {
-            SubmissionKind::Working => Some("editor"),
-            SubmissionKind::FirstPending => Some("first_pending"),
-            SubmissionKind::ReplaceWithdrawn => Some("policy"),
-            _ if draft_only || actor.session => Some("requested"),
-            SubmissionKind::Create if self.review_new => Some("policy"),
-            SubmissionKind::Update if self.review_updates => Some("policy"),
-            _ if role < Role::Manager
-                || !actor.has("publish")
-                || (shared && !actor.has("publish_shared")) =>
-            {
-                Some("scope")
-            }
-            _ => None,
-        }
-    }
-}
-
-pub(super) async fn shared_audience(
-    db: &mut PgConnection,
-    owner: Uuid,
-    page: Uuid,
-) -> Result<bool> {
-    Ok(sqlx::query_scalar("WITH RECURSIVE path AS (
-         SELECT id,parent_id FROM items WHERE id=$1 UNION SELECT i.id,i.parent_id FROM items i JOIN path ON path.parent_id=i.id)
-         SELECT p.shared OR p.owner_id<>$2 OR EXISTS (
-             SELECT 1 FROM item_grants g JOIN path ON g.item_id=path.id WHERE g.principal_id<>$2)
-             OR EXISTS(SELECT 1 FROM share_links WHERE page_id=$1 AND snapshot_no IS NULL
-                 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>statement_timestamp()))
-         FROM projects p JOIN items i ON p.id=i.project_id WHERE i.id=$1")
-        .bind(page).bind(owner).fetch_one(db).await?)
 }
 
 async fn check_rate(db: &mut PgConnection, user: Uuid) -> Result<()> {
@@ -309,70 +231,6 @@ async fn package_for(
     Ok(package)
 }
 
-pub(super) async fn publish_locked(
-    db: &mut PgConnection,
-    actor: &Actor,
-    page: Uuid,
-    base: Option<i64>,
-    submission: Uuid,
-    text: Option<&index::Projection>,
-) -> Result<()> {
-    let next = base.unwrap_or(0) + 1;
-    sqlx::query("INSERT INTO publications(page_id,revision_no,submission_id) VALUES($1,$2,$3)")
-        .bind(page)
-        .bind(next)
-        .bind(submission)
-        .execute(&mut *db)
-        .await?;
-    let updated = sqlx::query(
-        "UPDATE page_heads SET live_no=$2 WHERE page_id=$1 AND live_no IS NOT DISTINCT FROM $3",
-    )
-    .bind(page)
-    .bind(next)
-    .bind(base)
-    .execute(&mut *db)
-    .await?
-    .rows_affected();
-    if updated != 1 {
-        return Err(stale());
-    }
-    let project: Uuid = sqlx::query_scalar(
-        "UPDATE items SET listed=true,version=version+1,changed_at=clock_timestamp()
-        WHERE id=$1 AND trash_id IS NULL RETURNING project_id",
-    )
-    .bind(page)
-    .fetch_one(&mut *db)
-    .await?;
-    if base.is_none() {
-        sqlx::query("UPDATE projects SET tree_version=tree_version+1 WHERE id=$1")
-            .bind(project)
-            .execute(&mut *db)
-            .await?;
-    }
-    sqlx::query(
-        "UPDATE submissions SET state='superseded',decided_by=$2,decided_at=clock_timestamp()
-         WHERE page_id=$1 AND state='pending' AND base_no IS NOT DISTINCT FROM $3",
-    )
-    .bind(page)
-    .bind(actor.credential_id)
-    .bind(base)
-    .execute(&mut *db)
-    .await?;
-    sqlx::query(
-        "DELETE FROM view_tickets WHERE page_id=$1 AND draft_id IS NOT NULL
-          AND draft_id IN (SELECT id FROM submissions WHERE page_id=$1 AND state<>'working')",
-    )
-    .bind(page)
-    .execute(&mut *db)
-    .await?;
-    if let Some(text) = text {
-        index::replace_text(db, page, next, text).await?;
-    } else {
-        remove_text(db, page).await?;
-    }
-    Ok(())
-}
-
 pub(super) fn projection(prepared: &Prepared, enabled: bool) -> Result<Option<&index::Projection>> {
     if !enabled {
         return Ok(None);
@@ -398,12 +256,9 @@ pub(super) async fn handle(
     if request.working {
         actor.require_session()?;
     }
-    let settings: Settings =
-        sqlx::query_as("SELECT review_new,review_updates,policy_version,index_text FROM site")
-            .fetch_one(&mut *db)
-            .await?;
+
     check_rate(db, actor.user_id).await?;
-    let (project, page, base, restore, kind, parent, target, role) = match request.target {
+    let (project, page, base, parent, target) = match request.target {
         Target::New {
             project,
             parent,
@@ -411,7 +266,6 @@ pub(super) async fn handle(
         } => {
             let key = crate::title_key(&title)?;
             let project = destination(db, actor, project, parent, None, true).await?;
-            let role = required_role(db, actor, project, parent, Role::Contributor).await?;
             let page: Uuid = sqlx::query_scalar(
                 "INSERT INTO items(project_id,kind,listed,parent_id,title,title_key,created_by)
                  VALUES($1,'page',false,$2,$3,$4,$5) RETURNING id",
@@ -427,56 +281,29 @@ pub(super) async fn handle(
                 .bind(page)
                 .execute(&mut *db)
                 .await?;
-            (
-                project,
-                page,
-                None,
-                None,
-                SubmissionKind::Create,
-                parent,
-                None,
-                role,
-            )
+            (project, page, None, parent, None)
         }
         Target::Existing {
             page,
             expected,
-            restore,
+            activation,
         } => {
             let project = destination(db, actor, None, None, Some(page), false).await?;
-            let role = required_role(db, actor, project, Some(page), Role::Contributor).await?;
             let current = lock_page(db, project, page).await?;
             check_base(current, expected)?;
-            let kind = if current.is_none() {
-                SubmissionKind::FirstPending
-            } else if read::publication(db, page, current.unwrap_or_default())
-                .await?
-                .1
+            if let Some(counter) = activation
+                && counter != activation_no(db, page).await?
             {
-                SubmissionKind::ReplaceWithdrawn
-            } else {
-                SubmissionKind::Update
-            };
-            if restore.is_some() {
-                require_scope(actor, "source")?;
-                if role < Role::Manager {
-                    return Err(Error::forbidden());
-                }
+                return Err(Error::conflict(
+                    "revision_conflict",
+                    "The active version changed. Reload your draft and choose which changes to keep.",
+                ));
             }
-            (
-                project,
-                page,
-                current,
-                restore,
-                kind,
-                None,
-                Some(page),
-                role,
-            )
+            (project, page, current, None, Some(page))
         }
     };
     if let Some(replaces) = request.replaces {
-        decisions::close_own(db, actor, page, base, replaces, true).await?;
+        activation::close_working(db, actor, page, replaces).await?;
     }
     if let Some(upload) = request.upload {
         uploads::verify(
@@ -490,77 +317,55 @@ pub(super) async fn handle(
         )
         .await?;
     }
-    let stored = if let Some(number) = restore {
-        let (package, blocked) = read::publication(db, page, number).await?;
-        if blocked {
-            return Err(withdrawn());
-        }
-        Some(package)
-    } else {
-        None
-    };
     let prepared = prepared.ok_or_else(|| {
         Error::conflict(
             "package_changed",
             "Package state changed. Check the target and retry.",
         )
     })?;
-    let expected_source = stored
-        .map(Source::Stored)
-        .or_else(|| request.upload.map(Source::Upload))
-        .unwrap_or(Source::Inline);
-    if prepared.source != expected_source {
+    if prepared.source != request.upload.map(Source::Upload).unwrap_or(Source::Inline) {
         return Err(stale());
     }
-    let package = if let Some(stored) = stored {
-        stored
+    let package = package_for(db, project, page, &prepared).await?;
+    let number = if request.working {
+        None
     } else {
-        package_for(db, project, page, &prepared).await?
+        Some(next_version(db, page).await?)
     };
-    let shared = shared_audience(db, actor.user_id, page).await?;
-    let reason = settings.reason(
-        if request.working {
-            SubmissionKind::Working
-        } else {
-            kind
-        },
-        actor,
-        role,
-        shared,
-        request.draft_only,
-    );
-    let state = if request.working {
-        "working"
-    } else if reason.is_some() {
-        "pending"
-    } else {
-        "published"
-    };
-    let submission:Uuid=sqlx::query_scalar("INSERT INTO submissions(page_id,package_id,base_no,restore_no,submitted_by,message,
-                policy_version,review_reason,state,decided_by,decided_at,replaces_submission_id)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text::decision,
-               CASE WHEN $8::text IS NULL THEN $5::uuid END, CASE WHEN $8::text IS NULL THEN clock_timestamp() END,$10) RETURNING id")
-        .bind(page).bind(package).bind(base).bind(restore).bind(actor.credential_id).bind(request.message)
-        .bind(settings.policy_version).bind(reason).bind(state).bind(request.replaces)
+    let submission:Uuid=sqlx::query_scalar(
+        "INSERT INTO submissions(page_id,package_id,base_no,base_activation,submitted_by,message,version_no,state,replaces_submission_id)
+          SELECT page_id,$2,$3,activation_no,$4,$5,$6,$7::text::version_state,$8
+          FROM page_heads WHERE page_id=$1 RETURNING id")
+        .bind(page).bind(package).bind(base).bind(actor.credential_id).bind(request.message)
+        .bind(number).bind(if request.working {"working"} else {"saved"}).bind(request.replaces)
         .fetch_one(&mut *db).await?;
     if let Some(upload) = request.upload {
         uploads::consume(db, upload, submission).await?;
     }
-    if reason.is_none() {
-        publish_locked(
-            db,
-            actor,
-            page,
-            base,
-            submission,
-            projection(&prepared, settings.index_text)?,
-        )
-        .await?;
+    let mut saved = read::draft(db, actor, submission).await?.json(app, actor);
+    if let Some(upload) = request.upload {
+        saved["upload_id"] = json!(upload);
     }
-    let saved = read::draft(db, actor, submission).await?;
-    Ok(with_receipt(
-        saved.json(app, actor),
-        request.operation,
-        &prepared.warnings,
-    ))
+    Ok(with_receipt(saved, request.operation, &prepared.warnings))
+}
+
+// The caller inserted this page or locked its head. Never derive the next
+// number from the active pointer, which can move backwards or be empty.
+pub(super) async fn next_version(db: &mut PgConnection, page: Uuid) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar(
+            "SELECT coalesce(max(version_no),0)+1 FROM submissions WHERE page_id=$1",
+        )
+        .bind(page)
+        .fetch_one(db)
+        .await?,
+    )
+}
+async fn activation_no(db: &mut PgConnection, page: Uuid) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT activation_no FROM page_heads WHERE page_id=$1")
+            .bind(page)
+            .fetch_one(db)
+            .await?,
+    )
 }

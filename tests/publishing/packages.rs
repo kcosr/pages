@@ -111,9 +111,7 @@ async fn staged_uploads_are_checked_bound_and_consumed_once() {
         "chunk_conflict"
     );
     let mut page = json!({"operation_id":Uuid::new_v4(),"project_id":id(6),"title":"Large","upload_id":upload["upload_id"]});
-    let published = call(&app, &agent, "create_page", page.clone())
-        .await
-        .unwrap();
+    let published = active_page(&app, &agent, &owner, page.clone()).await;
     assert_eq!(published["manifest_hash"], done["manifest_hash"]);
     page["operation_id"] = json!(Uuid::new_v4());
     assert_eq!(
@@ -147,12 +145,14 @@ async fn staged_uploads_are_checked_bound_and_consumed_once() {
     .await
     .unwrap();
     let replace = json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"expected_revision":1,"upload_id":upload_id});
-    assert!(call(&app, &agent, "update_page", replace).await.is_err());
+    assert!(call(&app, &agent, "create_version", replace).await.is_err());
     let replace = json!({"operation_id":Uuid::new_v4(),"page_id":published["page_id"],"expected_revision":1,"upload_id":upload_id});
-    assert_eq!(
-        call(&app, &agent, "update_page", replace).await.unwrap()["status"],
-        "pending"
-    );
+    let uploaded = call(&app, &agent, "create_version", replace).await.unwrap();
+    assert_eq!(uploaded["status"], "saved");
+    assert_eq!(uploaded["version_no"], 2);
+    assert_eq!(uploaded["live_revision"], 1);
+    assert_eq!(uploaded["manifest_hash"], published["manifest_hash"]);
+    assert_eq!(history(&app, &owner, &published).await.len(), 2);
     // Wrong bytes cannot be sealed even with valid length and entry point.
     let invalid = call(&app, &agent, "start_upload", begin()).await.unwrap();
     let bad_id = parse(&invalid["upload_id"]).unwrap();
@@ -187,7 +187,7 @@ async fn staged_uploads_are_checked_bound_and_consumed_once() {
 }
 
 #[tokio::test]
-async fn invalid_packages_never_create_visible_or_draft_pages() {
+async fn invalid_packages_never_create_pages_or_versions() {
     let (pg, app, _, agent) = setup().await;
     let package_count = || async {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM items")
@@ -311,7 +311,7 @@ async fn concurrent_uploads_with_overlapping_reordered_digests_pin_cleanly() {
 
     let (pg, app, owner, _agent) = setup().await;
     // Create four distinct users, credentials, and projects so concurrent
-    // submissions never serialize on a shared user rate lock or project lock
+    // version writes never serialize on a shared user rate lock or project lock
     // before reaching Prepared::pin().
     let mut actors = Vec::with_capacity(4);
     let mut projects = Vec::with_capacity(4);
@@ -444,10 +444,9 @@ async fn concurrent_uploads_with_overlapping_reordered_digests_pin_cleanly() {
         }
         for task in tasks {
             let page = task.await.expect("join task");
-            assert!(matches!(
-                page["status"].as_str(),
-                Some("published" | "pending")
-            ));
+            assert_eq!(page["status"], "saved");
+            assert_eq!(page["version_no"], 1);
+            assert_eq!(page["activation_no"], 0);
             assert!(page["submission_id"].is_string());
             assert!(page["manifest_hash"].is_string());
         }

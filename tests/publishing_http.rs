@@ -113,10 +113,14 @@ impl Server {
     }
 
     async fn token(&self, owner: &Api, project: &Value) -> Api {
-        let result=ok(owner.post("/account/tokens",&json!({
-               "operation_id":Uuid::new_v4(),"label":"Publishing suite",
-               "project_ids":[project],"scopes":["browse","source","submit","publish","publish_shared"]
-        }))).await;
+        let result = ok(owner.post(
+            "/account/tokens",
+            &json!({
+                   "operation_id":Uuid::new_v4(),"label":"Publishing suite",
+                   "project_ids":[project],"scopes":["browse","source","submit","activate"]
+            }),
+        ))
+        .await;
         let mut headers = HeaderMap::new();
         let secret = result["secret"].as_str().unwrap();
         headers.insert(AUTHORIZATION, format!("Bearer {secret}").parse().unwrap());
@@ -196,40 +200,67 @@ async fn preview(anon: &Api, redeem: &Value, revision: i64, expected: &str) {
     assert!(html.text().await.unwrap().contains(expected));
 }
 
-async fn deny_editor_and_decisions(
-    agent: &Api,
+async fn deny_editor_and_management(
+    client: &Api,
     work: &Value,
     request: &Value,
-    review: &Value,
+    saved: &Value,
     expected: u16,
 ) {
     let id = field(work, "submission_id");
-    let pending = field(review, "submission_id");
-    let decision = json!({"operation_id":Uuid::new_v4(),"preconditions":review["preconditions"]});
-    let submit = json!({"operation_id":Uuid::new_v4(),"manifest_hash":work["manifest_hash"]});
-    let paths=[
-        agent.get("/drafts?status=working"),
-        agent.get(&format!("/editor/drafts/{id}")),
-        agent.get(&format!("/editor/drafts/{id}/files")),
-        agent.get(&format!("/submissions/{pending}/review")),
-        agent.get(&format!("/submissions/{pending}/files")),
-        agent.get(&format!("/operations/{}",field(request,"operation_id"))),
-        agent.post("/editor/drafts",request),
-        agent.post("/editor/drafts",&json!({"operation_id":Uuid::new_v4(),"replaces_submission_id":id,"page_id":work["page_id"],"expected_revision":1,"files":files("Bypass")})),
-        agent.post(&format!("/editor/drafts/{id}/submit"),&submit),
-        agent.post(&format!("/editor/drafts/{id}/discard"),&json!({"operation_id":Uuid::new_v4()})),
-        agent.post(&format!("/submissions/{pending}/publish"),&decision),
-        agent.post(&format!("/submissions/{pending}/reject"),&decision),
-        agent.post(&format!("/pages/{}/revisions/1/withdraw-preview",field(work,"page_id")),&json!({})),
-    ];
-    for request in paths {
+    let numbered = field(saved, "submission_id");
+    let page = field(work, "page_id");
+    let action = || json!({"operation_id":Uuid::new_v4()});
+    for request in [
+        client.get("/drafts?status=working"),
+        client.get(&format!("/editor/drafts/{id}")),
+        client.get(&format!("/editor/drafts/{id}/files")),
+        client.get(&format!("/submissions/{numbered}/version")),
+        client.get(&format!("/submissions/{numbered}/files")),
+        client.get(&format!("/pages/{page}/activations")),
+        client.get(&format!("/operations/{}", field(request, "operation_id"))),
+        client.post("/editor/drafts", request),
+        client.post(
+            "/editor/drafts",
+            &json!({"operation_id":Uuid::new_v4(),"replaces_submission_id":id,
+            "page_id":page,"expected_revision":1,"files":files("Bypass")}),
+        ),
+        client.post(
+            &format!("/editor/drafts/{id}/version"),
+            &json!({"operation_id":Uuid::new_v4(),
+            "manifest_hash":work["manifest_hash"],"activate":true}),
+        ),
+        client.post(&format!("/editor/drafts/{id}/discard"), &action()),
+        client.post(&format!("/submissions/{numbered}/discard"), &action()),
+        client.post(
+            &format!("/pages/{page}/revisions/1/withdraw-preview"),
+            &json!({}),
+        ),
+        client.post("/views", &json!({"submission_id":id})),
+    ] {
         refused(request, expected).await;
     }
-    refused(agent.post("/views", &json!({"submission_id":id})), expected).await;
+}
+
+fn activation(version: i64, counter: i64) -> Value {
+    json!({"operation_id":Uuid::new_v4(),"version_no":version,"expected_activation":counter})
+}
+
+async fn inspect_preview(human: &Api, anonymous: &Api, target: &Value, text: &str) -> String {
+    let ticket = ok(human.post("/views", target)).await;
+    let url = field(&ticket, "url");
+    let html = anonymous.http.get(&url).send().await.unwrap();
+    assert_eq!(html.status(), 200);
+    assert!(html.text().await.unwrap().contains(text));
+    url
+}
+
+async fn closed(anonymous: &Api, url: &str) {
+    assert_eq!(anonymous.http.get(url).send().await.unwrap().status(), 404);
 }
 
 #[tokio::test]
-async fn restart_and_compete_two_sessions_with_bearer_isolation() {
+async fn sessions_restart_compete_activate_roll_back_and_advance_the_version_sequence() {
     let password = secret();
     let server = Server::new(&password).await;
     let mut process = server.serve().await;
@@ -242,16 +273,29 @@ async fn restart_and_compete_two_sessions_with_bearer_isolation() {
         "operation_id":Uuid::new_v4(),"access_version":policy["access_version"],"index_text":true,
         "allow_empty_trash":false,"allow_api_tokens":true,"public_links":true
     }))).await;
-    let direct = server.token(&one, project).await;
-    let initial = ok(direct.post(
+    let agent = server.token(&one, project).await;
+    let initial = ok(agent.post(
         "/pages",
         &json!({"operation_id":Uuid::new_v4(),"project_id":project,
         "title":"Aurora","files":files("Cygnus")}),
     ))
     .await;
-    assert_eq!(initial["published_revision"], 1);
+    assert_eq!(initial["status"], "saved");
+    assert_eq!(initial["version_no"], 1);
+    assert_eq!(initial["activation_no"], 0);
+    assert!(initial["viewer_url"].is_null());
     let id = field(&initial, "page_id");
     let root = format!("/pages/{id}");
+    let activations = format!("{root}/activations");
+    let versions = format!("{root}/versions");
+    let view = |row: &Value| json!({"submission_id":row["submission_id"]});
+    let saved_preview = inspect_preview(&one, &anonymous, &view(&initial), "Cygnus").await;
+    assert_eq!(one.count("Cygnus").await, 0);
+    refused(agent.post(&activations, &activation(1, 0)), 403).await;
+    let first = ok(one.post(&activations, &activation(1, 0))).await;
+    assert_eq!(first["activation_no"], 1);
+    closed(&anonymous, &saved_preview).await;
+
     let existing = ok(one.get(&format!("{root}/links"))).await;
     let mut request = json!({"access_version":existing["access_version"],"restricted":false,
         "recipient_ids":[],"snapshot_no":null,"expires_at":null});
@@ -260,7 +304,11 @@ async fn restart_and_compete_two_sessions_with_bearer_isolation() {
     request["operation_id"] = json!(Uuid::new_v4());
     let link = ok(one.post(&format!("{root}/links"), &request)).await;
     let redeem = json!({"secret":link["url"].as_str().unwrap().split_once('#').unwrap().1});
-    let save = |word: &str| json!({"operation_id":Uuid::new_v4(),"page_id":id,"expected_revision":1,"files":files(word)});
+
+    let save = |word: &str| {
+        json!({"operation_id":Uuid::new_v4(),"page_id":id,
+        "expected_revision":1,"expected_activation":1,"files":files(word)})
+    };
     let a_request = save("Andromeda");
     let b_request = save("Perseus");
     let a = ok(one.post("/editor/drafts", &a_request)).await;
@@ -269,24 +317,16 @@ async fn restart_and_compete_two_sessions_with_bearer_isolation() {
     let b_id = field(&b, "submission_id");
     assert_ne!(a_id, b_id);
     assert_eq!(a["status"], "working");
-    refused(one.get(&format!("/submissions/{a_id}/review")), 404).await;
-    refused(
-        one.post(
-            &format!("/submissions/{a_id}/publish"),
-            &json!({"operation_id":Uuid::new_v4(),"preconditions":{}}),
-        ),
-        404,
-    )
-    .await;
-    refused(direct.get(&format!("/submissions/{a_id}")), 404).await;
-    let private = ok(one.post("/views", &json!({"submission_id":a_id}))).await;
-    assert!(private["revision"].is_null());
+    assert!(a["version_no"].is_null());
+    assert_eq!(a["base_activation"], 1);
+    refused(one.get(&format!("/submissions/{a_id}/version")), 404).await;
+    refused(agent.get(&format!("/submissions/{a_id}")), 404).await;
+    let private = inspect_preview(&one, &anonymous, &view(&a), "Andromeda").await;
     preview(&anonymous, &redeem, 1, "Cygnus").await;
     assert_eq!(one.count("Cygnus").await, 1);
     assert_eq!(one.count("Andromeda").await, 0);
 
-    // A new process must recover both working drafts, session credentials,
-    // authorized live access and exactly the original creation receipt.
+    // A process restart preserves both drafts, their receipt and the two sessions.
     process.kill().await.unwrap();
     process = server.serve().await;
     assert_eq!(ok(one.post("/editor/drafts", &a_request)).await, a);
@@ -294,35 +334,38 @@ async fn restart_and_compete_two_sessions_with_bearer_isolation() {
     assert_eq!(resume["manifest_hash"], b["manifest_hash"]);
     let binary = ok(two.get(&format!("/editor/drafts/{b_id}/files?path=sample.woff"))).await;
     assert_eq!(binary["data_base64"], "AAEC/w==");
-    let promote =
-        |work: &Value| json!({"operation_id":Uuid::new_v4(),"manifest_hash":work["manifest_hash"]});
-    ok(one.post(&format!("/editor/drafts/{a_id}/submit"), &promote(&a))).await;
-    let closed = anonymous
-        .http
-        .get(field(&private, "url"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(closed.status(), 404);
-    let review_a = ok(one.get(&format!("/submissions/{a_id}/review"))).await;
-    deny_editor_and_decisions(&direct, &b, &b_request, &review_a, 403).await;
-    deny_editor_and_decisions(&anonymous, &b, &b_request, &review_a, 401).await;
+    let promote = |work: &Value| json!({"operation_id":Uuid::new_v4(),"manifest_hash":work["manifest_hash"],"activate":false});
+    let left = ok(one.post(&format!("/editor/drafts/{a_id}/version"), &promote(&a))).await;
+    assert_eq!(left["version_no"], 2);
+    closed(&anonymous, &private).await;
+    deny_editor_and_management(&agent, &b, &b_request, &left, 403).await;
+    deny_editor_and_management(&anonymous, &b, &b_request, &left, 401).await;
     for key in [
         "replaces_submission_id",
-        "supersedes_pending_id",
         "submitted_by",
-        "reviewed_by",
-        "publish",
+        "version_no",
+        "agent",
+        "activate",
+        "activation_no",
     ] {
-        let mut mixed =
+        let mut extra =
             json!({"operation_id":Uuid::new_v4(),"expected_revision":1,"files":files("Bypass")});
-        mixed[key] = json!(a_id);
-        refused(direct.post(&format!("{root}/submissions"), &mixed), 400).await;
+        extra[key] = json!(a_id);
+        refused(agent.post(&versions, &extra), 400).await;
     }
-    ok(two.post(&format!("/editor/drafts/{b_id}/submit"), &promote(&b))).await;
-    let review_b = ok(two.get(&format!("/submissions/{b_id}/review"))).await;
-    for review in [&review_a, &review_b] {
-        let rows = review["files"].as_array().unwrap();
+    let right = ok(two.post(&format!("/editor/drafts/{b_id}/version"), &promote(&b))).await;
+    assert_eq!(right["version_no"], 3);
+    for (saved, word) in [(&left, "Andromeda"), (&right, "Perseus")] {
+        let detail = ok(one.get(&format!(
+            "/submissions/{}/version",
+            field(saved, "submission_id")
+        )))
+        .await;
+        assert_eq!(detail["status"], "saved");
+        assert_eq!(detail["agent"], false);
+        assert_eq!(detail["can_activate"], true);
+        assert_eq!(detail["live_revision"], 1);
+        let rows = detail["files"].as_array().unwrap();
         let changed = |name: &str| rows.iter().find(|r| r["path"] == name).unwrap();
         assert_eq!(changed("old.txt")["change"], "removed");
         assert_eq!(changed("notes.txt")["change"], "added");
@@ -333,72 +376,98 @@ async fn restart_and_compete_two_sessions_with_bearer_isolation() {
         );
         assert_eq!(changed("sample.woff")["change"], "unchanged");
         assert_eq!(changed("sky.svg")["change"], "changed");
-        assert_eq!(review["audience"]["live_links"], 1);
+        assert_eq!(detail["audience"]["live_links"], 1);
+        inspect_preview(&two, &anonymous, &view(saved), word).await;
     }
     preview(&anonymous, &redeem, 1, "Cygnus").await;
-    assert_eq!(one.count("Cygnus").await, 1);
     assert_eq!(two.count("Perseus").await, 0);
-    let decide = |client: &Api, review: &Value| {
-        client.post(
-            &format!("/submissions/{}/publish", field(review, "submission_id")),
-            &json!({"operation_id":Uuid::new_v4(),"preconditions":review["preconditions"]}),
-        )
-    };
+
     let (x, y) = tokio::join!(
-        decide(&one, &review_a).send(),
-        decide(&two, &review_b).send()
+        one.post(&activations, &activation(2, 1)).send(),
+        two.post(&activations, &activation(3, 1)).send(),
     );
     let status = [x.unwrap().status().as_u16(), y.unwrap().status().as_u16()];
     let (winning, other, word, losing) = match status {
-        [200, 409] => (&a, &b, "Andromeda", "Perseus"),
-        [409, 200] => (&b, &a, "Perseus", "Andromeda"),
-        _ => panic!("expected exactly one decision to commit, got {status:?}"),
+        [200, 409] => (&left, &right, "Andromeda", "Perseus"),
+        [409, 200] => (&right, &left, "Perseus", "Andromeda"),
+        _ => panic!("expected exactly one activation, got {status:?}"),
     };
-    for (row, state) in [(winning, "published"), (other, "superseded")] {
+    let live = winning["version_no"].as_i64().unwrap();
+    for (row, state) in [(winning, "active"), (other, "saved")] {
         let status = ok(one.get(&format!("/submissions/{}", field(row, "submission_id")))).await;
         assert_eq!(status["status"], state);
+        assert_eq!(status["activation_no"], 2);
     }
-    preview(&anonymous, &redeem, 2, word).await;
+    preview(&anonymous, &redeem, live, word).await;
     assert_eq!(one.count("Cygnus").await, 0);
     assert_eq!(two.count(word).await, 1);
     assert_eq!(one.count(losing).await, 0);
+
     process.kill().await.unwrap();
     process = server.serve().await;
-    let restore = ok(direct.post(
-        &format!("{root}/restores"),
+    let rollback = ok(two.post(&activations, &activation(1, 2))).await;
+    assert_eq!(rollback["submission_id"], initial["submission_id"]);
+    assert_eq!(rollback["activation_no"], 3);
+    assert_eq!(
+        ok(agent.get(&versions)).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    preview(&anonymous, &redeem, 1, "Cygnus").await;
+    assert_eq!(one.count("Cygnus").await, 1);
+    assert_eq!(two.count(word).await, 0);
+    inspect_preview(
+        &one,
+        &anonymous,
+        &json!({"page_id":id,"revision":live}),
+        word,
+    )
+    .await;
+
+    // Single-user libraries can opt in independently, including on a live link.
+    let path = format!("/projects/{}/activation-policy", project.as_str().unwrap());
+    let current = ok(one.get(&path)).await;
+    ok(one
+        .http
+        .put(format!("{}{path}", one.root))
+        .json(&json!({"operation_id":Uuid::new_v4(),
+        "policy":"allow","access_version":current["access_version"]})))
+    .await;
+    let fourth = ok(agent.post(
+        &versions,
         &json!({"operation_id":Uuid::new_v4(),
-        "revision":1,"expected_revision":2}),
+        "expected_revision":1,"files":files("Draco")}),
     ))
     .await;
-    assert_eq!(restore["status"], "pending");
-    let restored = ok(one.get(&format!(
-        "/submissions/{}/review",
-        field(&restore, "submission_id")
-    )))
-    .await;
-    assert_eq!(ok(decide(&one, &restored)).await["published_revision"], 3);
-    let history = ok(one.get(&format!("{root}/revisions"))).await;
-    assert_eq!(history["items"].as_array().unwrap().len(), 3);
-    assert_eq!(
-        history["items"][0]["manifest_hash"],
-        initial["manifest_hash"]
-    );
-    assert_eq!(history["items"][0]["restore_revision"], 1);
-    assert_eq!(
-        history["items"][1]["manifest_hash"],
-        winning["manifest_hash"]
-    );
-    preview(&anonymous, &redeem, 3, "Cygnus").await;
-    assert_eq!(one.count("Cygnus").await, 1);
+    assert_eq!(fourth["version_no"], 4);
+    assert_eq!(fourth["status"], "saved");
+    preview(&anonymous, &redeem, 1, "Cygnus").await;
+    let active = ok(agent.post(&activations, &activation(4, 3))).await;
+    assert_eq!(active["live_revision"], 4);
+    assert_eq!(active["activation_no"], 4);
+    preview(&anonymous, &redeem, 4, "Draco").await;
+    assert_eq!(one.count("Draco").await, 1);
+    let events = ok(one.get(&activations)).await;
+    assert_eq!(events["items"].as_array().unwrap().len(), 4);
+    for (entry, v) in events["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([4, 1, live, 1])
+    {
+        assert_eq!(entry["version_no"], v);
+    }
     let audit = ok(one.get("/admin/audit")).await;
     assert_eq!(
         audit["items"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|item| item["event"] == "publish")
+            .filter(|item| item["event"] == "activate_version")
             .count(),
-        2
+        4
     );
     process.kill().await.unwrap();
 }

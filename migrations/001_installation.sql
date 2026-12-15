@@ -17,17 +17,16 @@ CREATE VIEW installed_schema AS
 
 CREATE DOMAIN hash32 AS bytea CHECK (octet_length(VALUE) = 32);
 CREATE TYPE principal_kind AS ENUM ('user', 'group');
-CREATE TYPE grant_role AS ENUM ('viewer', 'contributor', 'manager');
+CREATE TYPE grant_role AS ENUM ('viewer', 'editor', 'owner');
 CREATE TYPE item_kind AS ENUM ('folder', 'page');
 CREATE TYPE credential_kind AS ENUM ('session', 'agent', 'oauth');
-CREATE TYPE decision AS ENUM ('working', 'pending', 'published', 'rejected', 'superseded');
+CREATE TYPE version_state AS ENUM ('working', 'saved', 'activated', 'discarded');
 
 -- Lock this singleton before project locks. Configuration contains no secrets.
 CREATE TABLE site (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     multi_user boolean NOT NULL DEFAULT false,
-    review_new boolean NOT NULL DEFAULT false,
-    review_updates boolean NOT NULL DEFAULT true,
+    allow_team_activation boolean NOT NULL DEFAULT false,
     public_links boolean NOT NULL DEFAULT false,
     allow_api_tokens boolean NOT NULL DEFAULT false,
     index_text boolean NOT NULL DEFAULT false,

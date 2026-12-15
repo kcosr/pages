@@ -4,6 +4,9 @@ CREATE TABLE page_heads (
     kind item_kind NOT NULL DEFAULT 'page' CHECK (kind = 'page'),
     live_no bigint CHECK (live_no > 0),
     listed boolean GENERATED ALWAYS AS (live_no IS NOT NULL) STORED,
+    activation_no bigint NOT NULL DEFAULT 0 CHECK (activation_no >= 0),
+    CHECK ((live_no IS NULL) = (activation_no = 0)),
+    UNIQUE (page_id, listed),
     UNIQUE (page_id, live_no),
     FOREIGN KEY (page_id, kind, listed) REFERENCES items (id, kind, listed)
         DEFERRABLE INITIALLY DEFERRED
@@ -55,80 +58,85 @@ CREATE TRIGGER open_manifest BEFORE INSERT ON package_files
 CREATE TRIGGER seal_once BEFORE UPDATE ON packages
     FOR EACH ROW EXECUTE FUNCTION guard_package();
 
--- A draft has a submission ID but no publication number. Direct writes also have a submission.
+-- Unnumbered working copies belong to the editing user. Saving a version assigns
+-- a permanent number under the page lock. Even discarded numbers stay reserved.
 CREATE TABLE submissions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     page_id uuid NOT NULL,
     package_id uuid NOT NULL,
     sealed boolean NOT NULL DEFAULT true CHECK (sealed),
     base_no bigint,
-    restore_no bigint,
+    base_activation bigint NOT NULL DEFAULT 0 CHECK (base_activation >= 0),
     replaces_submission_id uuid UNIQUE,
     CHECK (replaces_submission_id IS DISTINCT FROM id),
     submitted_by uuid NOT NULL REFERENCES credentials,
-    submitted_at timestamptz NOT NULL DEFAULT now(),
+    submitted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     message text NOT NULL DEFAULT '' CHECK (length(message) <= 2000),
-    policy_version bigint NOT NULL,
-    review_reason text CHECK (review_reason IN ('policy','scope','requested','first_pending','editor')),
-    state decision NOT NULL DEFAULT 'pending',
-    review_requested_at timestamptz,
-    decided_by uuid REFERENCES credentials,
-    decided_at timestamptz,
-    decision_note text CHECK (length(decision_note) <= 2000),
-    reviewer_kind credential_kind GENERATED ALWAYS AS
-        (CASE WHEN state IN ('published','rejected') AND review_reason IS NOT NULL
-              THEN 'session'::credential_kind END) STORED,
+    version_no bigint CHECK (version_no > 0),
+    state version_state NOT NULL DEFAULT 'saved',
+    CHECK (state = 'discarded' OR (state = 'working') = (version_no IS NULL)),
     UNIQUE (page_id, id),
-    UNIQUE (page_id, id, state),
+    UNIQUE (page_id, version_no),
+    UNIQUE (page_id, id, version_no, state),
     FOREIGN KEY (page_id, replaces_submission_id) REFERENCES submissions (page_id, id) DEFERRABLE,
-    FOREIGN KEY (page_id, package_id, sealed) REFERENCES packages (page_id, id, sealed),
-    FOREIGN KEY (decided_by, reviewer_kind) REFERENCES credentials (id, kind),
-    CHECK ((state IN ('working','pending')) = (decided_at IS NULL)),
-    CHECK ((state IN ('working','pending')) = (decided_by IS NULL)),
-    CHECK (state <> 'working' OR review_reason = 'editor'),
-    CHECK (review_reason IS NOT NULL OR (state = 'published' AND decided_by = submitted_by))
+    FOREIGN KEY (page_id, package_id, sealed) REFERENCES packages (page_id, id, sealed)
 );
 CREATE INDEX working_drafts ON submissions (submitted_by, page_id) WHERE state = 'working';
-CREATE INDEX review_inbox ON submissions (page_id, submitted_at DESC, id) WHERE state = 'pending';
+CREATE INDEX inactive_versions ON submissions (page_id, submitted_at DESC, id) WHERE state = 'saved';
 CREATE INDEX author_submissions ON submissions (submitted_by, submitted_at DESC);
--- The runtime role can update only state, decided_by, decided_at and decision_note.
-CREATE FUNCTION decide_once() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+CREATE FUNCTION guard_version() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        IF NEW.review_requested_at IS NOT NULL OR (NEW.review_reason = 'editor' AND
-            (NEW.state <> 'working' OR NOT EXISTS (
+        IF NEW.state = 'working' AND NOT EXISTS (
                 SELECT FROM pages.credentials WHERE id = NEW.submitted_by AND kind = 'session'
-            ))) THEN
-            RAISE EXCEPTION 'invalid editor submission' USING ERRCODE = '23514';
+        ) THEN
+            RAISE EXCEPTION 'a private draft needs a session' USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
     END IF;
-    IF OLD.state = 'working' AND NEW.state = 'pending' THEN
-        NEW.review_requested_at := clock_timestamp();
-    END IF;
-    IF (OLD.state = 'working' AND NEW.state IN ('pending','superseded'))
-        OR (OLD.state = 'pending' AND NEW.state IN ('published','rejected','superseded')) THEN
+    IF OLD.state = 'working' AND NEW.state = 'saved' THEN
+        NEW.submitted_at := clock_timestamp();
         RETURN NEW;
     END IF;
-    RAISE EXCEPTION 'invalid submission transition' USING ERRCODE = '23514';
+    IF OLD.version_no IS NOT DISTINCT FROM NEW.version_no AND
+       ((OLD.state = 'working' AND NEW.state = 'discarded')
+         OR (OLD.state = 'saved' AND NEW.state IN ('activated','discarded'))) THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'invalid version transition' USING ERRCODE = '23514';
 END;
 $$;
-CREATE TRIGGER terminal_decision BEFORE INSERT OR UPDATE ON submissions
-    FOR EACH ROW EXECUTE FUNCTION decide_once();
+CREATE TRIGGER version_transition BEFORE INSERT OR UPDATE ON submissions
+    FOR EACH ROW EXECUTE FUNCTION guard_version();
 
+-- One immutable publication per version that has ever gone live. This is the
+-- only set eligible for historical viewer tickets and snapshot links.
 CREATE TABLE publications (
     page_id uuid NOT NULL REFERENCES page_heads DEFERRABLE,
     revision_no bigint NOT NULL CHECK (revision_no > 0),
     submission_id uuid NOT NULL UNIQUE,
-    state decision NOT NULL DEFAULT 'published' CHECK (state = 'published'),
-    published_at timestamptz NOT NULL DEFAULT now(),
+    state version_state NOT NULL DEFAULT 'activated' CHECK (state = 'activated'),
+    published_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (page_id, revision_no),
-    FOREIGN KEY (page_id, submission_id, state) REFERENCES submissions (page_id, id, state) DEFERRABLE
+    FOREIGN KEY (page_id, submission_id, revision_no, state)
+        REFERENCES submissions (page_id, id, version_no, state) DEFERRABLE
+);
+CREATE TABLE activations (
+    page_id uuid NOT NULL,
+    activation_no bigint NOT NULL CHECK (activation_no > 0),
+    version_no bigint NOT NULL,
+    activated_by uuid NOT NULL REFERENCES credentials,
+    activated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (page_id, activation_no),
+    UNIQUE (page_id, activation_no, version_no),
+    FOREIGN KEY (page_id, version_no) REFERENCES publications (page_id, revision_no) DEFERRABLE
 );
 ALTER TABLE submissions
     ADD FOREIGN KEY (page_id, base_no) REFERENCES publications (page_id, revision_no) DEFERRABLE,
-    ADD FOREIGN KEY (page_id, restore_no) REFERENCES publications (page_id, revision_no) DEFERRABLE;
-ALTER TABLE page_heads ADD FOREIGN KEY (page_id, live_no) REFERENCES publications (page_id, revision_no) DEFERRABLE;
+    ADD FOREIGN KEY (page_id, base_activation, base_no)
+        REFERENCES activations (page_id, activation_no, version_no) DEFERRABLE;
+ALTER TABLE page_heads ADD FOREIGN KEY (page_id, activation_no, live_no)
+    REFERENCES activations (page_id, activation_no, version_no) DEFERRABLE;
 
 -- Block every publication of a withdrawn package while retaining its immutable history.
 CREATE TABLE withdrawals (

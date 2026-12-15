@@ -253,7 +253,7 @@ async fn isolated_installation() {
     }
     let project = session["project_id"].as_str().unwrap();
     let tok = format!("{base}/account/tokens");
-    let body = json!({"operation_id":Uuid::new_v4(),"label":"Guide","scopes":["browse","source","submit","publish","organize"],"project_ids":[project],"expires_days":2});
+    let body = json!({"operation_id":Uuid::new_v4(),"label":"Guide","scopes":["browse","source","submit","organize"],"project_ids":[project],"expires_days":2});
     let create = || {
         client
             .post(&tok)

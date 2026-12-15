@@ -89,7 +89,10 @@ async function register(page, name, confidential) {
   await dialog.getByLabel('Client type').selectOption(confidential ? 'confidential' : 'public')
   await dialog.getByLabel('Redirect URI').fill(callback.href)
   await expect(checkbox(dialog, 'Browse folders and titles')).toBeChecked()
-  if (confidential) await checkbox(dialog, 'Submit drafts').check()
+  if (confidential) {
+    await checkbox(dialog, 'Save versions').check()
+    await checkbox(dialog, 'Activate own versions').check()
+  }
   await button(dialog, 'Register client').click()
   const info = { client_id: await dialog.getByLabel('Client ID', { exact: true }).inputValue() }
   const secret = dialog.getByLabel('Client secret', { exact: true })
@@ -100,7 +103,7 @@ async function register(page, name, confidential) {
   await button(dialog, 'Done').click()
   await expect(page.locator('.client-row').filter({ hasText: name })).toContainText(info.client_id)
   const registered = (await get(page, 'admin/oauth/clients')).items.find((c) => c.client_id === info.client_id)
-  const scopes = confidential ? ['browse', 'submit'] : ['browse']
+  const scopes = confidential ? ['browse', 'submit', 'activate'] : ['browse']
   assert.deepEqual(registered.scopes, scopes)
   assert.equal(registered.redirect_uri, callback.href)
   assert(!('client_secret' in registered))
@@ -170,7 +173,14 @@ async function authorize(page, registration, decision, { login = false, admin = 
   await expect(page.getByText(target.href, { exact: true })).toBeVisible()
   const permissions = page.getByRole('group', { name: 'Permissions' })
   await expect(permissions.getByRole('listitem')).toHaveText(
-    scopes.map((scope) => (scope === 'browse' ? 'Browse folders and titles' : 'Submit drafts')),
+    scopes.map(
+      (scope) =>
+        ({
+          browse: 'Browse folders and titles',
+          submit: 'Save versions',
+          activate: 'Activate own versions',
+        })[scope],
+    ),
   )
   await expect(checkbox(page, 'My pages')).toBeChecked()
   if (admin) await expect(checkbox(page, 'Observatory')).toHaveCount(0)
@@ -223,6 +233,8 @@ async function useGrant(provider, project, check) {
     assert(visible.has('list_projects'))
     assert(!visible.has('read_page_files') && !visible.has('create_folder'))
     assert.equal(visible.has('create_page'), provider.clientMetadata.scope.includes('submit'))
+    assert.equal(visible.has('create_version'), provider.clientMetadata.scope.includes('submit'))
+    assert.equal(visible.has('activate_version'), provider.clientMetadata.scope.includes('activate'))
     const projects = await sdk.callTool({ name: 'list_projects', arguments: {} })
     assert(!projects.isError)
     assert.deepEqual(
@@ -249,20 +261,6 @@ async function call(sdk, name, args) {
   return result.structuredContent
 }
 
-async function publish(page, proposal, revision) {
-  stage = 'human publication of revision ' + revision
-  assert.equal(proposal.status, 'pending')
-  assert.equal(proposal.review_url, origin + '/review/' + proposal.submission_id)
-  await page.goto(proposal.review_url)
-  await button(page, 'Publish').click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog).toContainText('v' + revision + ' of Observation notes')
-  const completed = page.waitForResponse(rest.href + '/submissions/' + proposal.submission_id + '/publish')
-  await button(dialog, 'Publish revision').click()
-  assert.equal((await completed).status(), 200)
-  await page.waitForURL(origin + '/p/' + proposal.page_id)
-}
-
 async function apiStatus(provider, path, body) {
   const response = await fetch(rest.href + path, {
     method: body ? 'POST' : 'GET',
@@ -273,46 +271,68 @@ async function apiStatus(provider, path, body) {
   return response.status
 }
 
-async function reviewUpdate(member, sdk, writer, api) {
-  stage = 'MCP draft for private page'
+async function versionWorkflow(member, sdk, writer, api) {
+  stage = 'MCP saves a first version under the default human-only policy'
   const created = await call(sdk, 'create_page', {
     operation_id: randomUUID(),
     project_id: personal,
     title: 'Observation notes',
     files: [{ path: 'index.html', text: '<h1>First observation</h1>' }],
   })
-  await publish(member, created, 1)
   const page_id = created.page_id
-  stage = 'MCP proposes a second revision'
-  const update = await call(sdk, 'update_page', {
+  assert.equal(created.status, 'saved')
+  assert.equal(created.live_revision, null)
+  assert.equal(created.activation_no, 0)
+  assert.equal(created.can_activate, false)
+  const initial = { page_id, version_no: 1, expected_activation: 0 }
+  const blocked = await sdk.callTool({
+    name: 'activate_version',
+    arguments: { ...initial, operation_id: randomUUID() },
+  })
+  assert(blocked.isError)
+  assert.equal(blocked.structuredContent.error.code, 'activation_denied')
+
+  stage = 'owner enables agent activation for the personal project'
+  const policyPath = 'projects/' + personal + '/activation-policy'
+  const policy = await get(member, policyPath)
+  assert.equal(policy.effective, 'human')
+  const { csrf_token } = await get(member, 'session')
+  const permission = await member.request.put(rest.href + '/' + policyPath, {
+    headers: { Origin: origin, 'X-CSRF-Token': csrf_token },
+    data: { operation_id: randomUUID(), access_version: policy.access_version, policy: 'allow' },
+  })
+  assert.equal(permission.status(), 200)
+  assert.equal((await permission.json()).effective, 'allow')
+  assert.equal((await call(sdk, 'get_submission', { submission_id: created.submission_id })).can_activate, true)
+  const first = await call(sdk, 'activate_version', { ...initial, operation_id: randomUUID() })
+  assert.equal(first.status, 'active')
+  assert.equal(first.live_revision, 1)
+
+  stage = 'MCP saves version 2 while version 1 remains active'
+  const saved = await call(sdk, 'create_version', {
     operation_id: randomUUID(),
     page_id,
     expected_revision: 1,
     files: [{ path: 'index.html', text: '<h1>Second observation</h1>' }],
   })
-  assert.equal(update.status, 'pending')
-  assert.equal(update.live_revision, 1)
-  const submission_id = update.submission_id
-  const path = '/submissions/' + submission_id
-  const review = await get(member, 'submissions/' + submission_id + '/review')
-  const decision = { operation_id: randomUUID(), preconditions: review.preconditions }
-  stage = 'MCP and REST agents cannot approve a pending update'
-  await assert.rejects(
-    sdk.callTool({ name: 'publish', arguments: { ...decision, submission_id } }),
-    (error) => error.code === -32602,
-  )
+  assert.equal(saved.status, 'saved')
+  assert.equal(saved.live_revision, 1)
+  const submission_id = saved.submission_id
+  const path = '/pages/' + page_id + '/activations'
+  const body = { operation_id: randomUUID(), version_no: 2, expected_activation: saved.activation_no }
+  stage = 'the MCP resource and a different OAuth grant cannot activate through REST'
   assert.equal(await apiStatus(writer, '/pages/' + page_id), 401)
-  assert.equal(await apiStatus(writer, path + '/publish', decision), 401)
+  assert.equal(await apiStatus(writer, path, body), 401)
   assert.equal(await apiStatus(api, '/pages/' + page_id), 200)
-  assert.equal(await apiStatus(api, path + '/publish', decision), 403)
-  assert.equal((await call(sdk, 'get_submission', { submission_id })).status, 'pending')
+  assert.equal(await apiStatus(api, path, body), 403)
+  assert.equal((await call(sdk, 'get_submission', { submission_id })).status, 'saved')
   assert.equal((await call(sdk, 'get_page', { page_id })).live_no, 1)
-  await publish(member, update, 2)
-  stage = 'MCP observes the approved update'
-  const result = await call(sdk, 'get_submission', { submission_id })
-  assert.equal(result.status, 'published')
-  assert.equal(result.published_revision, 2)
-  assert.equal(result.manifest_hash, update.manifest_hash)
+  stage = 'the creating OAuth grant explicitly activates version 2'
+  const active = await call(sdk, 'activate_version', { ...body, operation_id: randomUUID(), page_id })
+  assert.equal(active.status, 'active')
+  assert.equal(active.activation_no, 2)
+  assert.equal(active.manifest_hash, saved.manifest_hash)
+  assert.equal((await call(sdk, 'get_submission', { submission_id })).status, 'active')
   assert.equal((await call(sdk, 'get_page', { page_id })).live_no, 2)
   return page_id
 }
@@ -382,7 +402,7 @@ async function exercise(browser) {
   // Existing sign-in, confidential client, default personal project.
   const writer = await authorize(member, assistant, personal)
   const api = await authorize(member, assistant, personal, { target: rest })
-  const page_id = await useGrant(writer, personal, (sdk) => reviewUpdate(member, sdk, writer, api))
+  const page_id = await useGrant(writer, personal, (sdk) => versionWorkflow(member, sdk, writer, api))
   await rotate(writer, personal)
 
   // The same confidential client has independent grants for two people.

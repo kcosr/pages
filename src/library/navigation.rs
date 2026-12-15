@@ -58,7 +58,7 @@ impl ProjectRow {
         let role = as_role(self.rank);
         let mut actions = actions(actor, role, Role::None, "project");
         if role == Role::Owner && actor.session && self.shared {
-            actions.extend(["manage_members", "transfer_owner"]);
+            actions.push("manage_members");
         }
         json!({
             "id":self.id, "name":self.name, "owner_id":self.owner_id,
@@ -73,7 +73,7 @@ fn actions(actor: &Actor, role: Role, parent: Role, kind: &str) -> Vec<&'static 
     let mut actions = Vec::new();
     if kind == "page" {
         actions.push("view");
-        if role >= Role::Contributor {
+        if role >= Role::Editor {
             if actor.has("source") {
                 actions.push("history");
             }
@@ -81,23 +81,23 @@ fn actions(actor: &Actor, role: Role, parent: Role, kind: &str) -> Vec<&'static 
                 actions.push("submit");
             }
         }
-        if actor.session && role >= Role::Manager {
-            actions.push("review");
+        if actor.session && role >= Role::Editor {
+            actions.push("activate");
         }
         if actor.session && role == Role::Owner {
             actions.push("withdraw");
         }
     } else {
         actions.push("browse");
-        if role >= Role::Contributor && actor.has("submit") {
+        if role >= Role::Editor && actor.has("submit") {
             actions.push("create_page");
         }
-        if role >= Role::Manager && actor.has("organize") {
+        if role >= Role::Editor && actor.has("organize") {
             actions.push("create_folder");
         }
     }
     if actor.session && kind != "project" {
-        if role >= Role::Manager && parent >= Role::Manager {
+        if role >= Role::Editor && parent >= Role::Editor {
             actions.extend(["rename", "move"]);
         }
         if role == Role::Owner {
@@ -198,6 +198,7 @@ struct ItemRow {
     project_id: Option<Uuid>,
     parent_id: Option<Uuid>,
     live_no: Option<i64>,
+    activation_no: Option<i64>,
     withdrawn: bool,
     path: Value,
     excerpt: Option<String>,
@@ -268,7 +269,7 @@ async fn rows(
     start: Option<&Key>,
 ) -> Result<Vec<ItemRow>> {
     let mut sql = include_str!("items.sql").replace("/* source */", source.sql());
-    // A contributor can open metadata at a known address to recover an older
+    // An editor can open metadata at a known address to recover an older
     // version. No listing, search or agent request takes this route.
     if actor.session && matches!(source, Source::BrowserPage(_)) {
         sql = sql.replace("/* browser history */ false", "true");
@@ -334,7 +335,13 @@ pub(super) async fn item(
         .await?
         .pop()
         .filter(|r| kind.is_none_or(|k| k == r.kind))
-        .map(|r| r.view(actor, false))
+        .map(|r| {
+            let mut item = r.view(actor, false);
+            if kind == Some("page") {
+                item["activation_no"] = json!(r.activation_no);
+            }
+            item
+        })
         .ok_or_else(Error::missing)
 }
 
@@ -557,7 +564,7 @@ pub(super) async fn trash(
             'parent_id',r.parent_id,'trashed_at',b.trashed_at,'count',(SELECT count(*) FROM items WHERE trash_id=b.id)
          ) AS view
          FROM trash_batches b JOIN items r ON r.id=b.root_id AND r.trash_id=b.id
-         JOIN projects p ON p.id=b.project_id AND p.owner_id=$1
+         JOIN projects p ON p.id=b.project_id
          WHERE b.restored_at IS NULL AND p.suspended_at IS NULL
           AND ($2::uuid IS NULL OR b.project_id=$2)
           AND ($3::uuid IS NULL OR (b.trashed_at,b.id)<($4::timestamptz,$3))
@@ -600,9 +607,9 @@ pub(super) async fn access(db: &mut PgConnection, actor: &Actor, params: Access)
                 SELECT id,title,parent_id FROM items WHERE id=$3
                 UNION SELECT p.id,p.title,p.parent_id FROM ancestors a JOIN items p ON p.id=a.parent_id
             ), sources AS (
-                SELECT owner_id AS who,'owner' AS role,'ownership' AS via FROM projects
-                   WHERE id=$2 AND owner_id=$1
-                UNION ALL SELECT principal_id,role::text,'project' FROM project_members WHERE project_id=$2
+                SELECT user_id AS who,'owner' AS role,'ownership' AS via FROM project_owners
+                   WHERE project_id=$2 AND user_id=$1
+                UNION ALL SELECT principal_id,role::text,'project' FROM project_members WHERE project_id=$2 AND role<>'owner'
                 UNION ALL SELECT principal_id,role::text,CASE WHEN item_id=$3 THEN 'item' ELSE 'folder · '||a.title END
                     FROM item_grants g JOIN ancestors a ON a.id=g.item_id
             )

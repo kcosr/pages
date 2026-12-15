@@ -22,9 +22,20 @@ Both commands support a protected `--password-file` for noninteractive use. Neve
 
 ## When someone leaves
 
-For a planned departure, have the current owner transfer each shared project while they still have access. For an unexpected disable or confirmed directory block, protect the account immediately. Team members retain their own grants on shared projects. The person's private library is suspended. Keep it private unless there is explicit authority to convert it.
+**For a planned departure**, open each shared project and choose **Members**. Any current Owner can assign another enabled person the Owner role, then choose **Save access** and **Save owner changes**. Confirm the new Owner can open the project before removing the departing person's role. Owners can remove themselves if an active Owner remains. Groups can be Viewers or Editors. Every change to the Owner set requires a sign-in within five minutes. If access changed during the edit, reload the current membership and check the complete list again.
 
-If the person returns before conversion, restore their account and review the suspended personal library before resuming access. Reissue any sharing links deliberately. Once a conversion has completed, the recovered project belongs to its new owner. A returning user gets an empty private library.
+A [membership change](../reference/sharing.md#change-shared-ownership) preserves item grants, links, versions and activation settings. Check any independent rights through folder grants, group memberships and restricted links. Revoke links deliberately if the audience must change. Anyone links remain usable by whoever has a copy until revoked or expired.
+
+**For an unexpected departure**, disable the account immediately. A confirmed directory block has the same protective effect. The person's sessions and agent credentials are revoked, their personal project is suspended, its sharing links are revoked and its view tickets are removed. Existing shared projects keep their own grants and links. Editors and remaining Owners keep the access they have independently. A disabled author or security-revoked credential can prevent a saved version from being activated. Check the version details before relying on that work.
+
+| Situation | How to proceed |
+| --- | --- |
+| A shared project has another enabled Owner | Have that Owner update **Members**. No operator decision is available for this project. |
+| Every named Owner is disabled or directory-blocked | An administrator can request reassignment. The request identifies the project's recorded custodian. The service checks every Owner again at the operator decision. |
+| An Owner lost Microsoft admission through stale claims or a group removal | Check [Microsoft access](entra.md#handle-failures-and-changes) first. Loss of group evidence alone does not qualify the project for recovery. Confirm a departure before explicitly disabling an account. |
+| The personal project belongs to a disabled or directory-blocked person | Keep it suspended and private unless there is explicit organizational authority to convert it into a shared project. Personal projects cannot have additional Owners. |
+
+If the person returns before conversion, restore their account and review **Restore personal project access** before resuming access. Existing item grants can then apply again. Reissue sharing links deliberately. After conversion the recovered project stays with its new Owner. A returning user gets an empty private library.
 
 ## Enroll an independent operator
 
@@ -78,6 +89,14 @@ Remove retired key files through the runner’s secret management process. Revie
    ```
 
 4. If approved, run `pages admin recovery apply "$request_id"`. To decline, run `pages admin recovery reject "$request_id"`. Only the operator channel can decide. A repeated terminal decision fails. If a reply is lost, inspect the same UUID before taking further action.
-5. Inspect the resulting state and review the audit event. The transaction rechecks the block, current requester authority, recipient, project and account versions and expiry. A stale request is cancelled. An owner who has returned cannot be reassigned through the old request. Obtain a new request only if the change is still justified.
+5. Inspect the resulting state and review the audit event. The transaction rechecks all named Owners, current requester authority, recipient, project and account versions and expiry. If any Owner returns before the decision, applying the old request cancels it with `recovery_stale`. Obtain a new request only if the change is still justified.
 
-**Shared reassignment** preserves library content, history and other members' grants. It removes the former owner's direct grants and project token bindings. **Personal conversion** preserves content and history, changes the project to a team project, and removes all previous project and item grants and token bindings. Both operations revoke existing sharing links, view tickets and purge confirmations. The approving operator receives no new content rights.
+## Verify the result
+
+Both procedures preserve content, saved versions and activation history. Both revoke existing page links and remove view tickets and outstanding Empty Trash confirmations for the project. The approving operator receives no new content rights.
+
+- **Shared reassignment** makes the recipient the sole Owner. Pages removes all former Owners' project and item grants, project credential bindings, uploads and recent entries. Other people's grants survive. A returning former Owner may still have access through a group. Check the group's role if that would be inappropriate.
+- **Personal conversion** makes the recipient the sole Owner of a new shared project with the existing content. Pages clears all prior project and item grants, project credential bindings, uploads and recent entries. The shared-project restriction on agent activation now applies.
+- **After either change**, have the new Owner review membership, item grants and inherited activation settings before issuing new links. A project can have more Owners again through **Members**. Inspect the `recovery.applied` event for the incoming Owner and all removed Owners.
+
+For an API-driven recovery, use the administrator's browser session and `GET /api/v1/admin/recoveries`. Copy `project_id`, `owner_id`, `owner_version`, `access_version` and `tree_version` from the selected row. POST to the same route with those fields, `new_owner_id`, a fresh `operation_id`, a reason of up to 2,000 characters and `kind` set to `reassign` or `convert`. Include the session's `X-CSRF-Token` header. Only `convert` takes the required `authorization` reference of up to 2,000 characters. The response provides the request `id`, expiry and impact counts for the independent operator.

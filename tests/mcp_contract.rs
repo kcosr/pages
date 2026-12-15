@@ -159,14 +159,15 @@ fn human_authorization_stays_out_of_the_catalog() {
 }
 
 #[test]
-fn no_implicit_publish_or_human_decisions() {
+fn creation_and_activation_are_distinct_operations() {
     let mut names = BTreeSet::new();
     let mut paths = BTreeSet::new();
     for t in contracts::tools() {
         assert!(names.insert(t.name));
         assert!(paths.insert((t.method, t.path)));
         assert_eq!(t.input_schema["additionalProperties"], false);
-        assert!(t.validate(&json!({"force_publish":true})).is_err());
+        assert!(t.validate(&json!({"activate":true})).is_err());
+        assert_eq!(t.destructive, t.name == "activate_version");
         if t.write {
             assert!(matches!(
                 t.name,
@@ -174,17 +175,20 @@ fn no_implicit_publish_or_human_decisions() {
                     | "put_upload_chunk"
                     | "seal_upload"
                     | "create_page"
-                    | "update_page"
-                    | "restore_revision"
+                    | "create_version"
+                    | "activate_version"
                     | "create_folder"
             ))
         }
     }
-    let t = contracts::tool("update_page").unwrap();
+    let t = contracts::tool("create_version").unwrap();
     let mut body = json!({"operation_id":Uuid::new_v4(),"page_id":Uuid::new_v4(),"files":[{"path":"index.html","text":"hello"}]});
     assert!(t.validate(&body).is_err());
     body["expected_revision"] = Value::Null;
     t.validate(&body).unwrap();
+    body["activate"] = json!(true);
+    assert!(t.validate(&body).is_err());
+    body.as_object_mut().unwrap().remove("activate");
     body["upload_id"] = json!(Uuid::new_v4());
     assert!(t.validate(&body).is_err());
     body.as_object_mut().unwrap().remove("upload_id");
@@ -223,16 +227,29 @@ fn input_limits_match_service_bounds() {
         )
     }
     let mut update = json!({"page_id":id,"operation_id":id,"upload_id":id,"expected_revision":0});
-    assert!(!accepted("update_page", update.clone()));
+    assert!(!accepted("create_version", update.clone()));
     update["expected_revision"] = json!(1);
     update["message"] = json!("x".repeat(2000));
-    assert!(accepted("update_page", update.clone()));
+    assert!(accepted("create_version", update.clone()));
     update["message"] = json!("x".repeat(2001));
-    assert!(!accepted("update_page", update));
-    assert!(!accepted(
-        "restore_revision",
-        json!({"operation_id":id,"page_id":id,"revision":0,"expected_revision":1})
-    ));
+    assert!(!accepted("create_version", update));
+    let mut activation = json!({"operation_id":id,"page_id":id,"version_no":1});
+    assert!(!accepted("activate_version", activation.clone()));
+    activation["expected_activation"] = Value::Null;
+    assert!(!accepted("activate_version", activation.clone()));
+    activation["expected_activation"] = json!(-1);
+    assert!(!accepted("activate_version", activation.clone()));
+    activation["expected_activation"] = json!(0);
+    assert!(accepted("activate_version", activation.clone()));
+    activation["version_no"] = json!(0);
+    assert!(!accepted("activate_version", activation.clone()));
+    activation["version_no"] = json!(1);
+    activation["upload_id"] = json!(id);
+    assert!(!accepted("activate_version", activation));
+    let mut create = json!({"operation_id":id,"project_id":id,"title":"Notes","upload_id":id});
+    assert!(accepted("create_page", create.clone()));
+    create["activate"] = json!(true);
+    assert!(!accepted("create_page", create));
     for n in [0, 533, 534] {
         assert_eq!(
             accepted(

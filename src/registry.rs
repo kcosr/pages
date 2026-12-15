@@ -8,6 +8,7 @@ pub enum Domain {
     Library,
     Publishing,
     Account,
+    People,
     Diagnostics,
     OAuth,
     Sharing,
@@ -88,7 +89,7 @@ pub fn operations() -> &'static [Operation] {
             View Session Transient views POST "/views" "viewer";
             View Anonymous Transient redeem POST "/links/redeem" "link";
             View Anonymous Transient renew POST "/views/renew" "ticket";
-            Upload Authenticated Transient upload_bytes PUT "/uploads/{upload_id}/bytes" "contributor";
+            Upload Authenticated Transient upload_bytes PUT "/uploads/{upload_id}/bytes" "editor";
             Account Session Mutation password POST "/account/password" "self";
             Account Session Read storage_usage GET "/account/usage" "self";
             Account Session Read tokens GET "/account/tokens" "self";
@@ -104,17 +105,17 @@ pub fn operations() -> &'static [Operation] {
             Account Admin Read settings GET "/admin/settings" "administrator";
             Diagnostics Admin Read diagnostics GET "/admin/diagnostics" "administrator";
             Account Admin Global set_settings PUT "/admin/settings" "administrator";
-            Account Admin Read publishing_policy GET "/admin/publishing-policy" "administrator";
-            Account Admin Global set_publishing_policy PUT "/admin/publishing-policy" "administrator";
+            Account TeamAdmin Read activation_policy GET "/admin/activation-policy" "administrator";
+            Account TeamAdmin Global set_activation_policy PUT "/admin/activation-policy" "administrator";
             Account Admin Read audit GET "/admin/audit" "administrator";
             Account Session Read project_audit GET "/projects/{project_id}/audit" "owner";
-            Account TeamAdmin Read users GET "/admin/users" "administrator";
-            Account TeamAdmin Global create_user POST "/admin/users" "administrator";
-            Account TeamAdmin Global update_user PATCH "/admin/users/{id}" "administrator";
-            Account TeamAdmin Read groups GET "/admin/groups" "administrator";
-            Account TeamAdmin Global create_group POST "/admin/groups" "administrator";
-            Account TeamAdmin Global update_group PATCH "/admin/groups/{id}" "administrator";
-            Account TeamAdmin Global group_members PUT "/admin/groups/{id}/members" "administrator";
+            People TeamAdmin Read users GET "/admin/users" "administrator";
+            People TeamAdmin Global create_user POST "/admin/users" "administrator";
+            People TeamAdmin Global update_user PATCH "/admin/users/{id}" "administrator";
+            People TeamAdmin Read groups GET "/admin/groups" "administrator";
+            People TeamAdmin Global create_group POST "/admin/groups" "administrator";
+            People TeamAdmin Global update_group PATCH "/admin/groups/{id}" "administrator";
+            People TeamAdmin Global group_members PUT "/admin/groups/{id}/members" "administrator";
             Directory TeamAdmin Read directory GET "/admin/directory" "administrator";
             Directory TeamAdmin Global set_directory PUT "/admin/directory" "administrator";
             Directory TeamAdmin Global invite POST "/admin/directory/invite" "administrator";
@@ -123,8 +124,10 @@ pub fn operations() -> &'static [Operation] {
             Sharing Team Read principals GET "/principals" "target owner or administrator";
             Sharing TeamAdmin Mutation create_project POST "/projects" "administrator";
             Sharing Team Mutation rename_project PATCH "/projects/{project_id}" "owner";
-            Sharing Team Read transfer_preview POST "/projects/{project_id}/transfer-owner-preview" "owner";
-            Sharing Team Mutation transfer_owner POST "/projects/{project_id}/transfer-owner" "owner";
+            Publishing Session Read project_policy GET "/projects/{project_id}/activation-policy" "owner";
+            Publishing Session Mutation set_project_policy PUT "/projects/{project_id}/activation-policy" "owner";
+            Publishing Session Read item_policy GET "/items/{item_id}/activation-policy" "owner";
+            Publishing Session Mutation set_item_policy PUT "/items/{item_id}/activation-policy" "owner";
             Sharing Team Read members GET "/projects/{project_id}/members" "owner";
             Sharing Team Mutation set_members PUT "/projects/{project_id}/members" "owner";
             Sharing Team Read grants GET "/items/{item_id}/grants" "owner";
@@ -138,27 +141,27 @@ pub fn operations() -> &'static [Operation] {
             Library Session Read item_access GET "/items/{item_id}/access" "viewer";
             Library Session Read recent GET "/recent" "viewer";
             Library Session Read trash_list GET "/trash" "owner";
-            Library Session Mutation rename_item PATCH "/items/{item_id}" "manager";
-            Library Session Read move_preview POST "/items/{item_id}/move-preview" "manager";
-            Library Session Mutation move POST "/items/{item_id}/move" "manager";
+            Library Session Mutation rename_item PATCH "/items/{item_id}" "editor";
+            Library Session Read move_preview POST "/items/{item_id}/move-preview" "editor";
+            Library Session Mutation move POST "/items/{item_id}/move" "editor";
             Library Session Read trash_preview POST "/items/{item_id}/trash-preview" "owner";
             Library Session Mutation trash POST "/items/{item_id}/trash" "owner";
             Library Session Read restore_preview POST "/trash/{batch_id}/restore-preview" "owner";
             Library Session Mutation restore_trash POST "/trash/{batch_id}/restore" "owner";
             Library Session Transient empty_preview POST "/trash/empty-preview" "owner";
             Library Session Mutation empty_trash POST "/trash/empty" "owner";
-            Publishing Session Read drafts GET "/drafts" "contributor";
-            Publishing Session Read review GET "/submissions/{submission_id}/review" "contributor";
-            Publishing Session Read submission_files GET "/submissions/{submission_id}/files" "contributor";
-            Publishing Session Mutation publish POST "/submissions/{submission_id}/publish" "manager";
-            Publishing Session Mutation reject POST "/submissions/{submission_id}/reject" "manager";
+            Publishing Session Read drafts GET "/drafts" "editor";
+            Publishing Session Read version_detail GET "/submissions/{submission_id}/version" "editor";
+            Publishing Session Read submission_files GET "/submissions/{submission_id}/files" "editor";
+            Publishing Session Read activations GET "/pages/{page_id}/activations" "editor";
+            Publishing Session Mutation discard_version POST "/submissions/{submission_id}/discard" "author or owner";
             Publishing Session Read withdraw_preview POST "/pages/{page_id}/revisions/{revision}/withdraw-preview" "owner";
             Publishing Session Mutation withdraw POST "/pages/{page_id}/revisions/{revision}/withdraw" "owner";
-            Publishing Session Mutation editor_save POST "/editor/drafts" "contributor";
+            Publishing Session Mutation editor_save POST "/editor/drafts" "editor";
             Publishing Session Read editor_get GET "/editor/drafts/{submission_id}" "author";
             Publishing Session Read editor_files GET "/editor/drafts/{submission_id}/files" "author";
             Publishing Session Mutation editor_discard POST "/editor/drafts/{submission_id}/discard" "author";
-            Publishing Session Mutation editor_submit POST "/editor/drafts/{submission_id}/submit" "author";
+            Publishing Session Mutation editor_version POST "/editor/drafts/{submission_id}/version" "author";
         };
         for t in contracts::tools() {
             ops.push(Operation {
@@ -205,7 +208,7 @@ pub fn describe() -> Value {
 mod tests {
     use super::*;
     #[test]
-    fn decisions_and_access_changes_are_never_tools() {
+    fn private_drafts_and_access_changes_are_never_tools() {
         let mut methods = std::collections::HashSet::new();
         let mut names = std::collections::HashSet::new();
         for o in operations() {
@@ -214,8 +217,11 @@ mod tests {
             assert_eq!(o.tool.is_some(), o.access == Access::Agent);
         }
         for name in [
-            "publish",
-            "reject",
+            "editor_version",
+            "discard_version",
+            "set_project_policy",
+            "set_item_policy",
+            "set_activation_policy",
             "editor_save",
             "set_members",
             "set_grants",

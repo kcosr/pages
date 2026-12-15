@@ -126,7 +126,9 @@ test('breadcrumb and sidebar preserve a running frame through pinning, search, f
   data.verify()
 })
 
-test('private draft can be saved, submitted and published only with the reviewed conditions', async ({ page }) => {
+test('private draft becomes an inactive first version and readers see it only after confirmed activation', async ({
+  page,
+}) => {
   const data = await install(page)
   await page.goto(origin + '/new')
   await page.getByLabel('Page title').fill('Example')
@@ -146,14 +148,23 @@ test('private draft can be saved, submitted and published only with the reviewed
       { path: 'js/main.js', data_base64: btoa('document.title = "Test"') },
     ],
   })
-  await page.getByRole('button', { name: 'Request review' }).click()
-  await expect(page.getByRole('dialog').getByText('Private draft saved')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Submit for review' }).click()
-  await page.getByRole('button', { name: 'Publish', exact: true }).click()
-  await page.getByRole('button', { name: 'Publish revision' }).click()
+  await page.getByRole('button', { name: 'Save version' }).click()
+  await expect(page).toHaveURL(origin + '/versions/working')
+  expect(data.requests.find((r) => r.path === '/editor/drafts/working/version')?.body).toEqual({
+    operation_id: expect.any(String),
+    manifest_hash: 'hash',
+    activate: false,
+  })
+  await expect(page.getByText('Inactive', { exact: true })).toBeVisible()
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Activate', exact: true }).click()
+  expect(data.requests.some((r) => r.path.endsWith('/activations'))).toBe(false)
+  await page.getByRole('button', { name: 'Activate v1', exact: true }).click()
   await expect(page.locator('iframe')).toBeVisible()
-  expect(data.requests.find((r) => r.path.endsWith('/publish'))?.body).toMatchObject({
-    preconditions: { manifest_hash: 'hash', live_revision: 3 },
+  expect(data.requests.find((r) => r.path.endsWith('/activations'))?.body).toEqual({
+    operation_id: expect.any(String),
+    version_no: 1,
+    expected_activation: 0,
   })
   data.verify()
 })
@@ -164,7 +175,7 @@ test('trash is confirmed with the exact preview', async ({ page }) => {
   await page.getByLabel('Page actions').click()
   await page.getByRole('button', { name: 'Move to Trash' }).click()
   await page.getByRole('button', { name: 'Review changes' }).click()
-  await expect(page.getByText(/3 revisions/)).toBeVisible()
+  await expect(page.getByText(/3 versions/)).toBeVisible()
   expect(data.requests.filter((r) => r.path.endsWith('/trash'))).toHaveLength(0)
   await page.getByRole('button', { name: 'Move to Trash' }).click()
   await expect(page).toHaveURL(origin + '/')
@@ -180,15 +191,17 @@ test('single account keeps Microsoft and shared controls hidden, while team admi
 }) => {
   const single = await install(page)
   await page.goto(origin + '/admin')
-  await expect(page.getByRole('heading', { name: 'Agent publishing' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Site settings' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Agent activation' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Microsoft Entra' })).toHaveCount(0)
   await expect(page.getByLabel('Select project')).toHaveCount(0)
-  await page.getByLabel('New pages', { exact: true }).check()
-  await page.getByRole('button', { name: 'Save publishing policy' }).click()
-  await expect.poll(() => single.requests.filter((r) => r.body.review_new === true).length).toEqual(1)
+  expect(single.requests.some((r) => r.path === '/admin/activation-policy')).toBe(false)
   single.verify()
   const team = await install(page, { team: true })
   await page.goto(origin + '/admin')
+  await page.getByLabel('Allow agent activation in shared projects').check()
+  await page.getByRole('button', { name: 'Save activation policy' }).click()
+  await expect.poll(() => team.requests.filter((r) => r.body.allow_team_activation === true).length).toBe(1)
   await page.getByRole('button', { name: 'Groups' }).click()
   await page.getByRole('button', { name: 'Members', exact: true }).click()
   await expect(page.getByText('2 projects may be affected.')).toBeVisible()

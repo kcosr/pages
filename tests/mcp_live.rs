@@ -109,12 +109,18 @@ async fn authenticated_transport_and_scope_filtering() {
         assert_eq!(definition["annotations"]["readOnlyHint"], !desc.write);
         assert_eq!(
             definition["annotations"]["destructiveHint"],
-            matches!(name, "update_page" | "restore_revision")
+            name == "activate_version"
         );
         assert_eq!(definition["annotations"]["idempotentHint"], true);
         assert_eq!(definition["annotations"]["openWorldHint"], false);
     }
-    for name in ["publish", "create_page", "delete_page", "move", "share"] {
+    for name in [
+        "activate_version",
+        "create_page",
+        "delete_page",
+        "move",
+        "share",
+    ] {
         let guess = rpc("tools/call", json!({"name":name}));
         let response = site
             .rpc(&site.reader, guess)
@@ -218,6 +224,8 @@ async fn submit_only_token_cannot_browse_and_revocation_denies_both_protocols() 
         .unwrap();
     let tools = catalog["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "create_page"));
+    assert!(tools.iter().any(|t| t["name"] == "create_version"));
+    assert!(!tools.iter().any(|t| t["name"] == "activate_version"));
     assert!(!tools.iter().any(|t| t["name"] == "list_projects"));
     assert_eq!(projects().send().await.unwrap().status(), 403);
     let body = rpc("tools/call", json!({"name":"list_projects","arguments":{}}));
@@ -255,18 +263,10 @@ impl Parity<'_> {
         assert!(tool.valid_output(&answer), "Response drift in {name}");
         let mut body = arg.clone();
         let mut path = tool.path.to_owned();
-        for key in [
-            "page_id",
-            "upload_id",
-            "index",
-            "submission_id",
-            "operation_id",
-        ] {
-            let token = format!("{{{key}}}");
-            if path.contains(&token) {
-                let v = body.as_object_mut().unwrap().remove(key).unwrap();
-                path = path.replace(&token, v.as_str().unwrap_or(&v.to_string()));
-            }
+        for token in tool.path.split('/').filter(|part| part.starts_with('{')) {
+            let key = token.trim_matches(['{', '}']);
+            let v = body.as_object_mut().unwrap().remove(key).unwrap();
+            path = path.replace(token, v.as_str().unwrap_or(&v.to_string()));
         }
         let http = self
             .site
@@ -311,6 +311,7 @@ impl Parity<'_> {
 #[tokio::test]
 async fn every_tool_and_its_http_route_agree() {
     let site = Site::new().await;
+    site.allow_activation().await;
     let mut p = Parity {
         site: &site,
         exercised: BTreeSet::new(),
@@ -344,14 +345,29 @@ async fn every_tool_and_its_http_route_agree() {
         "parent_id":folder["id"],"title":"Visible","upload_id":upload}),
         )
         .await;
-    assert_eq!(created["status"], "published");
+    assert_eq!(created["status"], "saved");
     let page = &created["page_id"];
+    assert!(created["live_revision"].is_null());
+    let before = p
+        .exercise("list_items", json!({"parent_id":folder["id"]}))
+        .await;
+    assert!(before["items"].as_array().unwrap().is_empty());
+    let active = p
+        .exercise(
+            "activate_version",
+            json!({
+                "operation_id":Uuid::new_v4(),"page_id":page,"version_no":1,"expected_activation":0
+            }),
+        )
+        .await;
+    assert_eq!(active["status"], "active");
+    assert_eq!(active["activation_no"], 1);
     p.exercise("list_items", json!({"parent_id":folder["id"]}))
         .await;
     p.exercise("search_pages", json!({"q":"Vis","include_text":false}))
         .await;
     p.exercise("get_page", json!({"page_id":page})).await;
-    p.exercise("list_revisions", json!({"page_id":page})).await;
+    p.exercise("list_versions", json!({"page_id":page})).await;
     p.exercise("read_page_files", json!({"page_id":page,"revision":1}))
         .await;
     p.exercise(
@@ -360,37 +376,184 @@ async fn every_tool_and_its_http_route_agree() {
     )
     .await;
     let operation = Uuid::new_v4();
-    let pending = p
+    let saved = p
         .exercise(
-            "update_page",
+            "create_version",
             json!({"page_id":page,"operation_id":operation,"expected_revision":1,
-        "files":[{"path":"index.html","text":"Unreviewed"}]}),
+                "files":[{"path":"index.html","text":"Inactive"}]}),
         )
         .await;
-    assert_eq!(pending["status"], "pending");
-    assert_eq!(pending["live_revision"], 1);
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["version_no"], 2);
+    assert_eq!(saved["can_activate"], true);
+    assert_eq!(saved["live_revision"], 1);
     assert_eq!(
         p.exercise("get_operation", json!({"operation_id":operation}))
             .await,
-        pending
+        saved
     );
-    p.exercise(
-        "get_submission",
-        json!({"submission_id":pending["submission_id"]}),
-    )
-    .await;
-    let restore = p
+    let state = p
         .exercise(
-            "restore_revision",
-            json!({"operation_id":Uuid::new_v4(),"page_id":page,
-        "expected_revision":1,"revision":1}),
+            "get_submission",
+            json!({"submission_id":saved["submission_id"]}),
         )
         .await;
-    assert_eq!(restore["status"], "pending");
+    assert_eq!(state["status"], "saved");
+    let active = p
+        .exercise(
+            "activate_version",
+            json!({"operation_id":Uuid::new_v4(),
+        "page_id":page,"version_no":2,"expected_activation":1}),
+        )
+        .await;
+    assert_eq!(active["status"], "active");
+    assert_eq!(active["activation_no"], 2);
+    assert_eq!(active["live_revision"], 2);
+    assert_eq!(active["can_activate"], false);
+    assert_eq!(
+        p.exercise("get_operation", json!({"operation_id":operation}))
+            .await,
+        saved
+    );
     assert_eq!(
         p.exercised,
         contracts::tools().iter().map(|t| t.name).collect()
     );
+}
+
+#[tokio::test]
+async fn an_agent_cannot_use_a_private_working_draft_even_for_the_same_user() {
+    let site = Site::new().await;
+    let operation = Uuid::new_v4();
+    let draft: Value = site
+        .client
+        .post(format!("{}/api/v1/editor/drafts", site.public))
+        .header("origin", &site.public)
+        .header("cookie", "__Host-pages=browser")
+        .header("x-csrf-token", "csrf")
+        .json(
+            &json!({"operation_id":operation,"project_id":PROJECT,"title":"Personal edits",
+            "files":[{"path":"index.html","text":"Unnumbered document"}]}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(draft["status"], "working");
+    assert!(draft["version_no"].is_null());
+    let page = &draft["page_id"];
+    for (name, args) in [
+        (
+            "get_submission",
+            json!({"submission_id":draft["submission_id"]}),
+        ),
+        ("list_versions", json!({"page_id":page})),
+        ("read_page_files", json!({"page_id":page,"revision":1})),
+        (
+            "create_version",
+            json!({"page_id":page,"operation_id":Uuid::new_v4(),"expected_revision":null,
+            "files":[{"path":"index.html","text":"New version"}]}),
+        ),
+        ("get_operation", json!({"operation_id":operation})),
+    ] {
+        let reply: Value = site
+            .rpc(
+                &site.direct,
+                rpc("tools/call", json!({"name":name,"arguments":args})),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["result"]["isError"], true, "{name}");
+        let status = reply["result"]["structuredContent"]["error"]["status"].as_u64();
+        assert!(
+            matches!(status, Some(403 | 404)),
+            "{name} returned {status:?}"
+        );
+        assert!(!reply.to_string().contains("Personal edits"));
+        assert!(!reply.to_string().contains("Unnumbered document"));
+    }
+}
+
+#[tokio::test]
+async fn a_browser_rollback_does_not_reset_the_activation_counter_for_agents() {
+    let site = Site::new().await;
+    site.allow_activation().await;
+    let initial = site
+        .mcp(
+            "create_page",
+            json!({"operation_id":Uuid::new_v4(),"project_id":PROJECT,
+        "title":"Rollback example","files":[{"path":"index.html","text":"First"}]}),
+        )
+        .await;
+    let page = &initial["page_id"];
+    let activate = |n, expected| json!({"operation_id":Uuid::new_v4(),"page_id":page,"version_no":n,"expected_activation":expected});
+    site.mcp("activate_version", activate(1, 0)).await;
+    for document in ["Second", "Concurrent"] {
+        let saved = site
+            .mcp(
+                "create_version",
+                json!({"operation_id":Uuid::new_v4(),"page_id":page,
+            "expected_revision":1,"files":[{"path":"index.html","text":document}]}),
+            )
+            .await;
+        assert_eq!(saved["base_activation"], 1);
+    }
+    site.mcp("activate_version", activate(2, 1)).await;
+    let url = format!(
+        "{}/api/v1/pages/{}/activations",
+        site.public,
+        page.as_str().unwrap()
+    );
+    let rollback: Value = site
+        .client
+        .post(url)
+        .header("origin", &site.public)
+        .header("cookie", "__Host-pages=browser")
+        .header("x-csrf-token", "csrf")
+        .json(&json!({"operation_id":Uuid::new_v4(),"version_no":1,"expected_activation":2}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rollback["live_revision"], 1);
+    assert_eq!(rollback["activation_no"], 3);
+    for input in [activate(3, 1), activate(3, 3), activate(2, 3)] {
+        let reply: Value = site
+            .rpc(
+                &site.direct,
+                rpc(
+                    "tools/call",
+                    json!({"name":"activate_version","arguments":input}),
+                ),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        let error = &reply["result"]["structuredContent"]["error"];
+        assert!(
+            matches!(error["status"].as_u64(), Some(403 | 409)),
+            "{error}"
+        );
+    }
+    let now = site.mcp("get_page", json!({"page_id":page})).await;
+    assert_eq!(now["activation_no"], 3);
+    assert_eq!(now["live_no"], 1);
 }
 
 #[tokio::test]
@@ -498,10 +661,10 @@ async fn tool_replay_revocation_and_manual_token_policy_cover_writes() {
     let site = Site::new().await;
     let key = Uuid::new_v4();
     let arg = json!({"operation_id":key,"title":"MCP notes","project_id":PROJECT,
-        "draft_only":true, "files":[{"path":"index.html","text":"<p>Read</p>"},
+        "files":[{"path":"index.html","text":"<p>Read</p>"},
             {"path":"image.png","data_base64":STANDARD.encode([0x89,0x50,0x4e,0x47])}]});
     let created = site.mcp("create_page", arg.clone()).await;
-    assert_eq!(created["status"], "pending");
+    assert_eq!(created["status"], "saved");
     assert_eq!(created, site.mcp("create_page", arg.clone()).await);
     let dispatch = |token: &str, input: Value| {
         site.rpc(
@@ -529,13 +692,37 @@ async fn tool_replay_revocation_and_manual_token_policy_cover_writes() {
         mismatch["result"]["structuredContent"]["error"]["status"],
         409
     );
-    let submission = pages::parse(&created["submission_id"]).unwrap();
-    site.publish_as_owner(submission).await;
+    site.allow_activation().await;
+    let activate = json!({"operation_id":Uuid::new_v4(),"page_id":created["page_id"],"version_no":1,"expected_activation":0});
+    let other = cli_support::credential(&site.pg.runtime, 1, &["submit", "activate"]).await;
+    let denied: Value = site
+        .rpc(
+            &other,
+            rpc(
+                "tools/call",
+                json!({"name":"activate_version","arguments":activate}),
+            ),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        denied["result"]["structuredContent"]["error"]["code"],
+        "activation_denied"
+    );
+    let active = site.mcp("activate_version", activate).await;
+    assert_eq!(active["status"], "active");
     let status = site
-        .mcp("get_submission", json!({"submission_id":submission}))
+        .mcp(
+            "get_submission",
+            json!({"submission_id":created["submission_id"]}),
+        )
         .await;
-    assert_eq!(status["status"], "published");
-    assert_eq!(status["published_revision"], 1);
+    assert_eq!(status["status"], "active");
+    assert_eq!(status["live_revision"], 1);
     assert_eq!(
         site.mcp("get_operation", json!({"operation_id":key})).await,
         created
@@ -600,13 +787,11 @@ async fn tool_replay_revocation_and_manual_token_policy_cover_writes() {
 }
 
 #[tokio::test]
-async fn official_remote_sdk_observes_browser_publication() {
+async fn official_remote_sdk_creates_and_activates_versions() {
     use std::process::Stdio;
-    use tokio::{
-        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-        process::Command,
-    };
+    use tokio::{io::AsyncWriteExt, process::Command};
     let site = Site::new().await;
+    site.allow_activation().await;
     sqlx::query("UPDATE site SET index_text=true")
         .execute(&site.pg.owner)
         .await
@@ -616,27 +801,17 @@ async fn official_remote_sdk_observes_browser_publication() {
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut input = child.stdin.take().unwrap();
     let config = json!({"origin":site.public,"token":site.direct,"project":PROJECT});
     input
         .write_all(format!("{config}\n").as_bytes())
         .await
         .unwrap();
-    let submission: Uuid = output
-        .next_line()
-        .await
-        .unwrap()
-        .expect("SDK submission")
-        .parse()
-        .unwrap();
-    site.publish_as_owner(submission).await;
-    input.write_all(b"decided\n").await.unwrap();
     drop(input);
     assert!(child.wait().await.unwrap().success());
 }

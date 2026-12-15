@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import {
   ArrowUp,
+  Bot,
   ChevronRight,
   Clock3,
   Ellipsis,
@@ -195,6 +196,17 @@ export function Explorer({
             <Ellipsis />
           </IconButton>
         )}
+        {project && !folder && project.role === 'owner' && (
+          <button
+            className="border"
+            onClick={() =>
+              open({ type: 'policy', target: { id: project.id, title: project.name, kind: 'project' } })
+            }
+          >
+            <Bot />
+            Agent activation
+          </button>
+        )}
         {project && !folder && can(project, 'manage_members') && (
           <button className="border" onClick={() => open({ type: 'project', project })}>
             <UsersRound />
@@ -227,16 +239,16 @@ export function Explorer({
           {more}
         </>
       ) : (
-        <Empty title={folder ? 'This folder is empty' : 'No published pages yet'}>
+        <Empty title={folder ? 'This folder is empty' : 'No active pages yet'}>
           {canCreate && (
             <>
               Create a page here or{' '}
               <a href="/help/publishing" target="_blank" rel="noreferrer">
-                publish with an agent
+                save a version with an agent
               </a>
               .
               <p>
-                Work awaiting publication appears in{' '}
+                Private drafts and inactive versions appear in{' '}
                 <button className="text" onClick={() => go('/drafts')}>
                   Drafts
                 </button>

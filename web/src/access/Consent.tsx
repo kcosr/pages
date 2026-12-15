@@ -107,10 +107,11 @@ function Review({ request, session }: { request: Request; session: Session }) {
             </li>
           ))}
         </ul>
-        {request.scopes.includes('publish_shared') && (
+        {request.scopes.includes('activate') && (
           <p className="notice error">
             <ShieldAlert />
-            This app can publish changes to other people and live links when site policy allows.
+            If policy allows, this app can activate its own new versions. Readers and live links will see the
+            changes.
           </p>
         )}
       </fieldset>
@@ -121,7 +122,7 @@ function Review({ request, session }: { request: Request; session: Session }) {
         </>
       )}
       <p>
-        Only approve an app you trust. Your permissions and publishing rules still apply. The app can keep access
+        Only approve an app you trust. Your permissions and activation rules still apply. The app can keep access
         for up to 30 days. You can disconnect it in Account and tokens.
       </p>
       <ErrorNotice error={task.error} />

@@ -8,7 +8,7 @@ test('nullable scopes and network parameters', () => {
     query('/search', { q: 'two words & ?', include_text: false, offset: 0, cursor: null }),
     '/search?q=two+words+%26+%3F&include_text=false&offset=0',
   )
-  assert.equal(microsoftStart('/review/234'), '/auth/microsoft/start?return_to=%2Freview%2F234')
+  assert.equal(microsoftStart('/versions/234'), '/auth/microsoft/start?return_to=%2Fversions%2F234')
 })
 
 test('generated operations separate path, query and body', async () => {

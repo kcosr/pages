@@ -211,12 +211,11 @@ WITH RECURSIVE candidate AS MATERIALIZED (
      WHERE NOT EXISTS (SELECT 1 FROM withdrawals w WHERE w.package_id=s.package_id)
        AND CASE
         WHEN c.link_id IS NOT NULL THEN
-          s.state='published' AND c.revision_no IS NOT NULL AND EXISTS (SELECT 1 FROM active_path WHERE parent_id IS NULL)
+          s.state='activated' AND c.revision_no IS NOT NULL AND EXISTS (SELECT 1 FROM active_path WHERE parent_id IS NULL)
         WHEN c.draft_id IS NOT NULL THEN
-          ((s.state='working' AND author.user_id=c.user_id AND c.authority>=2) OR
-           (s.state='pending' AND (c.authority>=3 OR (c.authority>=2 AND author.user_id=c.user_id))))
-        WHEN c.history THEN s.state='published' AND c.authority>=2
-        ELSE s.state='published' AND c.authority>=1
+          c.authority>=3 AND (s.state='saved' OR (s.state='working' AND author.user_id=c.user_id))
+        WHEN c.history THEN s.state='activated' AND c.authority>=3
+        ELSE s.state='activated' AND c.authority>=1
        END
 )
 "#;
@@ -264,7 +263,7 @@ async fn open_target(db: &mut PgConnection, request: Open) -> Result<Target> {
         Open::Page { page_id, revision } => (page_id, revision, None),
         Open::Draft { submission_id } => {
             let page = sqlx::query_scalar(
-                "SELECT page_id FROM submissions WHERE id=$1 AND state IN ('working','pending')",
+                "SELECT page_id FROM submissions WHERE id=$1 AND state IN ('working','saved')",
             )
             .bind(submission_id)
             .fetch_one(db)
@@ -306,7 +305,7 @@ async fn redeem(db: &mut PgConnection, request: Redeem, logged_in: bool) -> Resu
     })
 }
 
-// Serialize a change to the head, proposal or link with issuance. Asset GETs
+// Serialize a change to the head, draft or link with issuance. Asset GETs
 // use a single read snapshot and never take these locks or extend sessions.
 async fn locked_live(db: &mut PgConnection, page: Uuid) -> Result<Option<i64>> {
     let project: Uuid = sqlx::query_scalar(
@@ -345,7 +344,7 @@ async fn issue(db: &mut PgConnection, target: Target, session: Option<Uuid>) -> 
              session_id,link_id,link_restricted,expires_at)
           SELECT $1,$2,$3,$4,$5,$6,$7,$8,statement_timestamp()+interval '15 minutes'
           WHERE ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM publications WHERE page_id=$2 AND revision_no=$3))
-            AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM submissions WHERE page_id=$2 AND id=$4 AND state IN ('working','pending')))
+            AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM submissions WHERE page_id=$2 AND id=$4 AND state IN ('working','saved')))
             AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM share_links WHERE id=$7 AND page_id=$2 AND revoked_at IS NULL))")
         .bind(digest(ticket.as_bytes())).bind(target.page).bind(revision).bind(target.draft)
         .bind(target.history).bind(session).bind(target.link).bind(target.restricted)
@@ -421,7 +420,7 @@ pub async fn view(app: &App, actor: Option<&Actor>, op: &str, input: &Value) -> 
     let expires_at = expires_at.ok_or_else(|| {
         Error::conflict(
             "revision_changed",
-            "A new revision is available. Reload to view it.",
+            "A different version is active. Reload to view it.",
         )
     })?;
     db.commit().await?;

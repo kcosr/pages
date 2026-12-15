@@ -60,9 +60,8 @@ impl Actor {
 pub enum Role {
     None,
     Viewer,
-    Contributor,
-    Manager,
-    Owner,
+    Editor = 3,
+    Owner = 4,
 }
 
 pub fn digest(bytes: &[u8]) -> Vec<u8> {

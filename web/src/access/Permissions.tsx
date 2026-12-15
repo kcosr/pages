@@ -22,10 +22,9 @@ export function Toggle({
 
 const permissions = [
   ['browse', 'Browse folders and titles'],
-  ['source', 'Read published source and history'],
-  ['submit', 'Submit drafts'],
-  ['publish', 'Publish immediately when policy permits'],
-  ['publish_shared', 'Publish to shared audiences'],
+  ['source', 'Read source and version history'],
+  ['submit', 'Save versions'],
+  ['activate', 'Activate own versions'],
   ['organize', 'Create folders'],
 ] as const
 
@@ -42,10 +41,8 @@ type Selection = { selected: string[]; onChange: (selection: string[]) => void }
 export function PermissionPicker({ selected, onChange }: Selection) {
   function change(scope: string, enable: boolean) {
     const next = new Set(toggle(selected, scope, enable))
-    if (enable && scope === 'publish_shared') next.add('publish')
-    if (enable && next.has('publish')) next.add('submit')
-    if (!enable && scope === 'submit') next.delete('publish')
-    if (!next.has('publish')) next.delete('publish_shared')
+    if (enable && scope === 'activate') next.add('submit')
+    if (!enable && scope === 'submit') next.delete('activate')
     onChange([...next])
   }
   return (
@@ -56,10 +53,11 @@ export function PermissionPicker({ selected, onChange }: Selection) {
           {text}
         </Toggle>
       ))}
-      {selected.includes('publish_shared') && (
+      {selected.includes('activate') && (
         <p className="notice error">
           <ShieldAlert />
-          This can publish directly to other people and live links when site policy allows.
+          If policy allows, this app can activate the versions it saves. Readers and live links will see the
+          changes.
         </p>
       )}
     </fieldset>

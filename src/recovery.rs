@@ -76,8 +76,10 @@ pub async fn run(db: &mut PgConnection, actor: &Actor, op: &str, input: &Value) 
                 'shared',p.shared,'owner_version',o.version,'owner_display_name',o.display_name,
                 'access_version',p.access_version,'tree_version',p.tree_version)
              FROM projects p JOIN principals o ON o.id=p.owner_id
-             LEFT JOIN entra_users e ON e.user_id=o.id
-             WHERE (o.disabled_at IS NOT NULL OR e.blocked_at IS NOT NULL)
+             WHERE NOT EXISTS (
+                 SELECT FROM project_owners own JOIN principals pr ON pr.id=own.user_id
+                 LEFT JOIN entra_users eu ON eu.user_id=own.user_id
+                 WHERE own.project_id=p.id AND pr.disabled_at IS NULL AND eu.blocked_at IS NULL)
                AND (p.shared OR p.suspended_at IS NOT NULL)
              ORDER BY p.name,p.id",
         )
@@ -102,7 +104,6 @@ pub async fn run(db: &mut PgConnection, actor: &Actor, op: &str, input: &Value) 
             p.access_version,p.tree_version,clock_timestamp()+interval '24 hours'
         FROM projects p JOIN principals old ON old.id=p.owner_id
         JOIN users old_account ON old_account.id=old.id
-        LEFT JOIN entra_users e ON e.user_id=old.id
         JOIN principals recipient ON recipient.id=$4 JOIN users next_account ON next_account.id=recipient.id
         JOIN users requester ON requester.id=$2 AND requester.administrator
         JOIN credentials c ON c.id=$11 AND c.kind='session' AND c.user_id=requester.id
@@ -110,7 +111,10 @@ pub async fn run(db: &mut PgConnection, actor: &Actor, op: &str, input: &Value) 
             AND c.authenticated_at>clock_timestamp()-interval '5 minutes'
             AND c.security_version=requester.security_version
         WHERE p.id=$1 AND p.owner_id=$3 AND old.version=$8 AND p.access_version=$9 AND p.tree_version=$10
-          AND (old.disabled_at IS NOT NULL OR e.blocked_at IS NOT NULL)
+          AND NOT EXISTS (
+               SELECT FROM project_owners own JOIN principals pr ON pr.id=own.user_id
+               LEFT JOIN entra_users eu ON eu.user_id=own.user_id
+               WHERE own.project_id=p.id AND pr.disabled_at IS NULL AND eu.blocked_at IS NULL)
           AND ((p.shared AND $5='reassign') OR
                 (NOT p.shared AND p.suspended_at IS NOT NULL AND $5='convert'))
           AND EXISTS(SELECT FROM site WHERE multi_user)
@@ -162,7 +166,10 @@ async fn review(db: &mut PgConnection, id: Uuid) -> Result<Review> {
           r."authorization",r.expires_at,r.state,r.decided_by,r.decided_at,
           (p.owner_id=r.old_owner_id AND p.tree_version=r.tree_version AND p.access_version=r.access_version
            AND old.version=r.owner_version AND old_account.security_version=r.owner_security_version
-           AND (old.disabled_at IS NOT NULL OR e.blocked_at IS NOT NULL)
+           AND NOT EXISTS (
+               SELECT FROM project_owners own JOIN principals pr ON pr.id=own.user_id
+               LEFT JOIN entra_users eu ON eu.user_id=own.user_id
+               WHERE own.project_id=p.id AND pr.disabled_at IS NULL AND eu.blocked_at IS NULL)
            AND ((r.kind='reassign' AND p.shared) OR (r.kind='convert' AND NOT p.shared
                AND p.suspended_at IS NOT NULL AND length(btrim(coalesce(r."authorization",'')))>0))
            AND recipient.version=r.new_owner_version AND next_account.security_version=r.new_owner_security_version
@@ -172,33 +179,42 @@ async fn review(db: &mut PgConnection, id: Uuid) -> Result<Review> {
            AND r.expires_at>clock_timestamp()) AS valid
         FROM recovery_requests r JOIN projects p ON p.id=r.project_id
         JOIN principals old ON old.id=r.old_owner_id JOIN users old_account ON old_account.id=old.id
-        LEFT JOIN entra_users e ON e.user_id=old.id
         JOIN principals recipient ON recipient.id=r.new_owner_id JOIN users next_account ON next_account.id=recipient.id
         JOIN users requester ON requester.id=r.requested_by
         WHERE r.id=$1 FOR UPDATE OF r,p"#,
     ).bind(id).fetch_optional(db).await?.ok_or_else(Error::missing)
 }
 
-async fn reassign(db: &mut PgConnection, request: &Review) -> Result<()> {
-    // Team grants survive except for those naming the departed owner.
+async fn reassign(db: &mut PgConnection, request: &Review) -> Result<Vec<Uuid>> {
+    // Team grants survive except for those naming departed owners.
     // A personal library converted to a new team starts without any grants.
     let convert = request.kind == "convert";
     let project = request.project_id;
-    let old = request.old_owner_id;
+    let former: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM project_owners WHERE project_id=$1 ORDER BY user_id",
+    )
+    .bind(project)
+    .fetch_all(&mut *db)
+    .await?;
+    sqlx::query("DELETE FROM project_members WHERE project_id=$1 AND principal_id=$2")
+        .bind(project)
+        .bind(request.new_owner_id)
+        .execute(&mut *db)
+        .await?;
     for sql in [
-        "DELETE FROM project_members WHERE project_id=$1 AND ($2 OR principal_id=$3)",
+        "DELETE FROM project_members WHERE project_id=$1 AND ($2 OR principal_id=ANY($3))",
         "DELETE FROM item_grants WHERE item_id IN (SELECT id FROM items WHERE project_id=$1)
-           AND ($2 OR principal_id=$3)",
+           AND ($2 OR principal_id=ANY($3))",
         "DELETE FROM credential_projects WHERE project_id=$1 AND ($2 OR credential_id IN
-            (SELECT id FROM credentials WHERE user_id=$3))",
-        "DELETE FROM uploads WHERE project_id=$1 AND ($2 OR user_id=$3)",
+            (SELECT id FROM credentials WHERE user_id=ANY($3)))",
+        "DELETE FROM uploads WHERE project_id=$1 AND ($2 OR user_id=ANY($3))",
         "DELETE FROM recent_items WHERE item_id IN (SELECT id FROM items WHERE project_id=$1)
-            AND ($2 OR user_id=$3)",
+            AND ($2 OR user_id=ANY($3))",
     ] {
         sqlx::query(sql)
             .bind(project)
             .bind(convert)
-            .bind(old)
+            .bind(&former)
             .execute(&mut *db)
             .await?;
     }
@@ -221,7 +237,7 @@ async fn reassign(db: &mut PgConnection, request: &Review) -> Result<()> {
     sqlx::query("UPDATE site SET access_version=access_version+1")
         .execute(db)
         .await?;
-    Ok(())
+    Ok(former)
 }
 
 fn operator_digest() -> Result<Vec<u8>> {
@@ -353,9 +369,10 @@ pub async fn decide(pool: &PgPool, action: &str, id: Uuid) -> Result<Value> {
     let mut result = json!({"id":id,"project_id":request.project_id,"state":next.unwrap_or(&request.state),
         "kind":request.kind,"requested_by":request.requested_by,"old_owner_id":request.old_owner_id,
         "new_owner_id":request.new_owner_id,"expires_at":request.expires_at});
+    let mut former = Vec::new();
     if let Some(state) = next {
         if state == "applied" {
-            reassign(&mut tx, &request).await?;
+            former = reassign(&mut tx, &request).await?;
         }
         let updated = sqlx::query(
             "UPDATE recovery_requests SET state=$2,decided_by=$3,decided_at=clock_timestamp()
@@ -385,7 +402,12 @@ pub async fn decide(pool: &PgPool, action: &str, id: Uuid) -> Result<Value> {
         evidence["target_kind"] = json!("project");
         evidence["target_id"] = json!(request.project_id);
         evidence["added"] = json!([{"principal_id":request.new_owner_id,"role":"owner"}]);
-        evidence["removed"] = json!([{"principal_id":request.old_owner_id,"role":"owner"}]);
+        evidence["removed"] = Value::Array(
+            former
+                .into_iter()
+                .map(|id| json!({"principal_id":id,"role":"owner"}))
+                .collect(),
+        );
     }
     sqlx::query(
         "INSERT INTO audit_events(actor_id,project_id,event,details)

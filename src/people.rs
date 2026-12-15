@@ -151,6 +151,7 @@ async fn users(db: &mut PgConnection, person: Uuid) -> Result<Value> {
 // the projects' names, item paths or link details to someone without access.
 const AUDIENCES:&str="
     SELECT principal_id,project_id FROM project_members
+    UNION SELECT owner_id,id FROM projects WHERE shared
     UNION SELECT g.principal_id,i.project_id FROM item_grants g JOIN items i ON i.id=g.item_id
     UNION SELECT r.principal_id,i.project_id FROM link_recipients r JOIN share_links l ON l.id=r.link_id
         JOIN items i ON i.id=l.page_id WHERE l.revoked_at IS NULL AND (l.expires_at IS NULL OR l.expires_at>now())";

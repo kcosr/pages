@@ -95,7 +95,7 @@ function ConnectedApps() {
         <Dialog title={'Disconnect ' + selected.name + '?'} close={close} locked={task.busy}>
           <div className="stack">
             <p>
-              This ends the selected connection immediately and blocks publication of its pending proposals. To
+              This ends the selected connection immediately and blocks first activation of versions it saved. To
               reconnect, authorize the app again.
             </p>
             <div>
@@ -296,7 +296,7 @@ function Tokens() {
           <div className="stack">
             <p>Any agents using this token will lose access immediately.</p>
             <Toggle checked={security} onChange={incident}>
-              Security incident · block pending proposals made using this token
+              Security incident · block first activation of versions saved using this token
             </Toggle>
             <ErrorNotice error={task.error} />
             <div className="actions">
@@ -347,7 +347,7 @@ function StorageUsage() {
         (usage.data && (
           <div className="stack block">
             <small>
-              Drafts, revisions and Trash count toward each project you own. Reusing the same file in another
+              Drafts, versions and Trash count toward each project you own. Reusing the same file in another
               package counts again.
             </small>
             {usage.data.projects.map((p) => (

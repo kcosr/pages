@@ -17,7 +17,7 @@ Use the exact management origin as the issuer, with no trailing slash. These exa
 
 Anonymous requests share 1,024 pending slots across all instances. Each IPv4 address or IPv6 /64 prefix supplied by a trusted proxy can start 30 requests per minute. Anonymous requests without a verified address share one local allowance. Each signed-in user has a separate allowance of ten starts per minute and 32 pending requests. A full anonymous queue leaves these slots available. A decision clears the binding cookie. Completing the exchange frees the slot immediately. Each verified proxy address can also make 600 combined token and revocation requests per minute. Check the proxy address mapping if many users receive HTTP 429 together.
 
-For the built-in public client `pages-cli`, run `pages login --url https://pages.example.org` and select **My pages**. Use `pages projects --url https://pages.example.org --json` to check the result. The default scopes allow browsing and submission for review. The CLI uses the REST resource.
+For the built-in public client `pages-cli`, run `pages login --url https://pages.example.org` and select **My pages**. Use `pages projects --url https://pages.example.org --json` to check the result. The default `browse,submit` scopes let an editor browse, save versions and check their status. The CLI uses the REST resource. Pages saves every agent-created version as inactive, including the first one. A person can activate it in the browser. To allow a separate agent activation, configure [activation policy](#configure-agent-activation) and include `activate` in the grant **before saving the version**.
 
 ## Register a client
 
@@ -28,18 +28,28 @@ For the built-in public client `pages-cli`, run `pages login --url https://pages
 
 ### Choose scopes
 
-The client requests a subset of registered scopes, separated by spaces on the wire. The person approves the entire requested set for 1–100 chosen projects, or denies access. No future project is included automatically. Every operation also checks the person's current rights.
+The client requests a subset of its registered scopes, separated by spaces on the wire. Each name must appear once. The person approves the entire request for 1–100 chosen projects, or denies it. On a single-user site select the personal project. A new project needs new consent. Every operation also checks the signed-in person’s current role and access to the destination.
 
-| Scope | Delegated action |
-| --- | --- |
-| `browse` | List projects, browse folders, search and read published metadata |
-| `source` | Read published history and files with Contributor or higher access |
-| `submit` | Upload packages, submit proposals and check their status. Restore also needs `source`. |
-| `publish` | Permit immediate publication in a private destination when policy and Manager or Owner rights allow it. Requires `submit`. |
-| `publish_shared` | Extend publication eligibility to wider audiences, including active live links. Requires `publish` and `submit`. |
-| `organize` | Create folders with Manager or Owner rights |
+| Scope | Permission in Pages | Delegated action |
+| --- | --- | --- |
+| `browse` | Browse folders and titles | List projects, browse folders, search and read visible page metadata as Viewer or higher |
+| `source` | Read source and version history | List numbered versions and read available packages, including inactive ones, as Editor or Owner |
+| `submit` | Save versions | Stage packages, save an inactive first or later version and check the status of versions saved for this account as Editor or Owner |
+| `activate` | Activate own versions | Make a separate activation request for a new version saved by this credential. Requires `submit`, Editor or Owner rights and an effective policy allowing agents. |
+| `organize` | Create folders | Create folders as Editor or Owner |
 
-Approval grants the app access to Pages. Publication still follows the [review settings](../reference/agents.md#who-reviews-an-agents-update). A person reviews pending work in the browser. An agent cannot approve a pending change or share a page.
+For a read-only browser, request `browse`. An agent updating an existing package usually needs `browse source submit`. Add `activate` only when the person wants the client to change what readers see. A client without this scope can still save a version for an editor to inspect and activate. Private working drafts, sharing, policy administration, rollback, discard and withdrawal remain browser actions.
+
+## Configure agent activation
+
+**People only** is the default for every project. Granting an app a scope leaves that rule in place. Configure both layers when delegating activation.
+
+1. An Owner opens the project root and chooses **Agent activation → People and authorized agents → Save policy**. For a smaller area, use **Folder actions → Agent activation** or **Page actions → Agent activation**. The nearest explicit rule wins, starting at the page and moving up through folders to the project. **Inherit from parent** removes a local override. Recheck the effective policy after moving a page.
+2. For a shared project, an administrator must also turn on **Settings → Site settings → Agent activation → Allow agent activation in shared projects** and choose **Save activation policy**. This switch defaults to off. Turning it on lets previously saved project and item choices take effect. Review those choices before enabling it. Personal projects follow their own policies regardless of this switch.
+3. Authorize the app with `submit` and `activate` for the selected project. For the CLI, `pages login --scope browse,source,submit,activate` also permits finding the page and inspecting the package. The connection must be the one used to save the version. A separate OAuth grant for the same person, client or project has its own identity.
+4. Save the version and inspect `can_activate`. Use `get_submission` or `pages status --submission ID` for the current result if access or policy might have changed. An explicit `activate_version` request checks the current grant, permissions, effective policy, package and activation counter again.
+
+Each activation increments `activation_no`. An agent may activate only a version it saved on the current activation and which has never been active. If an editor switches to another version and back, the active files may look familiar but the counter has advanced. Have the editor compare versions in Pages or save a new version based on the latest files. See [activation examples](../reference/agents.md#activate-a-version), [project and item policies](../guide/accounts.md#choose-where-an-agent-can-activate) and [shared-project controls](../guide/teams.md#allow-agent-activation-in-shared-projects).
 
 ## Authorize a client
 
@@ -87,36 +97,56 @@ An example success response for MCP follows. Store both tokens privately. Send o
 
 Access tokens last up to 15 minutes. Before expiry, send `POST /oauth/token` with the same client authentication and form fields `grant_type=refresh_token` and `refresh_token`. Optional resource and scope fields must match the grant. Save the replacement pair atomically. Coordinate all workers using the same grant so only one refresh runs at a time.
 
-Reusing an exchanged code or a spent refresh token revokes the grant, even if the caller changes the requested scope or callback. Pages keeps the spent digests for replay detection through the grant deadline. This design treats a lost response and theft the same once the secret has been consumed. The CLI retries on the next command when the request could not connect or was explicitly rejected before rotation. It never repeats a refresh whose outcome is unknown. If a response is lost and the replacement cannot be recovered, reconnect through the browser. Check **Connected apps** for the previous grant and disconnect it if still active. The 30-day grant lifetime runs from the first exchange. Refresh preserves the credential identity for an in-progress upload. A new grant has its own identity. [Check the original receipt](../reference/errors.md#recover-a-write) before restarting an interrupted submission.
+Reusing an exchanged code or a spent refresh token revokes the grant, even if the caller changes the requested scope or callback. Pages keeps the spent digests for replay detection through the grant deadline. This design treats a lost response and theft the same once the secret has been consumed. The CLI retries on the next command when the request could not connect or was explicitly rejected before rotation. It never repeats a refresh whose outcome is unknown. If a response is lost and the replacement cannot be recovered, reconnect through the browser. Check **Connected apps** for the previous grant and disconnect it if still active. The 30-day grant lifetime runs from the first exchange. Refresh preserves the credential identity for in-progress uploads and agent activation. [Check the original receipt](../reference/errors.md#recover-a-write) before restarting an interrupted save or activation.
 
 ## Revoke and recover
 
-- **End a login** — `pages logout` revokes the saved CLI grant. A client can submit either member of its current token pair to `POST /oauth/revoke` as a form field named `token` with the same client authentication. If a refresh response was lost, the previous refresh token can also revoke the grant. Pending proposals remain available for review.
-- **Disconnect one app** — in **Account and tokens → Connected apps**, review the application, project selection and last use. Choose **Disconnect → Disconnect app**. This security action also blocks publishing pending proposals submitted through that connection. Reject affected proposals and request fresh submissions.
-- **All users of one client** — in **Settings → OAuth clients**, review the connection count and choose **Disable → Disable client**. Pending authorizations and existing grants stop working. Pending proposals from affected connections can no longer be published. Re-enabling the client requires new consent. This also applies to the built-in CLI.
-- **Change a registered callback, scope limit or confidential secret** — register a replacement, update the application, obtain new consent and disable the previous registration. Disable a compromised client immediately.
-- **After a database restore** — the [offline recovery procedure](postgres.md#upgrade-backup-and-rollback) revokes grants and disables custom clients. Review each callback, scope set and secret before re-enabling an app. Users must grant access again.
-- **Unexpected denials** — verify the issuer and exact callback, selected resource, scopes, projects, account status and current roles. For Microsoft membership expiry, the user must [sign in with Microsoft again](entra.md). If authorization itself expired, restart it in one browser.
+Choose the action that matches the reason for ending access. **Disconnect app blocks the first activation of affected versions.** A routine logout leaves those versions available for a person to activate. Neither action changes which version is active.
+
+| Situation | Action and effect |
+| --- | --- |
+| End an ordinary CLI login | Run `pages logout`. It revokes the saved CLI grant, then clears the local file. Retry if revocation could not be confirmed. A new login also requests revocation of the previous grant for that origin. |
+| End a client session through OAuth | Send a form-encoded `POST /oauth/revoke` with `token` and the same client authentication as the exchange. Either member of the current pair can revoke the grant. After a lost refresh response the previous refresh token can also revoke it. |
+| Block a specific connection | In **Account and tokens → Connected apps**, check the app name, project selection and last use. Choose **Disconnect → Disconnect app**. Requests through this grant stop working. Even an editor cannot activate one of its never-activated versions for the first time. |
+| Block an entire client | In **Settings → OAuth clients**, review the connection count and choose **Disable → Disable client**. Pages ends pending authorizations and revokes active grants across users. Versions saved through those grants are blocked from first activation. Re-enabling requires new consent. This also applies to the built-in CLI. |
+| Change the registered callback, maximum permissions or confidential secret | Register a replacement, deploy the new settings, obtain new consent and disable the old registration. Disable a compromised client immediately. |
+| Recover after database restore | The [offline recovery procedure](postgres.md#upgrade-backup-and-rollback) revokes grants and disables custom clients. Review callbacks, permissions and secrets before re-enabling a client. Users must approve access again. |
+
+After a security incident, inspect the affected versions. Discard unused content where appropriate. Ask a trusted author to prepare a fresh version from verified files. If a sensitive package was ever active, [withdraw it](../guide/versions.md#stop-access-to-a-sensitive-package) and check for copies on other pages. Revoking credentials cannot recall files that readers already saved.
+
+For unexpected denials check issuer, callback, selected resource, scopes, projects, account state and role. For `activation_denied` also check the saving credential and effective policy. For `activation_conflict` read the current version and counter. If Microsoft membership expired, the user must [sign in with Microsoft again](entra.md). If the authorization request expired, restart it within a single browser.
 
 ### Optional personal API tokens
 
-**Settings → Publishing → Site settings → Allow API tokens** is off by default. Enable it only for clients that need manually configured credentials. A person can then select **Account and tokens → API tokens → New token** and choose permissions, projects and a lifetime of 1–90 days. The default is seven days. Store the token in a private credential store when it appears.
+**Settings → Site settings → Allow API tokens** is off by default. Enable it only for clients that need manually configured credentials. A person can then choose **Account and tokens → API tokens → New token** and select scopes, projects and a lifetime of 1–90 days. The default lifetime is seven days. Store the token in a private credential store when it appears. Each token has its own identity, so a replacement cannot activate the old token’s inactive versions.
 
-Disabling the setting stops issuance and use of personal API tokens across REST, MCP and the CLI. Existing tokens remain listed and revocable. An unexpired token can work again when re-enabled. Revoke exposed tokens individually. OAuth continues to work independently.
+Disabling this setting stops issuance and use of manual tokens across REST, MCP and the CLI. The tokens remain listed and revocable. An unexpired, unrevoked token can work again if the administrator enables them later. OAuth continues to work independently. For a compromised token use the [security incident option](../guide/accounts.md#replace-or-revoke-a-token) during revocation to block its versions from first activation.
 
 ## Management API
 
-Use the signed-in browser session on `/api/v1`. Include the management Origin and session CSRF header on writes. Supply a fresh `operation_id` UUID on client registration, enable or disable and revocation. Consent decisions are one-use.
+Use a signed-in browser session on `/api/v1`. Send the management `Origin` and the session’s `X-CSRF-Token` on writes. Include a fresh `operation_id` UUID for each write in these tables except the one-use consent decision. A lost response to a secret-bearing operation cannot be recovered by reading the secret again. Replace a registration or token if you cannot recover its secret.
 
 | Route | Request or result |
 | --- | --- |
-| `GET /admin/oauth/clients` | Registrations with ID, name, type, callback, scopes, enabled state and active connection count |
+| `GET /admin/oauth/clients` | `items` includes `client_id`, `name`, `client_type`, `redirect_uri`, `scopes`, `enabled` and `connected_count` |
 | `POST /admin/oauth/clients` | Send `name`, `client_type` (`public` or `confidential`), `redirect_uri` and `scopes`. A confidential registration returns a one-time `client_secret`. |
 | `PUT /admin/oauth/clients/{client_id}` | Send `enabled` as a boolean |
-| `GET /account/connections` | Personal grants including resource, scopes, projects, expiry and last use |
-| `POST /account/connections/{id}/revoke` | Revoke this person's selected grant |
+| `GET /account/connections` | Personal grants with grant ID, client, resource, scopes, projects, expiry and last use |
+| `POST /account/connections/{id}/revoke` | Disconnect this person’s selected OAuth grant as a security action |
 | `GET /oauth/requests/{id}` | Consent details for the browser that started authorization |
 | `POST /oauth/requests/{id}` | Send `approve` and `project_ids`, using an empty array on denial. Continue to the returned `redirect_uri`. |
-| `GET /admin/settings`, `PUT /admin/settings` | Review `active_api_tokens` and set `allow_api_tokens` with the full current site settings and `access_version`. |
-| `GET /account/tokens`, `POST /account/tokens` | List personal API tokens or create one with `operation_id`, `label`, `project_ids`, `scopes` and optional `expires_days`. Save the returned `secret` once. |
-| `POST /account/tokens/{token_id}/revoke` | Revoke a personal API token, including while the site setting is off |
+| `GET /admin/settings`, `PUT /admin/settings` | Review `active_api_tokens`. Send current `access_version` and all four booleans `index_text`, `public_links`, `allow_api_tokens` and `allow_empty_trash`. |
+| `GET /account/tokens`, `POST /account/tokens` | List tokens or send `label`, `project_ids`, `scopes` and optional `expires_days`. Save the returned `secret` once. |
+| `POST /account/tokens/{token_id}/revoke` | Revoke a manual token, even while issuance is off. Set `security: true` to block first activation of its unused versions. |
+
+### Activation policy API
+
+Policy changes require a sign-in within the last five minutes. Administrators manage the shared-project switch. Owners manage their own project, folder and page rules. Read the corresponding resource first and send the current concurrency field with the new setting.
+
+| GET and PUT route | PUT fields in addition to `operation_id` |
+| --- | --- |
+| `/admin/activation-policy` | `policy_version` and `allow_team_activation` (boolean) |
+| `/projects/{project_id}/activation-policy` | `access_version` and `policy` (`human` or `allow`) |
+| `/items/{item_id}/activation-policy` | `access_version` and `policy` (`inherit`, `human` or `allow`) |
+
+Project and item responses include `project_id`, `item_id` (null at the root), the stored `policy`, the nearest rule’s `source`, the `effective` choice, `team_blocked` and `access_version`. When `team_blocked` is true, the shared-project restriction takes precedence even if the stored choice is `allow`. After `settings_changed` or `access_conflict`, reload the policy, inspect changes and submit a new operation if the intended choice still applies.

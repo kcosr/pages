@@ -1,6 +1,8 @@
-# Viewing published pages and draft previews
+# Viewing active pages and previewing versions
 
-Open a published page at `/p/{page_id}`. Share the stable library address with people who already have permission. Use a [view-only link](sharing.md#view-only-links) to give someone access to just the selected page. A link recipient needs no library role. A frame URL contains a short-lived secret and should never be copied into a message, bookmark, log or analytics event.
+Open the active version at `/p/{page_id}`. Share this stable address with people who already have permission. Use a [view-only link](sharing.md#view-only-links) to give someone access to just the selected page. A link recipient needs no library role. A frame URL contains a short-lived secret and should never be copied into a message, bookmark, log or analytics event.
+
+To try an **inactive version**, open the `version_url` from the save receipt or choose the version in **Drafts**. The address `/versions/{submission_id}` opens the [version details](../guide/versions.md). Check the files and warnings before choosing **Preview**, which runs the page’s scripts. A first save has no active page to open yet. On an existing page the ordinary page address continues to show the active version until someone activates another one.
 
 ## Opening a view
 
@@ -8,21 +10,23 @@ The management origin accepts JSON at the following paths under `/api/v1`. Suppl
 
 | Request | Access required |
 | --- | --- |
-| `POST /views` with `page_id` | Viewer or higher on the page. Selects the current revision. |
-| `POST /views` with `page_id` and `revision` | Contributor or higher. Opens that publication in history. |
-| `POST /views` with `submission_id` | An author with Contributor access can preview their working copy or pending submission. A Manager or Owner can also preview pending submissions. |
-| `POST /links/redeem` with `secret` | An active link. A restricted link also requires a signed-in current recipient, including eligible group members. An Anyone link requires the site switch. |
+| `POST /views` with `page_id` | Viewer, Editor or Owner. Selects the active version. |
+| `POST /views` with `page_id` and `revision` | Editor or Owner. Pins an active or previously active version by number. |
+| `POST /views` with `submission_id` | Editors and Owners can preview an inactive numbered version. Only the author with current editing access can preview a private working draft. |
+| `POST /links/redeem` with `secret` | An active link. A restricted link also requires a signed-in current recipient, including eligible group members. Links for anyone require public links to be enabled. |
 | `POST /views/renew` with `ticket` | An unexpired ticket and continuing permission. Session-bound tickets require the same browser session. |
 
-Successful responses include `url`, `ticket`, `expires_at` in UTC, `page_id`, `title` and `revision`. The revision is null for previews. Load the URL in a single persistent iframe. Keep controls for review, publication and sharing in the management UI outside that frame.
+Successful responses include `url`, `ticket`, `expires_at` in UTC, `page_id`, `title` and `revision`. A ticket created with `submission_id` has a null `revision` even when previewing a numbered inactive version. Get its `version_no` from `GET /submissions/{submission_id}/version`. Load the URL in a single persistent iframe. Keep controls for activation and sharing in the management UI outside that frame.
 
 Pass the secret from `/s#<secret>` only to the redemption endpoint. Remove it from the address bar promptly. A restricted link without a session returns HTTP 401. During sign-in keep the secret only in temporary tab state, separate from return URLs and identity provider requests.
 
-## Lifetimes and revisions
+## Ticket lifetime and version changes
 
-Pages stores the ticket digest and pins one immutable publication or proposal. The lifetime is up to 15 minutes, capped by session, session idle and link expiry as applicable. Asset reads never extend it. Renew the same ticket from the shell before the deadline to preserve scroll position, form inputs and script state.
+Pages stores the ticket digest and pins one immutable package. The lifetime is up to 15 minutes, capped by session, session idle and link expiry as applicable. Asset reads never extend it. Renew the same ticket from the shell before the deadline to preserve scroll position, form inputs and script state.
 
-When a newer publication becomes live, the old live ticket can finish loading its original files until its current deadline. Renewal returns HTTP 409 with `revision_changed`. Offer to reload the new publication. A pinned history view or snapshot link can still renew its chosen revision. Submitting, replacing, discarding or deciding a previewed draft invalidates the corresponding preview.
+When the active version changes, including a rollback, existing page and live-link tickets can finish loading the original files. While a different version is active, renewal returns HTTP 409 with `revision_changed`. Offer to reload the active version. A history view or snapshot link can still renew its chosen version.
+
+Replacing a working draft, discarding it or saving it as a numbered version closes the working preview. Activating or discarding an inactive version closes its preview. Request a new ticket for the new target. A view-only link cannot open a working draft or an inactive version.
 
 Each file request checks the ticket and its authorization again. Expiry, logout of a bound session, removal of the required access, link revocation, Trash, project suspension or package withdrawal can stop further reads. Remove a frame that loses permission. A recipient can save any bytes already delivered, and code already loaded can continue running.
 

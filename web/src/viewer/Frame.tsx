@@ -63,7 +63,7 @@ export function Frame({
           .catch((error) => {
             if (stopped) return
             if (error instanceof Failure && error.status === 409 && error.code === 'revision_changed') {
-              // A newer revision stops renewal. Keep already rendered bytes and
+              // A different active version stops renewal. Keep already rendered bytes and
               // form state until the reader chooses to replace the document.
               clearTimeout(deadline)
               setOutdated(true)
@@ -97,7 +97,7 @@ export function Frame({
       clearTimeout(deadline)
     }
   }, [key, attempt])
-  const changed = !!ticket?.revision && !!head && head > ticket.revision
+  const changed = !!ticket?.revision && !!head && head !== ticket.revision
   return (
     <section className="frame">
       {!ticket && !error && <Busy>Opening page…</Busy>}
@@ -105,7 +105,7 @@ export function Frame({
       {(changed || outdated) && (
         <div className="row version-banner">
           <span className="grow">
-            A new revision is available.
+            The active version changed.
             {outdated && ' Save your input before opening it. Additional files may no longer load.'}
           </span>
           <button type="button" onClick={() => setAttempt((n) => n + 1)}>

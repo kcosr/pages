@@ -40,11 +40,10 @@ pub struct Destination {
 }
 
 #[derive(Args)]
-pub struct Submission {
-    /// Keep as a draft even when policy permits publication.
-    #[arg(long)]
-    draft_only: bool,
-    /// Revision note visible to authorized readers.
+pub struct VersionSource {
+    /// A complete HTML document or directory with index.html.
+    path: PathBuf,
+    /// Note for this version, visible to authorized readers.
     #[arg(long)]
     message: Option<String>,
     /// Reuse only with the identical request.
@@ -80,8 +79,8 @@ pub enum Command {
     Login {
         #[command(flatten)]
         endpoint: Endpoint,
-        /// Repeat or separate with commas. Publish requires submit and publish_shared requires publish.
-        #[arg(long, value_delimiter=',', default_value="browse,submit", value_parser=["browse","source","submit","publish","publish_shared","organize"])]
+        /// Repeat or separate with commas. Activation requires both submit and activate.
+        #[arg(long, value_delimiter=',', default_value="browse,submit", value_parser=["browse","source","submit","activate","organize"])]
         scope: Vec<String>,
         /// Print the authorization URL without opening a browser. Open it on this computer.
         #[arg(long)]
@@ -111,7 +110,7 @@ pub enum Command {
         #[arg(long,conflicts_with_all=["project","folder","parent"])]
         shared: bool,
     },
-    /// Search titles and optionally published content.
+    /// Search titles and optionally active content.
     Search {
         #[command(flatten)]
         connection: Connection,
@@ -132,65 +131,83 @@ pub enum Command {
     Get {
         #[command(flatten)]
         connection: Connection,
+        /// Stable page UUID.
         #[arg(long)]
         page: Uuid,
     },
-    /// Inspect a manifest or read a bounded range in a file at an exact revision.
+    /// Inspect a manifest or read a bounded range in a file at an exact version.
     Files {
         #[command(flatten)]
         connection: Connection,
+        /// Stable page UUID.
         #[arg(long)]
         page: Uuid,
-        #[arg(long)]
-        revision: u64,
+        /// Number of the version to inspect.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        version: u64,
+        /// File within the package. Omit this option to list the manifest.
         #[arg(long)]
         path: Option<String>,
+        /// Byte offset from the beginning of the file.
         #[arg(long, requires = "path")]
         offset: Option<u64>,
+        /// Maximum bytes to return, from 1 through 49152.
         #[arg(long, requires = "path")]
         limit: Option<u32>,
     },
-    /// List published revisions of a page.
-    History {
+    /// List the numbered versions of a page, including inactive versions.
+    ListVersions {
         #[command(flatten)]
         connection: Connection,
+        /// Stable page UUID.
         #[arg(long)]
         page: Uuid,
         #[command(flatten)]
         pagination: Pagination,
     },
-    /// Submit a complete HTML document or directory. Check the returned status.
-    Publish {
+    /// Create a page with its first version. Readers see it only after activation.
+    CreatePage {
         #[command(flatten)]
         connection: Connection,
         #[command(flatten)]
         destination: Destination,
         #[command(flatten)]
-        submission: Submission,
-        path: PathBuf,
-        /// New page title. Existing pages are always addressed by ID.
-        #[arg(long, required_unless_present = "page")]
-        name: Option<String>,
-        #[arg(long,requires="expected_revision",conflicts_with_all=["name","project","folder","parent"])]
-        page: Option<Uuid>,
-        /// Live revision number, or "none" for a page still awaiting v1.
-        #[arg(long, requires = "page")]
-        expected_revision: Option<String>,
+        source: VersionSource,
+        /// New page title.
+        #[arg(long)]
+        name: String,
     },
-    /// Submit an earlier revision of the same page under the current review policy.
-    Restore {
+    /// Save an inactive version of an existing page.
+    CreateVersion {
         #[command(flatten)]
         connection: Connection,
         #[command(flatten)]
-        submission: Submission,
+        source: VersionSource,
+        /// Stable page UUID.
         #[arg(long)]
         page: Uuid,
-        #[arg(long)]
-        revision: u64,
-        #[arg(long)]
-        expected_revision: u64,
+        /// Active version number from get, or "none" before the first activation.
+        #[arg(long, value_name = "N|none")]
+        expected_active_version: String,
     },
-    /// Check a draft's present review state.
+    /// Make a version saved by this credential active when policy allows.
+    ActivateVersion {
+        #[command(flatten)]
+        connection: Connection,
+        /// Stable page UUID.
+        #[arg(long)]
+        page: Uuid,
+        /// Number of the saved version.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        version: u64,
+        /// Current activation_no from the save result or get. Use 0 for the first activation.
+        #[arg(long)]
+        expected_activation: u64,
+        /// Use a fresh UUID for activation. Reuse only for the identical operation.
+        #[arg(long)]
+        operation_id: Option<Uuid>,
+    },
+    /// Check a version's current status by submission ID.
     Status {
         #[command(flatten)]
         connection: Connection,
@@ -356,19 +373,13 @@ async fn write(
     result
 }
 
-impl Submission {
-    async fn submit(
-        self,
-        client: &Client,
-        name: &str,
-        mut input: Value,
-        package: Option<Package>,
-    ) -> Result<Value> {
+impl VersionSource {
+    async fn save(self, client: &Client, name: &str, mut input: Value) -> Result<Value> {
+        let package = Package::read(&self.path)?;
         if let Some(message) = self.message {
             input["message"] = json!(message)
         }
-        input["draft_only"] = json!(self.draft_only);
-        write(client, name, self.operation_id, input, package).await
+        write(client, name, self.operation_id, input, Some(package)).await
     }
 }
 
@@ -382,9 +393,10 @@ impl Command {
             | Search { connection, .. }
             | Get { connection, .. }
             | Files { connection, .. }
-            | History { connection, .. }
-            | Publish { connection, .. }
-            | Restore { connection, .. }
+            | ListVersions { connection, .. }
+            | CreatePage { connection, .. }
+            | CreateVersion { connection, .. }
+            | ActivateVersion { connection, .. }
             | Status { connection, .. }
             | Receipt { connection, .. }
             | Folder(self::Folder::Create { connection, .. }) => connection.endpoint.json,
@@ -461,13 +473,13 @@ impl Command {
             Files {
                 connection,
                 page,
-                revision,
+                version,
                 path,
                 offset,
                 limit,
             } => {
                 let input = compact(json!({
-                    "page_id":page, "revision":revision, "path":path, "offset":offset, "limit":limit
+                    "page_id":page, "revision":version, "path":path, "offset":offset, "limit":limit
                 }));
                 connection
                     .connect()
@@ -475,7 +487,7 @@ impl Command {
                     .call("read_page_files", input)
                     .await
             }
-            History {
+            ListVersions {
                 connection,
                 page,
                 pagination,
@@ -484,68 +496,53 @@ impl Command {
                 connection
                     .connect()
                     .await?
-                    .call("list_revisions", input)
+                    .call("list_versions", input)
                     .await
             }
-            Publish {
+            CreatePage {
                 connection,
                 destination,
-                submission,
-                path,
+                source,
                 name,
-                page,
-                expected_revision,
             } => {
                 let client = connection.connect().await?;
-                let package = Package::read(&path)?;
-                let (operation, input) = if let Some(id) = page {
-                    let expected = match expected_revision.as_deref() {
-                        Some("none") => Value::Null,
-                        Some(value) => {
-                            let revision = value
-                                .parse::<u64>()
-                                .ok()
-                                .filter(|n| *n > 0)
-                                .ok_or_else(|| {
-                                    Error::bad("Choose a positive --expected-revision or none.")
-                                })?;
-                            json!(revision)
-                        }
-                        None => {
-                            return Err(Error::bad("Supply --expected-revision when updating."));
-                        }
-                    };
-                    (
-                        "update_page",
-                        json!({"page_id":id, "expected_revision":expected}),
-                    )
-                } else {
-                    let mut input = destination.resolve(&client).await?;
-                    input["title"] = json!(name);
-                    ("create_page", input)
+                let mut input = destination.resolve(&client).await?;
+                input["title"] = json!(name);
+                source.save(&client, "create_page", input).await
+            }
+            CreateVersion {
+                connection,
+                source,
+                page,
+                expected_active_version,
+            } => {
+                let expected = match expected_active_version.as_str() {
+                    "none" => None,
+                    value => Some(value.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(
+                        || Error::bad("Choose a positive --expected-active-version or none."),
+                    )?),
                 };
-                submission
-                    .submit(&client, operation, input, Some(package))
+                let input = json!({"page_id":page, "expected_revision":expected});
+                source
+                    .save(&connection.connect().await?, "create_version", input)
                     .await
             }
-            Restore {
+            ActivateVersion {
                 connection,
-                submission,
                 page,
-                revision,
-                expected_revision,
+                version,
+                expected_activation,
+                operation_id,
             } => {
-                let input = json!({
-                    "page_id":page, "revision":revision, "expected_revision":expected_revision
-                });
-                submission
-                    .submit(
-                        &connection.connect().await?,
-                        "restore_revision",
-                        input,
-                        None,
-                    )
-                    .await
+                let input = json!({"page_id":page, "version_no":version,"expected_activation":expected_activation});
+                write(
+                    &connection.connect().await?,
+                    "activate_version",
+                    operation_id,
+                    input,
+                    None,
+                )
+                .await
             }
             Status {
                 connection,
