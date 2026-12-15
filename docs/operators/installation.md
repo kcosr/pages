@@ -30,23 +30,33 @@ pages db verify
 pages serve
 ```
 
-Have the service account's secret manager generate the cursor key before startup, for example with `openssl rand -hex 32` in a private directory. Store the same value on every replica. For noninteractive bootstrap, use `--password-file` pointing to an owner-only temporary file and remove it after successful use. Use at least 12 characters. Avoid secrets in command arguments, shell history, logs and packages. The direct environment variable and its `_FILE` alternative are mutually exclusive. Secret files must be regular files restricted to the owner.
+Have the service account's secret manager generate the cursor key before startup, for example with `openssl rand -hex 32` in a private directory. Store the same value on every replica. For noninteractive bootstrap, use `--password-file` pointing to an owner-only temporary file and remove it after successful use. Use at least 12 characters. Avoid secrets in command arguments, shell history, logs and packages.
 
 From the local machine open [http://localhost:3000](http://localhost:3000). Use that exact hostname. The example serves content at `http://127.0.0.1:3001` and health endpoints at `http://127.0.0.1:3002`. Browser sessions use Secure, HttpOnly, host-only cookies. Use HTTPS outside loopback. [Sign in](../guide/start.md) and [publish the supplied example](../../README.md#publish-the-example). Confirm the index, images, JavaScript and chapter links work. An empty library is expected before the first publication.
 
 ## Settings and keys
 
-| Location | Meaning |
+| Field in `pages.toml` | Meaning |
 | --- | --- |
 | `management_origin`, `content_origin` | Canonical HTTPS origins with distinct hostnames, no path and no trailing slash. Use different registrable domains for the two services. |
 | `management_bind`, `content_bind`, `health_bind` | Separate private loopback socket addresses on the host, each with a fixed port. |
 | `broker_origin`, `broker_bind` | Optional matched pair on a third hostname, behind an authenticated private ingress. See [Broker](broker.md). |
 | `pool_size` | Connections to the writable database per replica, 2–128. The default is 8. |
 | `max_file_bytes`, `max_package_bytes` | Optional lower installation limits. Defaults and upper bounds are 10 MiB per file and 25 MiB per package. |
-| `DATABASE_URL_FILE` | Runtime PostgreSQL connection URL. `PAGES_OWNER_DATABASE_URL_FILE` is for operator commands only. |
-| `PAGES_CURSOR_KEY_FILE` | Random signing key with at least 32 bytes. Protects pagination, confirmation and sensitive request fingerprints. |
-| `PAGES_PROXY_KEY_FILE` | Random printable secret of at least 32 bytes to authenticate the local TLS proxy for HTTPS management and content origins. |
-| `PAGES_BROKER_PROXY_KEY_FILE` | Different random secret for the HTTPS Broker listener. It must never be injected on a public listener. |
+
+### Server credentials
+
+Pages reads fixed environment variable names directly from the process that starts it. The TOML file has no secret fields or `${VARIABLE}` expansion. For each required setting below, supply exactly one of the two variables. Set the first to the secret itself or the second to the path of a private regular file containing it. Pages rejects both being set together. Restrict secret files to their owner, for example with mode `0600`.
+
+| Value in environment | Path in environment | Used for |
+| --- | --- | --- |
+| `DATABASE_URL` | `DATABASE_URL_FILE` | Runtime PostgreSQL URL with the runtime username, password if needed, host, database and connection options. |
+| `PAGES_OWNER_DATABASE_URL` | `PAGES_OWNER_DATABASE_URL_FILE` | Migrations, bootstrap and privileged operator commands. Keep these out of the serving process. |
+| `PAGES_CURSOR_KEY` | `PAGES_CURSOR_KEY_FILE` | Signing key of at least 32 bytes for pagination, confirmations and sensitive request fingerprints. |
+| `PAGES_PROXY_KEY` | `PAGES_PROXY_KEY_FILE` | Random printable secret of at least 32 bytes to authenticate the TLS proxy for HTTPS management and content origins. |
+| `PAGES_BROKER_PROXY_KEY` | `PAGES_BROKER_PROXY_KEY_FILE` | Separate secret for incoming requests on the private HTTPS Broker listener. Keep it off public listeners. |
+
+For a local owner with HTTP loopback listeners, the serving process needs the runtime URL and cursor key. [Microsoft certificate and key settings](entra.md#prepare-the-service) and the [independent recovery operator key](recovery.md) accept file paths only. A personal `PAGES_TOKEN` belongs to the agent's CLI environment.
 
 Restart all instances after changing configuration or secrets. Public link policy, agent publishing rules, directory settings, index settings and Empty Trash live in PostgreSQL. Administrator changes take effect across replicas. Keep the initial defaults until you have verified the isolation and audience you need.
 

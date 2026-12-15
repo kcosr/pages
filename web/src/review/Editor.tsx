@@ -253,7 +253,6 @@ function Workspace({ initial }: { initial: Loaded }) {
         '',
         query('/p/' + saved.page_id + '/edit', { draft: saved.submission_id }),
       )
-      message('Private draft saved')
     } catch (e) {
       return checkConflict(e)
     } finally {
@@ -358,9 +357,11 @@ function Workspace({ initial }: { initial: Loaded }) {
         </div>
         <div className="row wrap">
           <small className="grow">
-            {progress || (modified ? 'Unsaved changes' : draft ? 'Private draft saved' : 'No changes')} ·{' '}
-            {base ? 'Based on v' + base : 'New page'} · {files.length}/256 files · {bytes(size)} / 25 MiB · 10 MiB
-            per file
+            <span role="status">
+              {progress || (modified ? 'Unsaved changes' : draft ? 'Private draft saved' : 'No changes')}
+            </span>{' '}
+            · {base ? 'Based on v' + base : 'New page'} · {files.length}/256 files · {bytes(size)} / 25 MiB · 10
+            MiB per file
           </small>
           {draft && (
             <button className="danger" onClick={() => askFor('discard')}>

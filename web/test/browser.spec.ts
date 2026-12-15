@@ -136,7 +136,8 @@ test('private draft can be saved, submitted and published only with the reviewed
   await page.getByRole('button', { name: 'Add file', exact: true }).click()
   await page.getByLabel('File contents').fill('document.title = "Test"')
   await page.getByRole('button', { name: 'Save draft' }).click()
-  await expect(page.getByText('Private draft saved', { exact: false }).first()).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Private draft saved' })).toBeVisible()
+  await expect(page.getByText('Private draft saved', { exact: true })).toHaveCount(1)
   expect(data.requests.find((r) => r.path === '/editor/drafts')?.body).toMatchObject({
     title: 'Example',
     project_id: 'project',
@@ -146,6 +147,7 @@ test('private draft can be saved, submitted and published only with the reviewed
     ],
   })
   await page.getByRole('button', { name: 'Request review' }).click()
+  await expect(page.getByRole('dialog').getByText('Private draft saved')).toHaveCount(0)
   await page.getByRole('button', { name: 'Submit for review' }).click()
   await page.getByRole('button', { name: 'Publish', exact: true }).click()
   await page.getByRole('button', { name: 'Publish revision' }).click()

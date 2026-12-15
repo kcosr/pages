@@ -101,7 +101,7 @@ async function publish(page, version) {
   const expected = version === 1 ? first : update
   await label(page, 'Change summary').fill(version === 1 ? 'First checklist' : 'Pack a charger too')
   await click(page, 'Save draft')
-  await expect(main(page).getByText(/Private draft saved ·/)).toBeVisible()
+  await expect(main(page).getByRole('status').filter({ hasText: 'Private draft saved' })).toBeVisible()
   await click(library(page), 'Drafts')
   await click(main(page), 'My working drafts')
   await click(main(page), /Continue draft/)

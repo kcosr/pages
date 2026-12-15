@@ -22,6 +22,7 @@ export async function capture({page, project, folder, figure}) {
     title, button('Import folder'), button('Preview')
   ], ['left','bottom','top'])
   await button('Save draft').click()
+  await page.getByRole('status').filter({hasText:'Private draft saved'}).waitFor()
   await button('Request review').click()
   await figure(page,'publishing/submit',[page.getByRole('dialog').locator('.actions')])
   await button('Cancel').click()
