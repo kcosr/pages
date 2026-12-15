@@ -10,7 +10,11 @@ Parallel work on the shared Rust service, management shell, SQL, tests and guide
 
 ## Integrated run · 16
 
-The [release report](docs/reference/acceptance.md) identifies the source revision, test profiles, dependencies, executable, embedded assets, migrations and measured results. The [visual comparison](docs/reference/guide-review.md) tracks the illustrated guide separately from human acceptance.
+The [release report](docs/reference/acceptance.md) identifies the source, build tools, checksums and measurements. On 15 December 2026, an independent clone of `2228e5e7446eb53808eca93a77f4fe7d63f0ed8a` passed `RUST_TEST_THREADS=4 scripts/verify --release` on PostgreSQL 16.16. The checkout was clean before and after verification. The documentation commit records these results. The local and independent builds produced matching executable and web bundle hashes.
+
+The suite ran 136 regular Rust tests, seven web unit tests and 31 Playwright tests, then exercised the optimized service in four live browser suites. The automated checks replayed all 12 illustrated chapters and the CLI, MCP and review workflow. The separate performance and recovery workload used 50,000 titles. In Chromium the 95th percentile was 83.60 ms from folder click to display. Search took 228.60 ms for selective queries and 256.40 ms for broad queries at the 95th percentile, measured after the input debounce. [Shared-host measurements](docs/reference/performance.md) vary between runs. Repeat them on the intended deployment network.
+
+The executable reports 94 operations including 16 MCP tools. A separate `pages config check` exercise with synthetic credentials passed 31 cases. They covered all supported runtime secret combinations for loopback HTTP and HTTPS, missing and duplicate sources, loose file permissions, unsafe TOML interpolation and obsolete settings. No generated credential appeared in the command output.
 
 ## OAuth and agent authorization
 
@@ -78,7 +82,7 @@ The later audits requested explicit regression evidence. The following additions
 - **Directory and links.** The picker requires ownership of a specific item or shared project. Only administrators can query without such a target. Because even a new user can own a personal item, PostgreSQL limits lookups across replicas to 30 per session per minute and 120 per person per ten minutes. [The sharing tests](tests/sharing.rs) exercise these limits. The live personal and team browser tests inspected request URLs, queries, referrers and sanitized server output for link secrets. An issued document and its JSON asset loaded before revocation and were denied afterward. Both tests passed. The independent UI reader also exercised the same published address with a second account, including revoked access and mobile recovery.
 - **Playback.** Chromium, Firefox and Linux WebKit verified PCM audio and a synthetic VP8 WebM. The test inspected decoded frames across seeks. WebKit buffered these small files with status 200, while Chromium and Firefox issued ranges during native playback. Explicit range reads returned 206 with the expected bytes and Content-Range in all three.
 - **Search and identity freshness.** Added out-of-order browser response delivery and changes to group membership while paging. The signed Microsoft worker fixture starts in single-user mode with its provider supplied by the harness, then observes team and Graph enablement and refreshes the account. In an installation, restart replicas with their protected Microsoft files before enabling Microsoft sign-in.
-- **Visual review.** The implementation team recaptured the 12 release articles in Chromium with `PAGES_TEST_RELEASE=1 npm run guide:capture --prefix web` and the document check passed. Two review agents visually inspected all 100 figures and 244 markers in groups of 48 and 52. They found no exposed credentials or clipped controls. The implementation lead also checked the flagged revoked-links image, the search and sign-in controls, the reader and both original baselines. The revoke markers surround the intended snapshot and live rows. Synthetic dates and IDs vary. We clarified the restore-conflict caption, selected audience and folder-search timing. These were automated and agent visual checks. No human usability study was conducted.
+- **Visual review.** Agents inspected all 105 current images and 258 markers. No unmasked credential or clipped control was found. The repeat capture flagged 67 images with changed pixels. See [the comparison report](docs/reference/guide-review.md) for the list. The [reader exercise](web/test/reader.mjs) uses two signed-in accounts and a phone-width display. A human walkthrough and visual approval remain open.
 
 ### Final review corrections
 
@@ -93,5 +97,7 @@ Administrator registration is deliberate. It limits callbacks and maximum permis
 The release rehearsal at `79ebcff` exposed a race in the illustrated publishing test. The CLI could finish before Chromium loaded its callback. The test now checks that navigation reaches the expected callback as well as checking the CLI result before opening the review screen.
 
 ### Final audit
+
+On 15 December 2026, Neon and Claude Fable signed off on the implementation at `2228e5e7446eb53808eca93a77f4fe7d63f0ed8a`. Both reviewed the code and the clean release run's evidence. The following documentation commit records that review and the results without changing the application or its build inputs.
 
 Human acceptance of illustrations and a reader walkthrough are still open. See the [acceptance criteria](PLAN.md#final-acceptance-on-the-same-build) and [figure comparisons](docs/reference/guide-review.md).
