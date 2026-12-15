@@ -1,0 +1,456 @@
+//! Unprivileged Pages CLI. It never opens a database or a server config.
+mod broker;
+mod client;
+mod journal;
+mod package;
+
+use crate::{Error, Result, contracts, title_key};
+use clap::{Args, Subcommand, ValueEnum};
+use client::{Client, Connection};
+use package::Package;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+const MAX_RESPONSE: usize = 8 * 1024 * 1024;
+
+#[derive(Args)]
+pub struct Pagination {
+    /// Page size from 1 through 100.
+    #[arg(long)]
+    limit: Option<u32>,
+    /// Cursor issued with the same filters and credential.
+    #[arg(long)]
+    cursor: Option<String>,
+}
+
+#[derive(Args)]
+pub struct Destination {
+    /// Project UUID. Defaults to the profile project or My pages.
+    #[arg(long)]
+    project: Option<Uuid>,
+    /// Existing folder path within the selected project, e.g. /Field guides.
+    #[arg(long, conflicts_with = "parent")]
+    folder: Option<String>,
+    /// Existing folder UUID, also available on an item-only grant.
+    #[arg(long)]
+    parent: Option<Uuid>,
+}
+
+#[derive(Args)]
+pub struct Submission {
+    /// Keep as a draft even when policy permits publication.
+    #[arg(long)]
+    draft_only: bool,
+    /// Revision note visible to authorized readers.
+    #[arg(long)]
+    message: Option<String>,
+    /// Reuse only with the identical request.
+    #[arg(long)]
+    operation_id: Option<Uuid>,
+}
+
+#[derive(Subcommand)]
+pub enum Folder {
+    /// Create one folder under an existing parent.
+    Create {
+        #[command(flatten)]
+        connection: Connection,
+        #[command(flatten)]
+        destination: Destination,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        operation_id: Option<Uuid>,
+    },
+}
+
+#[derive(Clone, ValueEnum)]
+pub enum Kind {
+    All,
+    Folder,
+    Page,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// List accessible project roots.
+    Projects {
+        #[command(flatten)]
+        connection: Connection,
+        #[command(flatten)]
+        pagination: Pagination,
+    },
+    /// Browse a folder or project root.
+    List {
+        #[command(flatten)]
+        connection: Connection,
+        #[command(flatten)]
+        pagination: Pagination,
+        #[command(flatten)]
+        destination: Destination,
+        /// Show items shared directly with me.
+        #[arg(long,conflicts_with_all=["project","folder","parent"])]
+        shared: bool,
+    },
+    /// Search titles and optionally published content.
+    Search {
+        #[command(flatten)]
+        connection: Connection,
+        #[command(flatten)]
+        pagination: Pagination,
+        query: String,
+        #[arg(long)]
+        project: Option<Uuid>,
+        /// Restrict the search to a folder ID.
+        #[arg(long)]
+        folder: Option<Uuid>,
+        #[arg(long, value_enum, default_value = "all")]
+        kind: Kind,
+        #[arg(long)]
+        include_text: bool,
+    },
+    /// Show a page's authorized metadata.
+    Get {
+        #[command(flatten)]
+        connection: Connection,
+        #[arg(long)]
+        page: Uuid,
+    },
+    /// Inspect a manifest or read a bounded range in a file at an exact revision.
+    Files {
+        #[command(flatten)]
+        connection: Connection,
+        #[arg(long)]
+        page: Uuid,
+        #[arg(long)]
+        revision: u64,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long, requires = "path")]
+        offset: Option<u64>,
+        #[arg(long, requires = "path")]
+        limit: Option<u32>,
+    },
+    /// List published revisions of a page.
+    History {
+        #[command(flatten)]
+        connection: Connection,
+        #[arg(long)]
+        page: Uuid,
+        #[command(flatten)]
+        pagination: Pagination,
+    },
+    /// Submit a complete HTML document or directory. Check the returned status.
+    Publish {
+        #[command(flatten)]
+        connection: Connection,
+        #[command(flatten)]
+        destination: Destination,
+        #[command(flatten)]
+        submission: Submission,
+        path: PathBuf,
+        /// New page title. Existing pages are always addressed by ID.
+        #[arg(long, required_unless_present = "page")]
+        name: Option<String>,
+        #[arg(long,requires="expected_revision",conflicts_with_all=["name","project","folder","parent"])]
+        page: Option<Uuid>,
+        /// Live revision number, or "none" for a page still awaiting v1.
+        #[arg(long, requires = "page")]
+        expected_revision: Option<String>,
+    },
+    /// Submit an earlier revision of the same page under the current review policy.
+    Restore {
+        #[command(flatten)]
+        connection: Connection,
+        #[command(flatten)]
+        submission: Submission,
+        #[arg(long)]
+        page: Uuid,
+        #[arg(long)]
+        revision: u64,
+        #[arg(long)]
+        expected_revision: u64,
+    },
+    /// Check a draft's present review state.
+    Status {
+        #[command(flatten)]
+        connection: Connection,
+        #[arg(long)]
+        submission: Uuid,
+    },
+    /// Retrieve the original receipt for a submitted operation.
+    Receipt {
+        #[command(flatten)]
+        connection: Connection,
+        #[arg(long)]
+        operation: Uuid,
+    },
+    /// Manage library folders.
+    #[command(subcommand)]
+    Folder(Folder),
+}
+
+fn compact(mut input: Value) -> Value {
+    input.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+    input
+}
+
+impl Pagination {
+    fn add(self, mut input: Value) -> Value {
+        if let Some(l) = self.limit {
+            input["limit"] = json!(l)
+        }
+        if let Some(c) = self.cursor {
+            input["cursor"] = json!(c)
+        }
+        input
+    }
+}
+
+impl Destination {
+    async fn resolve(self, client: &Client) -> Result<Value> {
+        if let Some(parent) = self.parent {
+            return Ok(compact(
+                json!({"parent_id":parent,"project_id":self.project}),
+            ));
+        }
+        let project = match self.project.or(client.project) {
+            Some(id) => id,
+            None => {
+                let project = find(client, "list_projects", json!({}), |item| {
+                    item["kind"] == "personal"
+                })
+                .await?;
+                project.ok_or_else(|| {
+                    Error::bad("No accessible personal project. Choose a project with --project.")
+                })?
+            }
+        };
+        let mut input = json!({"project_id":project});
+        if let Some(path) = self.folder
+            && path != "/"
+        {
+            let mut count = 0;
+            for part in path.strip_prefix('/').unwrap_or(&path).split('/') {
+                count += 1;
+                if matches!(part, "" | "." | "..") || count > 64 {
+                    return Err(Error::bad(
+                        "Choose an existing folder path without empty or relative segments.",
+                    ));
+                }
+                let key = title_key(part)?;
+                let id = find(client, "list_items", input.clone(), |v| {
+                    v["kind"] == "folder"
+                        && v["title"]
+                            .as_str()
+                            .is_some_and(|title| title_key(title).ok().as_ref() == Some(&key))
+                })
+                .await?
+                .ok_or_else(Error::missing)?;
+                input["parent_id"] = json!(id);
+            }
+        }
+        Ok(input)
+    }
+}
+
+async fn find(
+    client: &Client,
+    name: &str,
+    mut input: Value,
+    accept: impl Fn(&Value) -> bool,
+) -> Result<Option<Uuid>> {
+    input["limit"] = json!(100);
+    for _ in 0..1000 {
+        let page = client.call(name, input.clone()).await?;
+        let items = page["items"].as_array().ok_or_else(Error::internal)?;
+        if let Some(row) = items.iter().find(|v| accept(v)) {
+            return Ok(Some(crate::parse(&row["id"])?));
+        }
+        let Some(cursor) = page["next_cursor"].as_str() else {
+            return Ok(None);
+        };
+        input["cursor"] = json!(cursor);
+    }
+    Err(Error::bad(
+        "Folder lookup exceeded the page limit. Use the destination ID.",
+    ))
+}
+
+async fn write(
+    client: &Client,
+    name: &str,
+    key: Option<Uuid>,
+    mut input: Value,
+    package: Option<Package>,
+) -> Result<Value> {
+    let id = key.unwrap_or_else(Uuid::new_v4);
+    input["operation_id"] = json!(id);
+    let journal = journal::Pending::save(
+        id,
+        name,
+        &input,
+        package.as_ref().map(|p| p.hash.as_str()),
+        client.brokered(),
+    )?;
+    eprintln!("Operation {id}");
+    let receipt = if journal.resume || key.is_some() {
+        match client
+            .call("get_operation", json!({"operation_id":id}))
+            .await
+        {
+            Ok(result) => Some(result),
+            Err(e) if e.status.as_u16() == 404 => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
+    if let Some(package) = package {
+        // The owner can still read the final receipt after credential rotation.
+        // Reconstruct the original input and ask the service to compare its
+        // request hash. Never open another upload to replay a consumed handle.
+        if let Some(original) = &receipt
+            && original["manifest_hash"] != package.hash
+        {
+            journal.complete()?;
+            return Err(Error::conflict(
+                "operation_mismatch",
+                "The operation ID belongs to a different request or package.",
+            ));
+        }
+        if let Some(upload) = receipt.as_ref().and_then(|v| v.get("upload_id")) {
+            input["upload_id"] = upload.clone();
+        } else {
+            package.attach(client, id, &mut input).await?
+        }
+    }
+    // A receipt known before dispatch cannot prove the new input matched.
+    let result = client.request(name, input, receipt.is_none()).await;
+    if result.is_ok() || receipt.is_some() {
+        journal.complete()?;
+    }
+    result
+}
+
+impl Submission {
+    async fn submit(
+        self,
+        client: &Client,
+        name: &str,
+        mut input: Value,
+        package: Option<Package>,
+    ) -> Result<Value> {
+        if let Some(message) = self.message {
+            input["message"] = json!(message)
+        }
+        input["draft_only"] = json!(self.draft_only);
+        write(client, name, self.operation_id, input, package).await
+    }
+}
+
+impl Command {
+    fn json(&self) -> bool {
+        use Command::*;
+        match self {
+            Projects { connection, .. }
+            | List { connection, .. }
+            | Search { connection, .. }
+            | Get { connection, .. }
+            | Files { connection, .. }
+            | History { connection, .. }
+            | Publish { connection, .. }
+            | Restore { connection, .. }
+            | Status { connection, .. }
+            | Receipt { connection, .. }
+            | Folder(self::Folder::Create { connection, .. }) => connection.json,
+        }
+    }
+    async fn perform(self) -> Result<Value> {
+        use Command::*;
+        match self{
+            Projects{connection,pagination}=>connection.connect()?.call("list_projects",pagination.add(json!({}))).await,
+            List{connection,destination,pagination,shared}=>{
+                let client=connection.connect()?;
+                let input=if shared {json!({"shared":true})}else{destination.resolve(&client).await?};
+                client.call("list_items",pagination.add(input)).await
+            }
+            Search{connection,pagination,query,project,folder,kind,include_text}=>{
+                let scope=if folder.is_some(){"folder"}else if project.is_some(){"project"}else{"library"};
+                let input=compact(json!({"q":query,"project_id":project,"folder_id":folder,"scope":scope,
+                    "kind":kind.to_possible_value().unwrap().get_name(),"include_text":include_text}));
+                connection.connect()?.call("search_pages",pagination.add(input)).await
+            }
+            Get{connection,page}=>connection.connect()?.call("get_page",json!({"page_id":page})).await,
+            Files{connection,page,revision,path,offset,limit}=>{
+                connection.connect()?.call("read_page_files",compact(json!({"page_id":page,"revision":revision,"path":path,"offset":offset,"limit":limit}))).await
+            }
+            History{connection,page,pagination}=>connection.connect()?.call("list_revisions",pagination.add(json!({"page_id":page}))).await,
+            Publish{connection,destination,submission,path,name,page,expected_revision}=>{
+                let client=connection.connect()?;
+                let package=Package::read(&path)?;
+                let (op,input)=if let Some(id)=page{
+                    let expected=match expected_revision.as_deref(){
+                        Some("none")=>Value::Null,
+                        Some(value)=>json!(value.parse::<u64>().ok().filter(|n|*n>0).ok_or_else(||Error::bad("Choose a positive --expected-revision or none."))?),
+                        None=>return Err(Error::bad("Supply --expected-revision when updating.")),
+                    };
+                    ("update_page",json!({"page_id":id,"expected_revision":expected}))
+                }else{
+                    let mut input=destination.resolve(&client).await?;
+                    input["title"]=json!(name);
+                    ("create_page",input)
+                };
+                submission.submit(&client,op,input,Some(package)).await
+            }
+            Restore{connection,submission,page,revision,expected_revision}=>{
+                submission.submit(&connection.connect()?,"restore_revision",json!({"page_id":page,"revision":revision,"expected_revision":expected_revision}),None).await
+            }
+            Status{connection,submission}=>connection.connect()?.call("get_submission",json!({"submission_id":submission})).await,
+            Receipt{connection,operation}=>connection.connect()?.call("get_operation",json!({"operation_id":operation})).await,
+            Folder(self::Folder::Create{connection,destination,name,operation_id})=>{
+                let client=connection.connect()?;
+                let mut input=destination.resolve(&client).await?;
+                input["title"]=json!(name);
+                write(&client,"create_folder",operation_id,input,None).await
+            }
+        }
+    }
+}
+
+pub async fn run(command: Command) -> i32 {
+    let json = command.json();
+    match command.perform().await {
+        Ok(result) => {
+            if json {
+                println!("{result}")
+            } else {
+                if result["status"].is_string() {
+                    println!("{}", contracts::summary(&result))
+                }
+                println!("{result:#}");
+            }
+            0
+        }
+        Err(e) => {
+            if json {
+                eprintln!(
+                    "{}",
+                    json!({"error":{"code":e.code,"message":e.message,"retryable":e.retryable}})
+                )
+            } else {
+                eprintln!("{e}")
+            }
+            if e.code == "uncertain_outcome" {
+                return 6;
+            }
+            match e.status.as_u16() {
+                400 | 413 | 415 => 2,
+                401 | 403 | 404 => 3,
+                409 => 4,
+                _ => 5,
+            }
+        }
+    }
+}

@@ -4,7 +4,8 @@ export type Session = {
   administrator: boolean
   multi_user: boolean
   csrf_token: string
-  project_id: string
+  project_id: string | null
+  microsoft?: {source:string|null,observed_at:string|null,valid_until:string|null} | null
   public_links: boolean
   index_text: boolean
   allow_empty_trash: boolean
@@ -64,6 +65,7 @@ async function request<T>(path: string, method: string, body?: object, signal?: 
 
 export const get = <T>(path: string, signal?: AbortSignal) => request<T>(path, 'GET', undefined, signal)
 export const post = <T = unknown>(path: string, data: object = {}) => request<T>(path, 'POST', data)
+export const put = <T = unknown>(path: string, data: object) => request<T>(path, 'PUT', data)
 export const signOut = () => request<void>('/session', 'DELETE')
 export const upload = (id: string, bytes: Blob) => request('/uploads/' + id + '/bytes', 'PUT', bytes)
 

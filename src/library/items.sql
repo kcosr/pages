@@ -1,0 +1,109 @@
+-- All candidate sources return (id, tier, at). The source is an internal SQL
+-- constant. No request fields are interpolated. A candidate is not a result.
+WITH RECURSIVE
+subjects AS MATERIALIZED (SELECT id FROM effective_principals($1)),
+roots AS MATERIALIZED (
+    SELECT p.id, p.name,
+           CASE WHEN p.owner_id=$1 THEN 4 ELSE coalesce(m.rank,0) END AS rank
+    FROM projects p CROSS JOIN site cfg
+    LEFT JOIN (
+        SELECT project_id, max(CASE role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END) AS rank
+        FROM project_members JOIN subjects ON principal_id=subjects.id
+        GROUP BY project_id
+    ) m ON m.project_id=p.id AND cfg.multi_user
+    WHERE p.suspended_at IS NULL AND (cfg.multi_user OR (NOT p.shared AND p.owner_id=$1))
+      AND ($2::uuid[] IS NULL OR p.id=ANY($2))
+      AND EXISTS (SELECT FROM subjects WHERE id=$1)
+),
+direct AS MATERIALIZED (
+    SELECT item_id, max(CASE role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END) AS rank
+    FROM item_grants JOIN subjects ON principal_id=subjects.id
+    WHERE (SELECT multi_user FROM site)
+    GROUP BY item_id
+),
+candidates(id,tier,at) AS (
+    /* source */
+),
+live AS MATERIALIZED (
+    SELECT i.id, i.project_id, i.parent_id, i.title_key, c.tier, c.at, h.live_no, r.rank AS base
+    FROM candidates c JOIN items i ON i.id=c.id JOIN roots r ON r.id=i.project_id
+    LEFT JOIN page_heads h ON h.page_id=i.id
+    WHERE i.listed AND i.trash_id IS NULL
+      AND (r.rank>0 OR EXISTS(SELECT FROM direct))
+      AND (i.kind='folder' OR (h.live_no IS NOT NULL AND NOT EXISTS (
+          SELECT FROM publications n JOIN submissions s ON s.id=n.submission_id
+          JOIN withdrawals w ON w.package_id=s.package_id
+          WHERE n.page_id=i.id AND n.revision_no=h.live_no
+      )))
+),
+-- Siblings have the same inherited grants. Walk each distinct parent only
+-- once, rejecting broken, trashed and cyclic paths. UNION terminates a cycle.
+ancestors (container,id,parent_id) AS (
+    SELECT p.id,p.id,p.parent_id
+    FROM (SELECT DISTINCT parent_id FROM live WHERE parent_id IS NOT NULL) l
+    JOIN LATERAL (
+        SELECT id,parent_id FROM items WHERE id=l.parent_id AND listed AND trash_id IS NULL OFFSET 0
+    ) p ON true
+    UNION
+    SELECT a.container,i.id,i.parent_id FROM ancestors a
+    JOIN LATERAL (
+        SELECT id,parent_id FROM items WHERE id=a.parent_id AND listed AND trash_id IS NULL OFFSET 0
+    ) i ON true
+),
+grants AS (
+    SELECT a.container,max(d.rank) AS rank
+    FROM ancestors a LEFT JOIN direct d ON d.item_id=a.id
+    GROUP BY a.container
+    HAVING bool_or(a.parent_id IS NULL)
+       AND ($4::uuid IS NULL OR bool_or(a.id=$4))
+),
+authorized AS (
+    SELECT l.*, greatest(l.base,g.rank,d.rank) AS rank,
+           greatest(l.base,g.rank) AS parent_rank
+    FROM live l LEFT JOIN grants g ON g.container=l.parent_id
+    LEFT JOIN direct d ON d.item_id=l.id
+    WHERE ((l.parent_id IS NULL AND $4 IS NULL) OR g.container IS NOT NULL)
+      AND greatest(l.base,g.rank,d.rank)>0
+),
+scored AS (
+    SELECT a.*, CASE WHEN tier=5 THEN -round(similarity(title_key,$3::text)*1000000)::int
+                     ELSE 0 END AS score
+    FROM authorized a
+),
+selected AS MATERIALIZED (
+    SELECT * FROM scored
+    WHERE $9::uuid IS NULL
+       OR (at IS NOT NULL AND (at,id)<($10::timestamptz,$9))
+       OR (at IS NULL AND (tier,score,title_key,id)>($6::int,$7::int,$8::text,$9))
+    ORDER BY at DESC, CASE WHEN at IS NOT NULL THEN id END DESC, tier, score, title_key, id
+    LIMIT $5
+),
+-- Build and redact the path and optional excerpt only for this result page.
+paths(target,id,parent_id,path) AS (
+    SELECT id,id,parent_id,'[]'::jsonb FROM selected
+    UNION ALL
+    SELECT p.target,f.id,f.parent_id,jsonb_build_array(jsonb_build_object(
+        'id',f.id,'kind','folder','title',f.title)) || p.path
+    FROM paths p JOIN LATERAL (
+        SELECT id,parent_id,title FROM items WHERE id=p.parent_id OFFSET 0
+    ) f ON true
+),
+allowed_paths AS (
+    SELECT DISTINCT ON (p.target) p.target,
+        CASE WHEN s.base>0 THEN jsonb_build_array(jsonb_build_object(
+            'id',r.id,'title',r.name,'kind','project')) ELSE '[]'::jsonb END || p.path AS path
+    FROM paths p JOIN selected s ON s.id=p.target
+    JOIN roots r ON r.id=s.project_id
+    WHERE (s.base>0 AND p.parent_id IS NULL) OR EXISTS(SELECT FROM direct WHERE item_id=p.id)
+    ORDER BY p.target,jsonb_array_length(p.path) DESC
+)
+SELECT s.id, s.tier, s.score, s.title_key, s.at, s.rank, s.parent_rank,
+       i.kind::text AS kind, i.title, i.version, i.changed_at,
+       CASE WHEN s.base>0 THEN s.project_id END AS project_id,
+       CASE WHEN s.parent_rank>0 THEN s.parent_id END AS parent_id,
+       s.live_no, ap.path,
+       CASE WHEN s.tier=6 THEN left(ts_headline('simple',body,plainto_tsquery('simple',$3),
+           'MaxWords=24, MinWords=8, StartSel="", StopSel=""'),320) END AS excerpt
+FROM selected s JOIN items i ON i.id=s.id JOIN allowed_paths ap ON ap.target=s.id
+LEFT JOIN page_text t ON s.tier=6 AND t.page_id=s.id AND t.revision_no=s.live_no
+ORDER BY s.at DESC, CASE WHEN s.at IS NOT NULL THEN s.id END DESC, s.tier, s.score, s.title_key, s.id

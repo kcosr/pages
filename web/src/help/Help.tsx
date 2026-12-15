@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { BookOpen, ArrowLeft, Search, ZoomIn } from 'lucide-react'
 import { Dialog } from '../app/ui'
 
+const fontLicense = import.meta.glob<string>('../../node_modules/@fontsource-variable/inter/LICENSE',{eager:true,query:'?raw',import:'default'})
 const files = import.meta.glob<string>('../../../docs/guide/*.md', {eager: true, query: '?raw', import: 'default'})
 const images = import.meta.glob<string>('../../../docs/guide/images/**/*.{png,webp,jpg,svg}', {eager: true, query: '?url', import: 'default'})
 const articles = Object.entries(files).map(([path, text]) => ({
@@ -21,7 +22,7 @@ export default function Help() {
       <a href="/help" className="inline"><BookOpen />User guide</a>
     </div>
     <div className="scroll"><div className="sheet guide">
-      {article ? <>
+      {!article && location.pathname.split("/")[2] ? <><h1>Article not found</h1><a href="/help">Browse all articles</a></> : article ? <>
         <a href="/help" className="inline"><ArrowLeft />All articles</a>
         <Markdown remarkPlugins={[remarkGfm]} components={{
           a: ({href, children}) => {
@@ -43,6 +44,7 @@ export default function Help() {
         <label className="filter"><Search /><input type="search" aria-label="Find a task" placeholder="Find a task" value={q} onChange={e => setQuery(e.target.value)} /></label>
         {articles.filter(a => a.text.toLowerCase().includes(q.trim().toLowerCase())).map(a => <a className="guide-link" href={'/help/'+a.id} key={a.id}>{a.title}</a>)}
         {q && !articles.some(a => a.text.toLowerCase().includes(q.trim().toLowerCase())) && <p>No matching articles.</p>}
+        <details className="block"><summary>Inter font license</summary><pre>{Object.values(fontLicense).join('')}</pre></details>
       </>}
     </div></div>
     {zoom && <Dialog large title={zoom.alt} close={() => setZoom(undefined)}><div className="zoom"><img src={zoom.src} alt={zoom.alt}/></div></Dialog>}

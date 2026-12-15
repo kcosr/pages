@@ -34,6 +34,7 @@ CREATE TABLE view_tickets (
     session_kind credential_kind NOT NULL DEFAULT 'session' CHECK (session_kind = 'session'),
     link_id uuid,
     link_restricted boolean,
+    history boolean NOT NULL DEFAULT false CHECK (NOT history OR (link_id IS NULL AND revision_no IS NOT NULL)),
     issued_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL,
     FOREIGN KEY (page_id, revision_no) REFERENCES publications (page_id, revision_no),
@@ -114,6 +115,14 @@ CREATE TABLE receipts (
 );
 CREATE INDEX receipt_targets ON receipts (item_id) WHERE item_id IS NOT NULL;
 
+-- Only the database owner can bind an independently provisioned recovery key.
+CREATE TABLE recovery_operators (
+    user_id uuid PRIMARY KEY REFERENCES users,
+    token_hash hash32 NOT NULL UNIQUE,
+    security_version bigint NOT NULL,
+    disabled_at timestamptz
+);
+
 CREATE TABLE recovery_requests (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     project_id uuid NOT NULL REFERENCES projects,
@@ -124,6 +133,10 @@ CREATE TABLE recovery_requests (
     reason text NOT NULL CHECK (length(btrim(reason)) BETWEEN 1 AND 2000),
     "authorization" text,
     owner_version bigint NOT NULL,
+    owner_security_version bigint NOT NULL,
+    new_owner_version bigint NOT NULL,
+    new_owner_security_version bigint NOT NULL,
+    requester_security_version bigint NOT NULL,
     access_version bigint NOT NULL,
     tree_version bigint NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),

@@ -8,29 +8,46 @@ type Ticket = {ticket: string, url: string, revision: number|null, title: string
 
 // The URL stays unchanged when an existing grant is renewed. Layout changes
 // never replace the document or touch its sandboxed browsing context.
-export function Frame({target, onGrant, signIn}: {
-  target: Target, onGrant?: (grant: Ticket) => void, signIn?: () => void
+export function Frame({target, onGrant, signIn,head}: {
+  target: Target, head?:number|null,onGrant?: (grant: Ticket) => void, signIn?: () => void
 }) {
   const [ticket, setTicket] = useState<Ticket>()
   const [error, setError] = useState<unknown>()
   const [attempt, setAttempt] = useState(0)
+  const [outdated, setOutdated] = useState(false)
   const callbacks = useRef({onGrant, signIn})
   callbacks.current = {onGrant, signIn}
   const key = JSON.stringify(target)
   useEffect(() => {
     let stopped = false
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout>, deadline: ReturnType<typeof setTimeout>
+    setOutdated(false)
     setError(undefined)
     setTicket(undefined)
     function keepAlive(grant: Ticket) {
+      function expire() {
+        if (stopped) return
+        stopped=true
+        clearTimeout(timer)
+        clearTimeout(deadline)
+        setTicket(undefined)
+        setOutdated(false)
+        setError(new Error('Access expired or the page changed. Reload to check access.'))
+      }
+      clearTimeout(deadline)
       const remaining = Date.parse(grant.expires_at) - Date.now()
+      if (!Number.isFinite(remaining) || remaining<=0) return expire()
+      // Keep a separate deadline in case the renewal request never completes.
+      deadline = setTimeout(expire, remaining)
       timer = setTimeout(() => {
         post<Ticket>('/views/renew', {ticket: grant.ticket}).then(updated => {
           if (!stopped) keepAlive(updated)
-        }).catch(() => {
-          if (!stopped) setError(new Error('Access expired or the page changed. Reload to check access.'))
+        }).catch(error => {
+          if (stopped) return
+          if (error instanceof Failure && error.status===409 && error.code==='revision_changed') setOutdated(true)
+          else expire()
         })
-      }, Math.max(5000, remaining * 0.7))
+      }, Math.max(500, remaining * 0.7))
     }
     post<Ticket>('secret' in target ? '/links/redeem' : '/views', target).then(grant => {
       if (stopped) return
@@ -44,11 +61,16 @@ export function Frame({target, onGrant, signIn}: {
       if (error instanceof Failure && error.status === 401 && callbacks.current.signIn) callbacks.current.signIn()
       else setError(error)
     })
-    return () => {stopped = true; clearTimeout(timer)}
+    return () => {stopped = true; clearTimeout(timer); clearTimeout(deadline)}
   }, [key, attempt])
+  const changed=!!ticket?.revision && !!head && head>ticket.revision
   return <section className="frame">
     {!ticket && !error && <Busy>Opening page…</Busy>}
     <ErrorNotice error={error} retry={() => setAttempt(n => n+1)}/>
+    {(changed || outdated) && <div className="row version-banner">
+      <span className="grow">A new revision is available.{outdated && ' This view will expire soon.'}</span>
+      <button type="button" onClick={()=>setAttempt(n=>n+1)}>{outdated?'Open latest':'Reload'}</button>
+    </div>}
     {ticket && <iframe title={ticket.title} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer" src={ticket.url} />}
   </section>
 }
@@ -58,7 +80,10 @@ export function Frame({target, onGrant, signIn}: {
 export function LinkReader({session, accept, secret}: {session: Session|null, accept: (value: Session) => void, secret: string}) {
   const [needsLogin, setNeedsLogin] = useState(false)
   if (!secret) return <main className="sheet"><h1>Link unavailable</h1><p>Open the original link to try again.</p></main>
-  if (needsLogin && !session) return <SignIn restricted accept={accept} />
+  if (needsLogin && !session) return <SignIn restricted accept={accept} saveLink={()=>{
+    try {sessionStorage.setItem('linkForLogin',JSON.stringify({secret,until:Date.now()+15*60000}))}
+    catch { /* A storage-free login can continue by opening the original link again. */ }
+  }}/>
   return <main className="standalone">
     <Frame key={session?.user_id} target={{secret}} onGrant={ticket => {
       document.title = ticket.title

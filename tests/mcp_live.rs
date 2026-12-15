@@ -1,0 +1,344 @@
+//! Real HTTP client through the two listeners, common operations and PostgreSQL.
+mod cli_support;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use cli_support::{PROJECT, Site};
+use pages::contracts;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+fn rpc(method: &str, params: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":"test","method":method,"params":params})
+}
+
+#[tokio::test]
+async fn authenticated_transport_and_scope_filtering() {
+    let site = Site::new().await;
+    let init = rpc(
+        "initialize",
+        json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"pages-test","version":"1"}}),
+    );
+    let r = site
+        .client
+        .post(format!("{}/mcp", site.public))
+        .header("Accept", "application/json, text/event-stream")
+        .bearer_auth(&site.direct)
+        .json(&init)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.headers().get("mcp-session-id").is_none());
+    assert_eq!(
+        r.json::<Value>().await.unwrap()["result"]["protocolVersion"],
+        "2025-11-25"
+    );
+    let notice = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    assert_eq!(
+        site.rpc(&site.public, &site.direct, notice)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    let list = rpc("tools/list", json!({}));
+    let ping = rpc("ping", json!({}));
+    assert_eq!(
+        site.rpc(&site.public, &site.direct, ping)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["result"],
+        json!({})
+    );
+    let response = site
+        .rpc(&site.public, &site.reader, list.clone())
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let visible = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(visible.len(), 4);
+    assert!(
+        visible
+            .iter()
+            .all(|t| t["annotations"]["readOnlyHint"] == true)
+    );
+    for (origin, bearer) in [
+        (&site.public, &site.first),
+        (&site.managed, &site.direct),
+        (&site.public, &site.discovery),
+    ] {
+        assert_eq!(
+            site.rpc(origin, bearer, list.clone())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    let inspect = site
+        .rpc(&site.managed, &site.discovery, list.clone())
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let definitions = inspect["result"]["tools"].as_array().unwrap();
+    assert_eq!(definitions.len(), contracts::tools().len());
+    for definition in definitions {
+        let name = definition["name"].as_str().unwrap();
+        let desc = contracts::tool(name).unwrap();
+        assert_eq!(definition["inputSchema"], desc.input_schema);
+        assert_eq!(definition["outputSchema"], desc.output_schema);
+        assert_eq!(definition["annotations"]["readOnlyHint"], !desc.write);
+        let call = rpc("tools/call", json!({"name":name,"arguments":{}}));
+        let denied = site
+            .rpc(&site.managed, &site.discovery, call)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(denied["result"]["isError"], true, "{name}");
+        assert_eq!(
+            denied["result"]["structuredContent"]["error"]["code"],
+            "forbidden"
+        );
+    }
+    for name in ["publish", "create_page", "delete_page", "move", "share"] {
+        let guess = rpc("tools/call", json!({"name":name}));
+        let response = site
+            .rpc(&site.public, &site.reader, guess)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(response["error"]["code"], -32602);
+    }
+    let invalid = rpc(
+        "tools/call",
+        json!({"name":"list_projects","arguments":{"caller":"another-user"}}),
+    );
+    assert_eq!(
+        site.rpc(&site.public, &site.direct, invalid)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["result"]["isError"],
+        true
+    );
+    assert_eq!(
+        site.rpc(&site.public, &site.direct, list.clone())
+            .header("origin", "https://invalid.example")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        site.rpc(&site.public, &site.direct, list.clone())
+            .header("cookie", "x=y")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        site.client
+            .get(format!("{}/mcp", site.public))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        405
+    );
+    assert_eq!(
+        site.client
+            .post(format!("{}/mcp", site.public))
+            .header("accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2026-07-28")
+            .bearer_auth(&site.direct)
+            .json(&list)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    sqlx::query("UPDATE site SET direct_agents=false")
+        .execute(&site.pg.owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        site.rpc(&site.public, &site.direct, list)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+}
+
+struct Parity<'a> {
+    site: &'a Site,
+    exercised: BTreeSet<&'static str>,
+}
+impl Parity<'_> {
+    async fn exercise(&mut self, name: &'static str, arg: Value) -> Value {
+        let tool = contracts::tool(name).unwrap();
+        let answer = self.site.mcp(name, arg.clone()).await;
+        assert!(tool.valid_output(&answer), "Response drift in {name}");
+        let mut body = arg.clone();
+        let mut path = tool.path.to_owned();
+        for key in [
+            "page_id",
+            "upload_id",
+            "index",
+            "submission_id",
+            "operation_id",
+        ] {
+            let token = format!("{{{key}}}");
+            if path.contains(&token) {
+                let v = body.as_object_mut().unwrap().remove(key).unwrap();
+                path = path.replace(&token, v.as_str().unwrap_or(&v.to_string()));
+            }
+        }
+        let http = self
+            .site
+            .client
+            .request(
+                tool.method.parse().unwrap(),
+                format!("{}/api/v1{}", self.site.public, path),
+            )
+            .bearer_auth(&self.site.direct);
+        let http = if tool.write {
+            http.json(&body)
+        } else {
+            http.query(&body)
+        };
+        let response = http.send().await.unwrap();
+        assert!(
+            response.status().is_success(),
+            "HTTP {name} failed with {}",
+            response.status()
+        );
+        let rest = response.json::<Value>().await.unwrap();
+        assert_eq!(answer, rest, "MCP and HTTP disagree on {name}");
+        if tool.idempotency == "operation_id" {
+            let operation: Uuid = pages::parse(&arg["operation_id"]).unwrap();
+            let (receipts, events): (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM receipts WHERE operation_id=$1),
+              (SELECT count(*) FROM audit_events WHERE operation_id=$1 AND actor_id=$2)",
+            )
+            .bind(operation)
+            .bind(Uuid::from_u128(1))
+            .fetch_one(&self.site.pg.runtime)
+            .await
+            .unwrap();
+            assert_eq!(receipts, 1, "Receipt count after {name}");
+            assert!(events > 0, "Missing audit event for {name}");
+        }
+        self.exercised.insert(name);
+        answer
+    }
+}
+
+#[tokio::test]
+async fn every_tool_and_its_http_route_agree() {
+    let site = Site::new().await;
+    let mut p = Parity {
+        site: &site,
+        exercised: BTreeSet::new(),
+    };
+    p.exercise("list_projects", json!({"limit":3})).await;
+    let folder = p
+        .exercise(
+            "create_folder",
+            json!({"operation_id":Uuid::new_v4(),"project_id":PROJECT,"title":"Reports"}),
+        )
+        .await;
+    let bytes = b"<title>Atlas</title>";
+    let first=p.exercise("start_upload",json!({"operation_id":Uuid::new_v4(),"project_id":PROJECT,"parent_id":folder["id"],
+        "manifest":[{"path":"index.html","size":bytes.len(),"sha256":hex::encode(pages::digest(bytes))}]})).await;
+    let upload = &first["upload_id"];
+    p.exercise(
+        "put_upload_chunk",
+        json!({"index":0,"upload_id":upload,"data_base64":STANDARD.encode(bytes)}),
+    )
+    .await;
+    p.exercise("get_upload", json!({"upload_id":upload})).await;
+    p.exercise(
+        "seal_upload",
+        json!({"operation_id":Uuid::new_v4(),"upload_id":upload}),
+    )
+    .await;
+    let created = p
+        .exercise(
+            "create_page",
+            json!({"operation_id":Uuid::new_v4(),"project_id":PROJECT,
+        "parent_id":folder["id"],"title":"Visible","upload_id":upload}),
+        )
+        .await;
+    assert_eq!(created["status"], "published");
+    let page = &created["page_id"];
+    p.exercise("list_items", json!({"parent_id":folder["id"]}))
+        .await;
+    p.exercise("search_pages", json!({"q":"Vis","include_text":false}))
+        .await;
+    p.exercise("get_page", json!({"page_id":page})).await;
+    p.exercise("list_revisions", json!({"page_id":page})).await;
+    p.exercise("read_page_files", json!({"page_id":page,"revision":1}))
+        .await;
+    p.exercise(
+        "read_page_files",
+        json!({"page_id":page,"revision":1,"path":"index.html","offset":0,"limit":4}),
+    )
+    .await;
+    let operation = Uuid::new_v4();
+    let pending = p
+        .exercise(
+            "update_page",
+            json!({"page_id":page,"operation_id":operation,"expected_revision":1,
+        "files":[{"path":"index.html","text":"Unreviewed"}]}),
+        )
+        .await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["live_revision"], 1);
+    assert_eq!(
+        p.exercise("get_operation", json!({"operation_id":operation}))
+            .await,
+        pending
+    );
+    p.exercise(
+        "get_submission",
+        json!({"submission_id":pending["submission_id"]}),
+    )
+    .await;
+    let restore = p
+        .exercise(
+            "restore_revision",
+            json!({"operation_id":Uuid::new_v4(),"page_id":page,
+        "expected_revision":1,"revision":1}),
+        )
+        .await;
+    assert_eq!(restore["status"], "pending");
+    assert_eq!(
+        p.exercised,
+        contracts::tools().iter().map(|t| t.name).collect()
+    );
+}

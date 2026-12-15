@@ -112,7 +112,8 @@ BEGIN
           AND NOT EXISTS (SELECT FROM pages.uploads u WHERE u.consumed_by IS NULL
             AND u.expires_at > statement_timestamp()
             AND u.manifest @> jsonb_build_array(jsonb_build_object('sha256', encode(b.digest, 'hex'))))
-        ORDER BY b.created_at, b.digest LIMIT max_rows FOR UPDATE OF b SKIP LOCKED
+        -- Match the writer's digest order, including when two batches overlap.
+        ORDER BY b.digest LIMIT max_rows FOR UPDATE OF b SKIP LOCKED
     ) candidates;
     -- A fresh statement snapshot after locking closes the race with a writer
     -- that committed a manifest while we were selecting candidates.
@@ -203,6 +204,25 @@ BEGIN
     UPDATE pages.projects SET tree_version = tree_version + 1, access_version = access_version + 1
         WHERE id IN (src,dst);
     RETURN cardinality(affected);
+END;
+$$;
+
+CREATE FUNCTION expire_purge_confirmations(max_rows integer) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    removed bigint;
+BEGIN
+    IF max_rows IS NULL OR max_rows NOT BETWEEN 1 AND 1000 THEN
+        RAISE EXCEPTION 'invalid expiration batch size' USING ERRCODE = '22023';
+    END IF;
+    WITH expired AS (
+        SELECT handle_hash FROM pages.purge_confirmations
+        WHERE expires_at <= statement_timestamp()
+        ORDER BY expires_at, handle_hash LIMIT max_rows FOR UPDATE SKIP LOCKED
+    )
+    DELETE FROM pages.purge_confirmations c USING expired WHERE c.handle_hash = expired.handle_hash;
+    GET DIAGNOSTICS removed = ROW_COUNT;
+    RETURN removed;
 END;
 $$;
 
@@ -314,6 +334,7 @@ ALTER FUNCTION collect_blobs(integer) OWNER TO pages_maintenance;
 ALTER FUNCTION active_session(uuid, boolean) OWNER TO pages_maintenance;
 ALTER FUNCTION transfer_subtree(uuid, uuid, uuid, uuid, uuid, bigint, bigint, bigint, bigint, bigint)
     OWNER TO pages_maintenance;
+ALTER FUNCTION expire_purge_confirmations(integer) OWNER TO pages_maintenance;
 ALTER FUNCTION prepare_purge(uuid, uuid, bigint, bytea) OWNER TO pages_maintenance;
 ALTER FUNCTION purge_trash(uuid, uuid, bytea) OWNER TO pages_maintenance;
 REVOKE CREATE ON SCHEMA pages FROM pages_maintenance;
@@ -323,10 +344,10 @@ GRANT EXECUTE ON FUNCTION effective_principals(uuid) TO pages_maintenance;
 SET LOCAL ROLE pages_maintenance;
 REVOKE EXECUTE ON FUNCTION pin_blob(bytea), collect_blobs(integer), active_session(uuid,boolean),
     transfer_subtree(uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,bigint,bigint),
-    prepare_purge(uuid,uuid,bigint,bytea), purge_trash(uuid,uuid,bytea) FROM PUBLIC;
+    expire_purge_confirmations(integer), prepare_purge(uuid,uuid,bigint,bytea), purge_trash(uuid,uuid,bytea) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION pin_blob(bytea), collect_blobs(integer),
     transfer_subtree(uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,bigint,bigint),
-    prepare_purge(uuid,uuid,bigint,bytea), purge_trash(uuid,uuid,bytea) TO pages_runtime;
+    expire_purge_confirmations(integer), prepare_purge(uuid,uuid,bigint,bytea), purge_trash(uuid,uuid,bytea) TO pages_runtime;
 RESET ROLE;
 
 GRANT SELECT ON site, users, credentials, principals, local_members, entra_groups, entra_users,
@@ -343,7 +364,7 @@ GRANT UPDATE (version,project_id,parent_id,changed_at) ON items TO pages_mainten
 GRANT UPDATE (restored_at) ON trash_batches TO pages_maintenance;
 GRANT UPDATE (item_id,submission_id,result) ON receipts TO pages_maintenance;
 GRANT UPDATE (revoked_at) ON share_links TO pages_maintenance;
-GRANT SELECT, INSERT, UPDATE (consumed_at) ON purge_confirmations TO pages_maintenance;
+GRANT SELECT, INSERT, DELETE, UPDATE (consumed_at) ON purge_confirmations TO pages_maintenance;
 GRANT DELETE ON view_tickets, link_recipients, share_links, recent_items, page_text, item_grants,
     uploads, withdrawals, publications, submissions, package_files, packages, page_heads, items,
     trash_batches, blobs TO pages_maintenance;
@@ -360,17 +381,18 @@ GRANT UPDATE (review_new,review_updates,public_links,direct_agents,index_text,in
 GRANT SELECT, INSERT ON principals, users, groups, entra_users, entra_groups, projects, items,
     trash_batches, credentials, page_heads, packages, blobs, package_files, submissions,
     publications, withdrawals, share_links, link_recipients, receipts, audit_events TO pages_runtime;
-GRANT SELECT, INSERT (id,project_id,requested_by,old_owner_id,new_owner_id,kind,reason,
-    "authorization",owner_version,access_version,tree_version,created_at,expires_at)
+GRANT SELECT (id,expires_at), INSERT (id,project_id,requested_by,old_owner_id,new_owner_id,kind,reason,
+    "authorization",owner_version,owner_security_version,new_owner_version,new_owner_security_version,
+    requester_security_version,access_version,tree_version,created_at,expires_at)
     ON recovery_requests TO pages_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON local_members, entra_members, oidc_flows, project_members,
-    item_grants, recent_items, page_text, uploads, upload_chunks TO pages_runtime;
+    item_grants, recent_items, page_text, uploads, upload_chunks, rate_windows TO pages_runtime;
 GRANT SELECT, INSERT, DELETE ON credential_projects, view_tickets TO pages_runtime;
 GRANT UPDATE (expires_at) ON view_tickets TO pages_runtime;
 GRANT UPDATE (version,display_name,disabled_at) ON principals TO pages_runtime;
 GRANT UPDATE (administrator,security_version,local_login,password_hash) ON users TO pages_runtime;
 GRANT UPDATE (version) ON groups TO pages_runtime;
-GRANT UPDATE (admission,blocked_at,directory_version,applied_seq,observation_source,
+GRANT UPDATE (admission,blocked_at,directory_version,applied_seq,sign_in_after_seq,observation_source,
     observed_at,valid_until,groups_complete,next_refresh_at,last_attempt_at,last_error_code,
     refresh_seq,refresh_lease_until) ON entra_users TO pages_runtime;
 GRANT UPDATE (allow_sign_in) ON entra_groups TO pages_runtime;

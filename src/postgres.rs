@@ -10,7 +10,7 @@ use sqlx::{
 use std::time::Duration;
 use uuid::Uuid;
 
-const MIGRATIONS: &[&str] = &[
+const BASELINE: &[&str] = &[
     include_str!("../migrations/001_installation.sql"),
     include_str!("../migrations/002_identity.sql"),
     include_str!("../migrations/003_library.sql"),
@@ -18,8 +18,15 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/005_delivery.sql"),
     include_str!("../migrations/006_authority.sql"),
 ];
-pub const VERSION: i64 = MIGRATIONS.len() as i64;
+// Keep the atomic first installation fixed. Add each released migration after
+// that point here so the minimum accepted ledger never moves with VERSION.
+const UPGRADES: &[&str] = &[];
+pub const VERSION: i64 = (BASELINE.len() + UPGRADES.len()) as i64;
 const CATALOG: &str = include_str!("postgres/catalog.sql");
+
+fn migration_manifest() -> Vec<&'static str> {
+    [BASELINE, UPGRADES].concat()
+}
 
 fn incompatible(reason: &str) -> Error {
     Error::new(503, "database_incompatible", reason)
@@ -112,16 +119,20 @@ async fn check_endpoint(db: &mut PgConnection, owner: bool) -> Result<()> {
     Ok(())
 }
 
-async fn validate_ledger(db: &mut PgConnection, complete: bool) -> Result<usize> {
+async fn validate_ledger(
+    db: &mut PgConnection,
+    migrations: &[&str],
+    complete: bool,
+) -> Result<usize> {
     let rows: Vec<(i64, Vec<u8>, Vec<u8>)> = sqlx::query_as(
         "SELECT version,checksum,catalog_hash FROM pages.installed_schema ORDER BY version LIMIT $1",
-    ).bind(VERSION + 1).fetch_all(&mut *db).await?;
+    ).bind(migrations.len() as i64 + 1).fetch_all(&mut *db).await?;
     if rows.is_empty()
-        || rows.len() > MIGRATIONS.len()
-        || (complete && rows.len() != MIGRATIONS.len())
+        || rows.len() > migrations.len()
+        || (complete && rows.len() != migrations.len())
         || rows
             .iter()
-            .zip(MIGRATIONS)
+            .zip(migrations)
             .enumerate()
             .any(|(index, ((n, checksum, _), sql))| {
                 *n != (index + 1) as i64 || *checksum != Sha256::digest(sql.as_bytes()).to_vec()
@@ -150,6 +161,8 @@ async fn check_invariants(db: &mut PgConnection) -> Result<()> {
          AND NOT has_schema_privilege('pages_runtime','pages','CREATE')
          AND NOT has_schema_privilege('pages_maintenance','pages','CREATE')
          AND NOT has_table_privilege('pages_runtime','pages.schema_migrations','SELECT')
+         AND NOT has_table_privilege('pages_runtime','pages.recovery_operators','SELECT')
+         AND NOT has_table_privilege('pages_runtime','pages.recovery_operators','INSERT')
          AND NOT has_column_privilege('pages_runtime','pages.site','multi_user','UPDATE')
          AND has_column_privilege('pages_runtime','pages.site','review_updates','UPDATE')
          AND EXISTS (SELECT FROM pages.site WHERE singleton AND (multi_user OR (
@@ -175,6 +188,10 @@ async fn check_invariants(db: &mut PgConnection) -> Result<()> {
 }
 
 pub async fn migrate(pool: &PgPool) -> Result<()> {
+    migrate_to(pool, &migration_manifest()).await
+}
+
+async fn migrate_to(pool: &PgPool, migrations: &[&str]) -> Result<()> {
     let mut db = pool.begin().await?;
     check_endpoint(&mut db, true).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(174468923, 1)")
@@ -187,13 +204,13 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
         0
     } else {
         // A partial initial baseline cannot result from this atomic installer.
-        let n = validate_ledger(&mut db, false).await?;
-        if n < 6 {
+        let n = validate_ledger(&mut db, migrations, false).await?;
+        if n < BASELINE.len() {
             return Err(incompatible("Incomplete initial installation"));
         }
         n
     };
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+    for (index, sql) in migrations.iter().enumerate().skip(applied) {
         sqlx::query("SET LOCAL search_path = pages,pg_temp")
             .execute(&mut *db)
             .await?;
@@ -213,19 +230,19 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
         .execute(&mut *db)
         .await?;
     }
-    validate_ledger(&mut db, true).await?;
+    validate_ledger(&mut db, migrations, true).await?;
     check_invariants(&mut db).await?;
     db.commit().await?;
     Ok(())
 }
 
-async fn verify_as(pool: &PgPool, owner: bool) -> Result<()> {
+async fn verify_as(pool: &PgPool, owner: bool, migrations: &[&str]) -> Result<()> {
     let mut db = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *db)
         .await?;
     check_endpoint(&mut db, owner).await?;
-    validate_ledger(&mut db, true).await?;
+    validate_ledger(&mut db, migrations, true).await?;
     check_invariants(&mut db).await?;
     db.commit().await?;
     Ok(())
@@ -233,11 +250,11 @@ async fn verify_as(pool: &PgPool, owner: bool) -> Result<()> {
 
 /// Run at service startup, before accepting connections.
 pub async fn verify(pool: &PgPool) -> Result<()> {
-    verify_as(pool, false).await
+    verify_as(pool, false, &migration_manifest()).await
 }
 
 pub async fn verify_owner(pool: &PgPool) -> Result<()> {
-    verify_as(pool, true).await
+    verify_as(pool, true, &migration_manifest()).await
 }
 
 /// The full catalog is checked at startup. Routine probes never scan user data.
@@ -252,3 +269,9 @@ pub async fn ready(pool: &PgPool) -> bool {
     .await
     .unwrap_or(false)
 }
+
+#[cfg(test)]
+#[path = "../tests/support/postgres.rs"]
+pub(crate) mod fixture;
+#[cfg(test)]
+mod upgrade_test;

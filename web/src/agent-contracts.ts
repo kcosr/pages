@@ -2,67 +2,67 @@
 export interface AgentOperations {
   list_projects: {
     input: { cursor?: string | null; limit?: number | null; }
-    result: { items: Array<{ access_version?: number; allowed_actions?: Array<string>; id: string; kind: "personal" | "shared"; name: string; owner_id?: string; role?: string; tree_version?: number; }>; next_cursor: string | null; }
+    result: { items: Array<{ access_version: number; allowed_actions: Array<string>; id: string; kind: "personal" | "shared"; name: string; owner_id: string; role: string; tree_version: number; }>; next_cursor: string | null; }
   }
   list_items: {
     input: { cursor?: string | null; limit?: number | null; parent_id?: string | null; project_id?: string | null; shared?: boolean | null; }
-    result: { items: Array<{ allowed_actions?: Array<string>; changed_at?: string; excerpt?: string | null; id: string; kind?: string; live_no?: number | null; match_reason?: string; parent_id?: string | null; path?: Array<{ id: string; kind: string; title: string; }>; project_id?: string | null; role?: string; title: string; version?: number; }>; next_cursor: string | null; }
+    result: { items: Array<{ allowed_actions: Array<string>; changed_at: string; excerpt?: string | null; id: string; kind: string; live_no: number | null; match_reason?: string; parent_id: string | null; path: Array<{ id: string; kind: string; title: string; }>; project_id: string | null; role: string; title: string; version: number; }>; next_cursor: string | null; }
   }
   search_pages: {
     input: { cursor?: string | null; folder_id?: string | null; include_text?: boolean | null; kind?: "all" | "folder" | "page" | null; limit?: number | null; project_id?: string | null; q: string; scope?: "library" | "project" | "folder" | null; }
-    result: { items: Array<{ allowed_actions?: Array<string>; changed_at?: string; excerpt?: string | null; id: string; kind?: string; live_no?: number | null; match_reason?: string; parent_id?: string | null; path?: Array<{ id: string; kind: string; title: string; }>; project_id?: string | null; role?: string; title: string; version?: number; }>; next_cursor: string | null; }
+    result: { items: Array<{ allowed_actions: Array<string>; changed_at: string; excerpt?: string | null; id: string; kind: string; live_no: number | null; match_reason?: string; parent_id: string | null; path: Array<{ id: string; kind: string; title: string; }>; project_id: string | null; role: string; title: string; version: number; }>; next_cursor: string | null; }
   }
   get_page: {
     input: { page_id: string; }
-    result: { allowed_actions?: Array<string>; changed_at?: string; excerpt?: string | null; id: string; kind?: string; live_no?: number | null; match_reason?: string; parent_id?: string | null; path?: Array<{ id: string; kind: string; title: string; }>; project_id?: string | null; role?: string; title: string; version?: number; }
+    result: { allowed_actions: Array<string>; changed_at: string; excerpt?: string | null; id: string; kind: string; live_no: number | null; match_reason?: string; parent_id: string | null; path: Array<{ id: string; kind: string; title: string; }>; project_id: string | null; role: string; title: string; version: number; }
   }
   list_revisions: {
     input: { cursor?: string | null; limit?: number | null; page_id: string; }
-    result: { items: Array<{ message?: string | null; published_at?: string; revision?: number; submission_id?: string; withdrawn?: boolean; }>; next_cursor: string | null; }
+    result: { items: Array<{ author: string; manifest_hash: string; message: string | null; published_at: string; publisher: string; restore_revision: number | null; revision: number; submission_id: string; withdrawn: boolean; }>; next_cursor: string | null; }
   }
   read_page_files: {
     input: { limit?: number | null; offset?: number | null; page_id: string; path?: string | null; revision: number; }
-    result: { files: Array<{ media_type: string; path: string; sha256: string; size: number; }>; manifest_hash: string; } | { data_base64: string; media_type?: string; next_offset: number | null; offset: number; path: string; sha256?: string; size?: number; }
+    result: { files: Array<{ media_type: string; path: string; sha256: string; size: number; }>; manifest_hash: string; } | { data_base64: string; media_type: string; next_offset: number | null; offset: number; path: string; sha256: string; size: number; }
   }
   start_upload: {
     input: { manifest: Array<{ path: string; sha256: string; size: number; }>; operation_id: string; parent_id?: string | null; project_id?: string | null; target_page_id?: string | null; }
-    result: { chunk_size?: number; expires_at?: string; manifest_hash?: string | null; received_chunks?: Array<number>; sealed?: boolean; total_bytes?: number; upload_id: string; }
+    result: { chunk_size: number; expires_at: string; manifest_hash: string; project_id?: string | null; received_chunks: Array<number>; sealed: boolean; total_bytes: number; upload_id: string; }
   }
   get_upload: {
     input: { upload_id: string; }
-    result: { chunk_size?: number; expires_at?: string; manifest_hash?: string | null; received_chunks?: Array<number>; sealed?: boolean; total_bytes?: number; upload_id: string; }
+    result: { chunk_size: number; expires_at: string; manifest_hash: string; project_id?: string | null; received_chunks: Array<number>; sealed: boolean; total_bytes: number; upload_id: string; }
   }
   put_upload_chunk: {
     input: { data_base64: string; index: number; upload_id: string; }
-    result: { chunk_size?: number; expires_at?: string; manifest_hash?: string | null; received_chunks?: Array<number>; sealed?: boolean; total_bytes?: number; upload_id: string; }
+    result: { chunk_size: number; expires_at: string; manifest_hash: string; project_id?: string | null; received_chunks: Array<number>; sealed: boolean; total_bytes: number; upload_id: string; }
   }
   seal_upload: {
     input: { operation_id: string; upload_id: string; }
-    result: { chunk_size?: number; expires_at?: string; manifest_hash?: string | null; received_chunks?: Array<number>; sealed?: boolean; total_bytes?: number; upload_id: string; }
+    result: { chunk_size: number; expires_at: string; manifest_hash: string; project_id?: string | null; received_chunks: Array<number>; sealed: boolean; total_bytes: number; upload_id: string; }
   }
   create_page: {
     input: { draft_only?: boolean | null; files?: Array<{ path: string; text: string; } | { data_base64: string; path: string; }>; message?: string | null; operation_id: string; parent_id?: string | null; project_id?: string | null; title: string; upload_id?: string; } & ({ files: NonNullable<Array<{ path: string; text: string; } | { data_base64: string; path: string; }>>; upload_id?: never } | { upload_id: string; files?: never })
-    result: { base_revision?: number | null; live_revision: number | null; manifest_hash?: string; message?: string | null; operation_id: string; page_id: string; published_revision: number | null; review_reason?: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; viewer_url: string | null; warnings?: Array<unknown>; }
+    result: { author?: string; base_revision: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision: number | null; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision: number | null; review_reason: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; }
   }
   update_page: {
     input: { draft_only?: boolean | null; expected_revision: number | null; files?: Array<{ path: string; text: string; } | { data_base64: string; path: string; }>; message?: string | null; operation_id: string; page_id: string; upload_id?: string; } & ({ files: NonNullable<Array<{ path: string; text: string; } | { data_base64: string; path: string; }>>; upload_id?: never } | { upload_id: string; files?: never })
-    result: { base_revision?: number | null; live_revision: number | null; manifest_hash?: string; message?: string | null; operation_id: string; page_id: string; published_revision: number | null; review_reason?: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; viewer_url: string | null; warnings?: Array<unknown>; }
+    result: { author?: string; base_revision: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision: number | null; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision: number | null; review_reason: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; }
   }
   restore_revision: {
     input: { draft_only?: boolean | null; expected_revision: number; message?: string | null; operation_id: string; page_id: string; revision: number; }
-    result: { base_revision?: number | null; live_revision: number | null; manifest_hash?: string; message?: string | null; operation_id: string; page_id: string; published_revision: number | null; review_reason?: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; viewer_url: string | null; warnings?: Array<unknown>; }
+    result: { author?: string; base_revision: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision: number | null; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision: number | null; review_reason: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; }
   }
   get_submission: {
     input: { submission_id: string; }
-    result: { base_revision?: number | null; live_revision?: number | null; manifest_hash?: string; message?: string | null; page_id: string; published_revision?: number | null; review_reason?: string | null; review_url?: string | null; status: string; submission_id: string; viewer_url?: string | null; }
+    result: { author?: string; base_revision?: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision?: number | null; manifest_hash?: string; message?: string | null; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision?: number | null; review_reason?: string | null; review_url?: string | null; status: string; submission_id: string; submitted_at?: string; title?: string; viewer_url?: string | null; withdrawn?: boolean; }
   }
   get_operation: {
     input: { operation_id: string; }
-    result: { base_revision?: number | null; live_revision: number | null; manifest_hash?: string; message?: string | null; operation_id: string; page_id: string; published_revision: number | null; review_reason?: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; viewer_url: string | null; warnings?: Array<unknown>; } | { id: string; kind?: string; parent_id?: string | null; project_id?: string | null; title: string; version?: number; } | { chunk_size?: number; expires_at?: string; manifest_hash?: string | null; received_chunks?: Array<number>; sealed?: boolean; total_bytes?: number; upload_id: string; } | { status: "removed"; }
+    result: { author?: string; base_revision: number | null; can_edit?: boolean; can_review?: boolean; credential?: string; decision_note?: string | null; live_revision: number | null; manifest_hash: string; message?: string | null; operation_id: string; page_id: string; parent_id?: string | null; project_id?: string | null; published_revision: number | null; review_reason: string | null; review_url: string | null; status: "pending" | "published"; submission_id: string; submitted_at?: string; title?: string; upload_id?: string; viewer_url: string | null; warnings: Array<string>; withdrawn?: boolean; } | { id: string; kind: string; parent_id: string | null; project_id: string | null; title: string; version: number; } | { chunk_size: number; expires_at: string; manifest_hash: string; project_id?: string | null; received_chunks: Array<number>; sealed: boolean; total_bytes: number; upload_id: string; } | { status: "removed"; }
   }
   create_folder: {
     input: { operation_id: string; parent_id?: string | null; project_id?: string | null; title: string; }
-    result: { id: string; kind?: string; parent_id?: string | null; project_id?: string | null; title: string; version?: number; }
+    result: { id: string; kind: string; parent_id: string | null; project_id: string | null; title: string; version: number; }
   }
 }
 

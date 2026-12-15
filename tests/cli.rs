@@ -1,0 +1,390 @@
+//! Run the actual CLI as an unprivileged process. Only scoped tokens, no DB config.
+mod cli_support;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use cli_support::{PROJECT, Site};
+use serde_json::Value;
+use std::{fs, path::Path};
+use tempfile::tempdir;
+use tokio::process::Command;
+use uuid::Uuid;
+
+fn command(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pages"));
+    cmd.current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("TOKIO_WORKER_THREADS", "2")
+        .kill_on_drop(true);
+    cmd
+}
+
+async fn run(root: &Path, token: &str, mut cmd: Command, args: &[&str], code: i32) -> Value {
+    let result = cmd.args(args).arg("--json").output().await.unwrap();
+    let out = String::from_utf8(result.stdout).unwrap();
+    let err = String::from_utf8(result.stderr).unwrap();
+    assert!(!out.contains(token) && !err.contains(token));
+    assert_eq!(
+        result.status.code(),
+        Some(code),
+        "{args:?} failed in {root:?}, {err}"
+    );
+    if code == 0 {
+        serde_json::from_str(&out).unwrap()
+    } else {
+        assert!(out.is_empty());
+        serde_json::from_str(err.lines().last().unwrap()).unwrap()
+    }
+}
+
+impl Site {
+    async fn cli(&self, root: &Path, args: &[&str], code: i32) -> Value {
+        let mut cmd = command(root);
+        cmd.env("PAGES_TOKEN", &self.direct)
+            .env("PAGES_URL", &self.public);
+        run(root, &self.direct, cmd, args, code).await
+    }
+}
+
+#[tokio::test]
+async fn user_workflow_covers_catalog_review_and_replay() {
+    let site = Site::new().await;
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let projects = site.cli(root, &["projects"], 0).await;
+    assert_eq!(projects["items"][0]["id"], PROJECT.to_string());
+    let folder = site
+        .cli(root, &["folder", "create", "--name", "Reports"], 0)
+        .await;
+    let id = folder["id"].as_str().unwrap();
+    let sub = site
+        .cli(
+            root,
+            &["folder", "create", "--name", "Annual", "--parent", id],
+            0,
+        )
+        .await;
+    assert_eq!(sub["parent_id"], id);
+    let file = root.join("page.html");
+    fs::write(&file, b"<h1>Findings</h1>").unwrap();
+    let operation = Uuid::new_v4().to_string();
+    let create = [
+        "publish",
+        "page.html",
+        "--name",
+        "Findings",
+        "--folder",
+        "/Reports/Annual",
+        "--operation-id",
+        &operation,
+    ];
+    let result = site.cli(root, &create, 0).await;
+    assert_eq!(result["status"], "published");
+    assert_eq!(result["published_revision"], 1);
+    assert_eq!(site.cli(root, &create, 0).await, result);
+    assert_eq!(
+        site.cli(root, &["receipt", "--operation", &operation], 0)
+            .await,
+        result
+    );
+    let page = result["page_id"].as_str().unwrap();
+    let list = site
+        .cli(root, &["list", "--folder", "reports/annual"], 0)
+        .await;
+    assert_eq!(list["items"][0]["id"], page);
+    let item = site.cli(root, &["get", "--page", page], 0).await;
+    assert_eq!(item["parent_id"], sub["id"]);
+    let search = site
+        .cli(
+            root,
+            &["search", "Findings", "--folder", id, "--kind", "page"],
+            0,
+        )
+        .await;
+    assert_eq!(search["items"][0]["id"], page);
+    let history = site
+        .cli(root, &["history", "--page", page, "--limit", "1"], 0)
+        .await;
+    assert_eq!(history["items"][0]["revision"], 1);
+    let data = site
+        .cli(
+            root,
+            &[
+                "files",
+                "--page",
+                page,
+                "--revision",
+                "1",
+                "--path",
+                "index.html",
+                "--offset",
+                "4",
+                "--limit",
+                "8",
+            ],
+            0,
+        )
+        .await;
+    assert_eq!(data["data_base64"], STANDARD.encode("Findings"));
+    assert_eq!(data["next_offset"], 12);
+    fs::write(&file, b"<h1>Review me</h1>").unwrap();
+    let conflict = site.cli(root, &create, 4).await;
+    assert_eq!(conflict["error"]["code"], "operation_mismatch");
+    let stale = site
+        .cli(
+            root,
+            &[
+                "publish",
+                "page.html",
+                "--page",
+                page,
+                "--expected-revision",
+                "2",
+            ],
+            4,
+        )
+        .await;
+    assert_eq!(stale["error"]["code"], "revision_conflict");
+    let pending = site
+        .cli(
+            root,
+            &[
+                "publish",
+                "page.html",
+                "--page",
+                page,
+                "--expected-revision",
+                "1",
+                "--message",
+                "Check figures",
+            ],
+            0,
+        )
+        .await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["live_revision"], 1);
+    let status = site
+        .cli(
+            root,
+            &[
+                "status",
+                "--submission",
+                pending["submission_id"].as_str().unwrap(),
+            ],
+            0,
+        )
+        .await;
+    assert_eq!(status["status"], "pending");
+    let restore = site
+        .cli(
+            root,
+            &[
+                "restore",
+                "--page",
+                page,
+                "--revision",
+                "1",
+                "--expected-revision",
+                "1",
+            ],
+            0,
+        )
+        .await;
+    assert_eq!(restore["status"], "pending");
+    let draft = site
+        .cli(
+            root,
+            &["publish", "page.html", "--name", "Early", "--draft-only"],
+            0,
+        )
+        .await;
+    assert_eq!(draft["status"], "pending");
+    assert!(draft["live_revision"].is_null());
+    let resubmit = site
+        .cli(
+            root,
+            &[
+                "publish",
+                "page.html",
+                "--page",
+                draft["page_id"].as_str().unwrap(),
+                "--expected-revision",
+                "none",
+            ],
+            0,
+        )
+        .await;
+    assert_eq!(resubmit["status"], "pending");
+}
+
+#[tokio::test]
+async fn streaming_upload_can_be_replayed_but_cannot_be_repurposed() {
+    let mut site = Site::new().await;
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let pkg = root.join("report");
+    fs::create_dir_all(pkg.join("assets")).unwrap();
+    fs::write(
+        pkg.join("index.html"),
+        "<script src='assets/view.js'></script>",
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("assets/view.js"),
+        format!("/*{}*/", "a".repeat(180_000)),
+    )
+    .unwrap();
+    let operation = Uuid::new_v4().to_string();
+    let mut args = [
+        "publish",
+        "report",
+        "--operation-id",
+        &operation,
+        "--name",
+        "Map",
+    ];
+    let result = site.cli(root, &args, 0).await;
+    assert_eq!(result["status"], "published");
+    assert!(result["upload_id"].is_string());
+    assert_eq!(site.cli(root, &args, 0).await, result);
+    assert!(
+        !root
+            .join(format!("state/pages/pending/{operation}.json"))
+            .exists()
+    );
+    sqlx::query(
+        "UPDATE credentials SET revoked_at=now(),revocation_reason='rotation' WHERE secret_hash=$1",
+    )
+    .bind(pages::digest(site.direct.as_bytes()))
+    .execute(&site.pg.runtime)
+    .await
+    .unwrap();
+    site.direct = cli_support::credential(
+        &site.pg.runtime,
+        1,
+        "direct",
+        &["browse", "submit", "source"],
+    )
+    .await;
+    assert_eq!(site.cli(root, &args, 0).await, result);
+    let manifest = site
+        .cli(
+            root,
+            &[
+                "files",
+                "--page",
+                result["page_id"].as_str().unwrap(),
+                "--revision",
+                "1",
+            ],
+            0,
+        )
+        .await;
+    assert_eq!(manifest["manifest_hash"], result["manifest_hash"]);
+    assert_eq!(manifest["files"][0]["size"], 180004);
+    args[5] = "Different title";
+    let mismatch = site.cli(root, &args, 4).await;
+    assert_eq!(mismatch["error"]["code"], "operation_mismatch");
+    args[5] = "Map";
+    fs::write(pkg.join("index.html"), "<h1>Changed</h1>").unwrap();
+    let changed = site.cli(root, &args, 4).await;
+    assert_eq!(changed["error"]["code"], "operation_mismatch");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM uploads")
+        .fetch_one(&site.pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn direct_profile_protects_tokens_and_rejects_insecure_origins() {
+    use std::os::unix::fs::PermissionsExt;
+    let site = Site::new().await;
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let key = root.join("token");
+    fs::write(&key, &site.reader).unwrap();
+    fs::write(
+        root.join("client.toml"),
+        format!(
+            "via = \"direct\"\nurl = {:?}\ntoken_file = \"token\"\n",
+            site.public
+        ),
+    )
+    .unwrap();
+    let call = |code| {
+        run(
+            root,
+            &site.reader,
+            command(root),
+            &["projects", "--profile", "client.toml"],
+            code,
+        )
+    };
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = call(2).await;
+    assert_eq!(refused["error"]["code"], "invalid_request");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(call(0).await["items"][0]["id"], PROJECT.to_string());
+    for origin in [
+        "http://example.invalid",
+        "https://example.invalid/mcp",
+        "https://token@example.invalid",
+    ] {
+        let returned = run(
+            root,
+            &site.reader,
+            command(root),
+            &["projects", "--url", origin, "--token-file", "token"],
+            2,
+        )
+        .await;
+        assert_eq!(returned["error"]["code"], "invalid_request");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_validation_rejects_accidental_inclusions_before_any_network_write() {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let path = root.join("pkg");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("index.html"), "<h1>Report</h1>").unwrap();
+    let check = || async {
+        let mut cmd = command(root);
+        cmd.env("PAGES_TOKEN", "token123")
+            .env("PAGES_URL", "http://127.0.0.1:1");
+        let err = run(
+            root,
+            "token123",
+            cmd,
+            &[
+                "publish",
+                "pkg",
+                "--name",
+                "Rejected",
+                "--project",
+                &PROJECT.to_string(),
+            ],
+            2,
+        )
+        .await;
+        assert!(!root.join("state").exists());
+        assert_eq!(err["error"]["code"], "invalid_request");
+    };
+    for file in [".env", "token.json", "bad%20path.js", "a.exe"] {
+        fs::write(path.join(file), "secret").unwrap();
+        check().await;
+        fs::remove_file(path.join(file)).unwrap();
+    }
+    std::os::unix::fs::symlink(path.join("index.html"), path.join("link.html")).unwrap();
+    check().await;
+    fs::remove_file(path.join("link.html")).unwrap();
+    fs::File::create(path.join("huge.png"))
+        .unwrap()
+        .set_len(10 * 1024 * 1024 + 1)
+        .unwrap();
+    check().await;
+}

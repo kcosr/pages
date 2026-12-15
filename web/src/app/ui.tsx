@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useId, type ReactNode, type ButtonHTMLAttributes } from 'react'
 import { CircleAlert, Check, X, Copy, ChevronDown, CircleHelp } from 'lucide-react'
-import { Failure, get, microsoftStart, type List } from './api'
+import { Failure, get, microsoftStart, signOut, type List } from './api'
 
 export function IconButton({label, children, ...props}: ButtonHTMLAttributes<HTMLButtonElement> & {label: string}) {
   return <button type="button" className="icon" aria-label={label} title={label} {...props}>{children}</button>
@@ -10,12 +10,25 @@ export function HelpLink({article}: {article: string}) {
   return <a className="inline help-link" target="_blank" rel="noreferrer" href={'/help/' + article} title="Open guide in another tab"><CircleHelp />Help</a>
 }
 
+function Reauthenticate() {
+  const task=useAction()
+  return <div>
+    <button type="button" className="border" disabled={task.busy} onClick={()=>task.run(async()=>{
+      if (!window.confirm('Sign out now? Unsaved changes will be lost. Sign back in to return to this screen.')) return
+      await signOut()
+      window.dispatchEvent(new Event('pages:expired'))
+    })}>Sign in again</button>
+    {!!task.error && <small>Unable to sign out. Try again.</small>}
+  </div>
+}
+
 export function ErrorNotice({error, retry}: {error: unknown, retry?: () => void}) {
   if (!error) return null
   return <div className="notice error" role="alert"><CircleAlert />
     <div>{error instanceof Error ? error.message : String(error)}
       {error instanceof Failure && error.code === 'microsoft_sign_in_required' &&
         <p><a href={microsoftStart()}>Sign in with Microsoft again</a></p>}
+      {error instanceof Failure && error.status===403 && error.code==='reauthenticate' && <Reauthenticate/>}
       {error instanceof Failure && error.requestId && <small>Request {error.requestId}</small>}
     </div>
     {retry && <button type="button" onClick={retry}>Try again</button>}

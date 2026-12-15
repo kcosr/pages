@@ -12,10 +12,49 @@ async fn migration_and_constraints() {
     assert!(postgres::ready(&pg.runtime).await);
     assert!(postgres::verify(&pg.owner).await.is_err());
     assert!(postgres::migrate(&pg.runtime).await.is_err());
-    sqlx::raw_sql(include_str!("../design/checks.sql"))
+    // Bootstrap assertions include the deliberately owner-only mode change.
+    // Repeat the remaining checks with the actual service grants.
+    let all = include_str!("../design/checks.sql");
+    check_negatives(&pg.owner, all, 35).await;
+    sqlx::query("UPDATE site SET multi_user=true")
         .execute(&pg.owner)
         .await
         .unwrap();
+    let checks = &all[all.find("DO $microsoft$").unwrap()..];
+    check_negatives(
+        &pg.runtime,
+        &format!("BEGIN; SET LOCAL search_path=pages,pg_temp; {checks}"),
+        33,
+    )
+    .await;
+}
+
+async fn check_negatives(pool: &PgPool, script: &str, expected: i32) {
+    // Count actual handler executions including both bounds of every timer loop.
+    let mut connection = pool.acquire().await.unwrap();
+    let counted = script
+        .trim_end()
+        .strip_suffix("ROLLBACK;")
+        .unwrap()
+        .replacen("BEGIN;", "BEGIN; SET LOCAL pages.negative_count='0';", 1)
+        .replace(
+            "THEN NULL;",
+            "THEN PERFORM set_config('pages.negative_count',
+            (current_setting('pages.negative_count')::int+1)::text,true);",
+        );
+    sqlx::raw_sql(&counted)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    let actual: i32 = sqlx::query_scalar("SELECT current_setting('pages.negative_count')::int")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    sqlx::query("ROLLBACK")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(actual, expected);
 }
 
 use sqlx::PgPool;
@@ -59,18 +98,40 @@ async fn runtime_privileges_and_schema_drift() {
     assert!(encrypted);
     let insecure = pg.runtime_url.replace("verify-full", "require");
     assert!(postgres::connect(&insecure).await.is_err());
+    // The HTTP workers share these counters across separate sessions.
+    sqlx::query("INSERT INTO rate_windows VALUES (sha256('login'), now(), 1)")
+        .execute(db)
+        .await
+        .unwrap();
+    let mut first = db.acquire().await.unwrap();
+    sqlx::query("UPDATE rate_windows SET attempts=attempts+1 WHERE bucket=sha256('login')")
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    let attempts: i32 = sqlx::query_scalar(
+        "DELETE FROM rate_windows WHERE bucket=sha256('login') RETURNING attempts",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(attempts, 2);
+    drop(first);
     for denied_sql in [
         "SET ROLE pages_owner",
         "SET ROLE pages_maintenance",
         "CREATE TABLE pages.bad(id int)",
         "SELECT * FROM schema_migrations",
+        "SELECT * FROM recovery_operators",
+        "DELETE FROM recovery_operators",
         "UPDATE site SET multi_user=false",
+        "UPDATE users SET ever_administrator=false",
         "UPDATE package_files SET path='different.html'",
         "DELETE FROM package_files",
         "UPDATE blobs SET bytes='changed'::bytea",
         "DELETE FROM blobs",
         "UPDATE packages SET manifest_hash=sha256('different'::bytea)",
         "UPDATE submissions SET package_id=gen_random_uuid()",
+        "UPDATE submissions SET review_requested_at=now()",
         "UPDATE submissions SET base_no=NULL",
         "UPDATE submissions SET review_reason=NULL",
         "UPDATE publications SET revision_no=42",
@@ -85,6 +146,8 @@ async fn runtime_privileges_and_schema_drift() {
         "UPDATE recovery_requests SET state='applied'",
         "SELECT active_session(gen_random_uuid(),false)",
         "INSERT INTO purge_confirmations DEFAULT VALUES",
+        "DELETE FROM purge_confirmations",
+        "SELECT reason FROM recovery_requests",
     ] {
         denied(db, denied_sql).await;
     }
@@ -187,7 +250,7 @@ async fn editor_transfer_and_confirmed_purge() {
          review_reason,state,replaces_submission_id)
          VALUES ($1,$2,1,$3,1,'editor','working',$4) RETURNING id";
     let mut last = None::<Uuid>;
-    for _ in 0..3 {
+    for edit in 0..3 {
         let draft: Uuid = sqlx::query_scalar(working)
             .bind(id(9))
             .bind(id(11))
@@ -211,14 +274,7 @@ async fn editor_transfer_and_confirmed_purge() {
                 Some("23505")
             );
         }
-        if last.is_none()
-            || count(
-                db,
-                "SELECT count(*) FROM submissions WHERE state='superseded'",
-            )
-            .await
-                < 2
-        {
+        if edit < 2 {
             sqlx::query("UPDATE submissions SET state='superseded',decided_at=now(),decided_by=$1 WHERE id=$2")
                 .bind(id(4)).bind(draft).execute(db).await.unwrap();
         }
@@ -247,6 +303,8 @@ async fn editor_transfer_and_confirmed_purge() {
         .execute(db)
         .await
         .unwrap();
+    assert_eq!(count(db,"SELECT count(*) FROM submissions WHERE review_requested_at IS NOT NULL AND state='rejected'").await,1);
+    assert_eq!(count(db,"SELECT count(*) FROM submissions WHERE review_requested_at IS NOT NULL AND state='superseded'").await,0);
     let prior = trash(db, 6, 9, &[9]).await;
     assert!(transfer(db).await.is_err());
     sqlx::query("UPDATE items SET trash_id=NULL WHERE trash_id=$1")
@@ -361,6 +419,14 @@ async fn editor_transfer_and_confirmed_purge() {
     assert_eq!(count(db, "SELECT count(*) FROM items").await, 4);
     assert_eq!(purge(db, "confirm").await.unwrap(), 2);
     assert!(purge(db, "confirm").await.is_err());
+    assert_eq!(count(db, "SELECT expire_purge_confirmations(100)").await, 0);
+    sqlx::query("UPDATE purge_confirmations SET expires_at=now()-interval '1 minute'")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    assert_eq!(count(db, "SELECT expire_purge_confirmations(1)").await, 1);
+    assert_eq!(count(db, "SELECT expire_purge_confirmations(100)").await, 1);
+    assert_eq!(count(db, "SELECT expire_purge_confirmations(100)").await, 0);
     assert_eq!(count(db, "SELECT count(*) FROM publications").await, 1);
     assert_eq!(count(db, "SELECT count(*) FROM items").await, 2);
     assert_eq!(count(db, "SELECT count(*) FROM audit_events").await, 1);
@@ -383,4 +449,342 @@ async fn editor_transfer_and_confirmed_purge() {
     assert_eq!(count(db, "SELECT count(*) FROM blobs").await, 1);
     assert_eq!(count(db, "SELECT collect_blobs(10)").await, 0);
     postgres::verify(db).await.unwrap();
+}
+
+async fn wait_for_blocked(db: &PgPool, waiter: i32) {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar("SELECT cardinality(pg_blocking_pids($1))>0")
+                .bind(waiter)
+                .fetch_one(db)
+                .await
+                .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_reviews_serialize_at_head() {
+    let pg = Postgres::new().await;
+    seed(&pg).await;
+    let db = &pg.runtime;
+    let draft: Uuid = sqlx::query_scalar(
+        "INSERT INTO submissions
+        (page_id,package_id,base_no,submitted_by,policy_version,review_reason)
+         VALUES ($1,$2,1,$3,1,'policy') RETURNING id",
+    )
+    .bind(id(9))
+    .bind(id(11))
+    .bind(id(5))
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let mut first = db.begin().await.unwrap();
+    let mut second = db.begin().await.unwrap();
+    let locking = "SELECT live_no FROM page_heads WHERE page_id=$1 FOR UPDATE";
+    let before: i64 = sqlx::query_scalar(locking)
+        .bind(id(9))
+        .fetch_one(&mut *first)
+        .await
+        .unwrap();
+    assert_eq!(before, 1);
+    let waiter: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *second)
+        .await
+        .unwrap();
+    let decide = "UPDATE submissions SET state='published', decided_by=$1, decided_at=now()
+        WHERE id=$2 AND state='pending'";
+    let loser = tokio::spawn(async move {
+        let seen: i64 = sqlx::query_scalar(locking)
+            .bind(id(9))
+            .fetch_one(&mut *second)
+            .await
+            .unwrap();
+        let result = sqlx::query(decide)
+            .bind(id(4))
+            .bind(draft)
+            .execute(&mut *second)
+            .await
+            .unwrap();
+        second.commit().await.unwrap();
+        (seen, result.rows_affected())
+    });
+    wait_for_blocked(db, waiter).await;
+    sqlx::query(decide)
+        .bind(id(4))
+        .bind(draft)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO publications(page_id,revision_no,submission_id) VALUES($1,2,$2)")
+        .bind(id(9))
+        .bind(draft)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE page_heads SET live_no=2 WHERE page_id=$1")
+        .bind(id(9))
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE page_text SET revision_no=2 WHERE page_id=$1")
+        .bind(id(9))
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    first.commit().await.unwrap();
+    assert_eq!(loser.await.unwrap(), (2, 0));
+    assert_eq!(
+        count(db, "SELECT count(*) FROM publications WHERE revision_no=2").await,
+        1
+    );
+    // A stale body projection cannot survive even a deferred transaction.
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("UPDATE page_text SET revision_no=1")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(tx.commit().await.is_err());
+    assert_eq!(count(db, "SELECT revision_no FROM page_text").await, 2);
+}
+
+#[tokio::test]
+async fn orphan_collection_respects_claims_and_reinsertion() {
+    let pg = Postgres::new().await;
+    seed(&pg).await;
+    let db = &pg.runtime;
+    let bytes = b"new submission".as_slice();
+    let sha = pages::digest(bytes);
+    sqlx::query(
+        "INSERT INTO blobs(digest,bytes,created_at) VALUES($1,$2,now()-interval '2 hours')",
+    )
+    .bind(&sha)
+    .bind(bytes)
+    .execute(&pg.owner)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO uploads(credential_id,user_id,project_id,manifest,manifest_hash,total_bytes,expires_at)
+        VALUES ($1,$2,$3,$4,$5,14,now()+interval '10 minutes')")
+        .bind(id(5)).bind(id(1)).bind(id(6))
+        .bind(serde_json::json!([{"path":"index.html","size":14,"sha256":hex::encode(&sha)}]))
+        .bind(&sha).execute(db).await.unwrap();
+    assert_eq!(count(db, "SELECT collect_blobs(20)").await, 0);
+    sqlx::query("DELETE FROM uploads")
+        .execute(db)
+        .await
+        .unwrap();
+    let mut submitting = db.begin().await.unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT pin_blob($1)")
+            .bind(&sha)
+            .fetch_one(&mut *submitting)
+            .await
+            .unwrap()
+    );
+    assert_eq!(count(db, "SELECT collect_blobs(20)").await, 0);
+    submitting.rollback().await.unwrap();
+    // Opposite ordering. GC takes its lock first. A competing Submit waits
+    // on the digest, then observes the removal and relinks verified bytes.
+    let mut collector = db.begin().await.unwrap();
+    let removed: i64 = sqlx::query_scalar("SELECT collect_blobs(20)")
+        .fetch_one(&mut *collector)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    let mut writer = db.begin().await.unwrap();
+    let waiter: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+    let claimed = sha.clone();
+    let pin = tokio::spawn(async move {
+        let found: bool = sqlx::query_scalar("SELECT pin_blob($1)")
+            .bind(claimed)
+            .fetch_one(&mut *writer)
+            .await
+            .unwrap();
+        assert!(!found);
+        writer
+    });
+    wait_for_blocked(db, waiter).await;
+    collector.commit().await.unwrap();
+    let mut writer = pin.await.unwrap();
+    sqlx::query("INSERT INTO blobs(digest,bytes) VALUES($1,$2)")
+        .bind(&sha)
+        .bind(bytes)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let package: Uuid = sqlx::query_scalar(
+        "INSERT INTO packages(page_id,manifest_hash)
+        VALUES ($1,$2) RETURNING id",
+    )
+    .bind(id(9))
+    .bind(&sha)
+    .fetch_one(&mut *writer)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO package_files(package_id,path,digest,media_type) VALUES($1,'index.html',$2,'text/html')")
+        .bind(package).bind(&sha).execute(&mut *writer).await.unwrap();
+    sqlx::query("UPDATE packages SET sealed=true WHERE id=$1")
+        .bind(package)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    writer.commit().await.unwrap();
+    sqlx::query("UPDATE blobs SET created_at=now()-interval '2 hours'")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    assert_eq!(count(db, "SELECT collect_blobs(20)").await, 0);
+}
+
+#[tokio::test]
+async fn committed_receipt_survives_missing_reply() {
+    use sqlx::Connection;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let pg = Postgres::new().await;
+    seed(&pg).await;
+    // A private TCP relay forwards opaque TLS records. Drop the first reply to
+    // COMMIT after PostgreSQL sends it, without disturbing transport setup.
+    let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut target = url::Url::parse(&pg.runtime_url).unwrap();
+    let port = target.port().unwrap();
+    target
+        .set_port(Some(relay.local_addr().unwrap().port()))
+        .unwrap();
+    let drop_reply = Arc::new(AtomicBool::new(false));
+    let ready = drop_reply.clone();
+    let relay_task = tokio::spawn(async move {
+        let (mut client, _) = relay.accept().await.unwrap();
+        let mut server = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut cr, mut cw) = client.split();
+        let (mut sr, mut sw) = server.split();
+        let mut buf = [0; 8192];
+        loop {
+            tokio::select! {
+                n=cr.read(&mut buf)=> {
+                    let n=n.unwrap();
+                    assert!(n>0);
+                    sw.write_all(&buf[..n]).await.unwrap();
+                }
+                response=async {
+                    let mut data=[0;8192];
+                    let n=sr.read(&mut data).await.unwrap();
+                    assert!(n>0);
+                    data[..n].to_vec()
+                } => {
+                    if ready.load(Ordering::Acquire) { break; }
+                    cw.write_all(&response).await.unwrap();
+                }
+            }
+        }
+    });
+    let mut connection =
+        sqlx::PgConnection::connect_with(&postgres::options(target.as_str()).unwrap())
+            .await
+            .unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let operation = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO receipts(user_id,credential_id,operation_id,request_hash,action,result)
+        VALUES ($1,$2,$3,sha256('apply'::bytea),'change','{\"status\":\"applied\"}')",
+    )
+    .bind(id(1))
+    .bind(id(4))
+    .bind(operation)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    drop_reply.store(true, Ordering::Release);
+    assert!(tx.commit().await.is_err());
+    relay_task.await.unwrap();
+    let result: String = sqlx::query_scalar(
+        "SELECT result->>'status' FROM receipts
+        WHERE user_id=$1 AND operation_id=$2",
+    )
+    .bind(id(1))
+    .bind(operation)
+    .fetch_one(&pg.runtime)
+    .await
+    .unwrap();
+    assert_eq!(result, "applied");
+}
+
+#[tokio::test]
+async fn db_commands_install_verify_and_require_separate_roles() {
+    let pg = Postgres::empty().await;
+    let command = |action: &str, url: &str, success: bool| {
+        let name = if action == "migrate" {
+            "PAGES_OWNER_DATABASE_URL"
+        } else {
+            "DATABASE_URL"
+        };
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_pages"))
+            .env_clear()
+            .env(name, url)
+            .args(["db", action])
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        let errors = String::from_utf8_lossy(&result.stderr);
+        let address = url::Url::parse(url).unwrap();
+        let password = address.password().unwrap();
+        assert!(!errors.contains(password) && !output.contains(password));
+        assert_eq!(result.status.success(), success, "{output} {errors}");
+        if success {
+            assert!(output.contains(&format!("schema {} verified", postgres::VERSION)));
+        }
+    };
+    command("verify", &pg.runtime_url, false);
+    command("migrate", &pg.runtime_url, false);
+    command("migrate", &pg.owner_url, true);
+    command("verify", &pg.runtime_url, true);
+    command("verify", &pg.owner_url, false);
+    command("migrate", &pg.owner_url, true);
+    assert_eq!(
+        count(&pg.owner, "SELECT count(*) FROM schema_migrations").await,
+        postgres::VERSION
+    );
+
+    let mut unix = url::Url::parse(&pg.runtime_url).unwrap();
+    unix.set_host(Some("localhost")).unwrap();
+    unix.set_query(None);
+    unix.query_pairs_mut()
+        .append_pair("host", pg.cluster.root().to_str().unwrap())
+        .append_pair("sslmode", "disable");
+    command("verify", unix.as_str(), true);
+    let local = postgres::connect(unix.as_str()).await.unwrap();
+    let socket: bool = sqlx::query_scalar("SELECT inet_client_addr() IS NULL")
+        .fetch_one(&local)
+        .await
+        .unwrap();
+    assert!(socket);
+    assert!(
+        postgres::options(
+            "postgresql://pages_runtime@localhost/pages?host=/run/postgresql&sslmode=disable"
+        )
+        .is_ok()
+    );
+    assert!(postgres::options("postgresql://pages_runtime@/pages?host=/run/postgresql").is_err());
+    for unsafe_url in [
+        "postgresql://pages_runtime@localhost/pages?sslmode=disable",
+        "postgresql://pages_runtime@localhost/pages?sslmode=verify-ca",
+        "postgresql://pages_runtime@localhost/pages?host=example.org&sslmode=disable",
+        "postgresql://pages_runtime@localhost/pages?sslmode=verify-full&options=-c%20role%3Dpages_owner",
+    ] {
+        assert!(postgres::options(unsafe_url).is_err());
+    }
 }

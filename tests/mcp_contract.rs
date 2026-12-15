@@ -174,3 +174,55 @@ fn no_implicit_publish_or_human_decisions() {
     body["files"][0]["data_base64"] = json!("AA==");
     assert!(t.validate(&body).is_err());
 }
+
+#[test]
+fn input_limits_match_service_bounds() {
+    let accepted =
+        |name: &str, input: Value| contracts::tool(name).unwrap().validate(&input).is_ok();
+    for n in [0, 1, 100, 101] {
+        assert_eq!(
+            accepted("list_projects", json!({"limit":n})),
+            (1..=100).contains(&n)
+        );
+        assert_eq!(
+            accepted("search_pages", json!({"q":"page","limit":n})),
+            (1..=100).contains(&n)
+        );
+    }
+    let id = Uuid::new_v4();
+    assert!(!accepted("search_pages", json!({"q":""})));
+    assert!(!accepted("get_page", json!({"page_id":"not a UUID"})));
+    assert!(!accepted(
+        "read_page_files",
+        json!({"page_id":id,"path":"","revision":1})
+    ));
+    for n in [0, 1, 180, 181] {
+        assert_eq!(
+            accepted(
+                "create_folder",
+                json!({"operation_id":id,"project_id":id,"title":"a".repeat(n)})
+            ),
+            (1..=180).contains(&n)
+        )
+    }
+    let mut update = json!({"page_id":id,"operation_id":id,"upload_id":id,"expected_revision":0});
+    assert!(!accepted("update_page", update.clone()));
+    update["expected_revision"] = json!(1);
+    update["message"] = json!("x".repeat(2000));
+    assert!(accepted("update_page", update.clone()));
+    update["message"] = json!("x".repeat(2001));
+    assert!(!accepted("update_page", update));
+    assert!(!accepted(
+        "restore_revision",
+        json!({"operation_id":id,"page_id":id,"revision":0,"expected_revision":1})
+    ));
+    for n in [0, 533, 534] {
+        assert_eq!(
+            accepted(
+                "put_upload_chunk",
+                json!({"upload_id":id,"index":n,"data_base64":"YQ=="})
+            ),
+            n <= 533
+        );
+    }
+}

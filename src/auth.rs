@@ -1,0 +1,415 @@
+//! Browser sessions, direct credentials and private Broker ingress.
+use crate::{Actor, App, Error, Result, audit, digest, secret};
+use argon2::{
+    Argon2, PasswordHasher, PasswordVerifier,
+    password_hash::{PasswordHash, SaltString, rand_core::OsRng},
+};
+use axum::http::{HeaderMap, header};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Utc};
+use hmac::{Hmac, Mac};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::Sha256;
+use sqlx::{PgConnection, PgPool};
+use std::sync::LazyLock;
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+const SESSION: &str = "__Host-pages";
+pub const LOGOUT: &str = "__Host-pages=; Max-Age=0; Secure; HttpOnly; SameSite=Lax; Path=/";
+static HASHES: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(4));
+
+fn csrf(raw: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(raw.as_bytes()).expect("valid HMAC key");
+    mac.update(b"pages/csrf/v1");
+    URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+}
+pub fn cookie(headers: &HeaderMap) -> Result<Option<&str>> {
+    let mut val = None;
+    for h in headers.get_all(header::COOKIE) {
+        let cookies = h.to_str().map_err(|_| Error::unauthorized())?;
+        for part in cookies.split(';') {
+            if let Some((name, value)) = part.trim().split_once('=')
+                && name == SESSION
+            {
+                if val.is_some() || value.is_empty() {
+                    return Err(Error::unauthorized());
+                }
+                val = Some(value)
+            }
+        }
+    }
+    Ok(val)
+}
+pub fn origin(app: &App, headers: &HeaderMap, required: bool) -> Result<()> {
+    if headers.get_all(header::ORIGIN).iter().count() > 1 {
+        return Err(Error::forbidden());
+    }
+    match headers.get(header::ORIGIN) {
+        None if !required => Ok(()),
+        Some(origin) if origin == app.config.management_origin.as_str() => Ok(()),
+        _ => Err(Error::forbidden()),
+    }
+}
+pub async fn hash_password(password: &str) -> Result<String> {
+    if !(12..=1024).contains(&password.len()) || password.trim().is_empty() {
+        return Err(Error::bad(
+            "Use a password of at least 12 characters, up to 1024 bytes.",
+        ));
+    }
+    let p = password.to_owned();
+    let permit = HASHES.acquire().await.map_err(|_| Error::unavailable())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Argon2::default()
+            .hash_password(p.as_bytes(), &SaltString::generate(&mut OsRng))
+            .map(|h| h.to_string())
+            .map_err(|_| Error::internal())
+    })
+    .await
+    .map_err(|_| Error::internal())?
+}
+pub async fn check_password(hash: Option<String>, password: String) -> Result<()> {
+    if password.len() > 1024 {
+        return Err(Error::unauthorized());
+    }
+    let permit = HASHES.acquire().await.map_err(|_| Error::unavailable())?;
+    let ok = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if let Some(hash) = hash
+            && let Ok(encoded) = PasswordHash::new(&hash)
+        {
+            return Argon2::default()
+                .verify_password(password.as_bytes(), &encoded)
+                .is_ok();
+        }
+        let _ =
+            Argon2::default().hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng));
+        false
+    })
+    .await
+    .map_err(|_| Error::internal())?;
+    ok.then_some(()).ok_or_else(Error::unauthorized)
+}
+
+pub async fn create_user(
+    db: &mut PgConnection,
+    login: &str,
+    display: &str,
+    verifier: &str,
+    admin: bool,
+) -> Result<Uuid> {
+    if display.trim().is_empty()
+        || display.chars().count() > 200
+        || login.is_empty()
+        || login.len() > 64
+        || !login.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !login
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c))
+    {
+        return Err(Error::bad(
+            "Choose a name and a lowercase login using letters, digits, dots, dashes or underscores.",
+        ));
+    }
+    let user = sqlx::query_scalar(
+        "INSERT INTO principals(kind,display_name) VALUES('user',$1) RETURNING id",
+    )
+    .bind(display.trim())
+    .fetch_one(&mut *db)
+    .await?;
+    sqlx::query(
+        "INSERT INTO users(id,local_login,password_hash,administrator) VALUES($1,$2,$3,$4)",
+    )
+    .bind(user)
+    .bind(login)
+    .bind(verifier)
+    .bind(admin)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("INSERT INTO projects(name,owner_id,shared) VALUES('My pages',$1,false)")
+        .bind(user)
+        .execute(db)
+        .await?;
+    Ok(user)
+}
+
+pub async fn issue_session(db: &mut PgConnection, user: Uuid) -> Result<String> {
+    let raw = secret();
+    let count=sqlx::query("INSERT INTO credentials(user_id,kind,label,secret_hash,csrf_hash,security_version,expires_at)
+      SELECT id,'session','Browser',$2,$3,security_version,now()+interval '8 hours' FROM users
+      WHERE id=$1 AND EXISTS (SELECT FROM effective_principals($1) WHERE id=$1)")
+      .bind(user).bind(digest(raw.as_bytes())).bind(digest(csrf(&raw).as_bytes())).execute(db).await?.rows_affected();
+    if count != 1 {
+        return Err(Error::unauthorized());
+    }
+    Ok(format!(
+        "{SESSION}={raw}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=28800"
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Login {
+    login: String,
+    password: String,
+}
+/// Count attempts atomically across replicas. Keys are purpose-separated and
+/// hashed before storage. Never keep login or link values in rate history.
+pub async fn throttle(
+    pool: &PgPool,
+    purpose: &str,
+    key: &str,
+    max: i32,
+    seconds: i32,
+) -> Result<Vec<u8>> {
+    let bucket = digest(format!("pages/{purpose}/{key}").as_bytes());
+    let accepted=sqlx::query("INSERT INTO rate_windows AS w(bucket,opens_at,attempts)
+        VALUES ($1,statement_timestamp()+$3::int*interval '1 second',1)
+        ON CONFLICT(bucket) DO UPDATE SET
+          attempts=CASE WHEN w.opens_at<=statement_timestamp() THEN 1 ELSE w.attempts+1 END,
+          opens_at=CASE WHEN w.opens_at<=statement_timestamp() THEN excluded.opens_at ELSE w.opens_at END
+        WHERE w.opens_at<=statement_timestamp() OR w.attempts<$2")
+        .bind(&bucket).bind(max).bind(seconds).execute(pool).await?.rows_affected();
+    if accepted == 0 {
+        return Err(Error::new(
+            429,
+            "rate_limited",
+            "Too many attempts. Wait a few minutes before trying again.",
+        ));
+    }
+    Ok(bucket)
+}
+
+pub async fn sign_in(app: &App, headers: &HeaderMap, data: &Value) -> Result<(String, Value)> {
+    origin(app, headers, true)?;
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Error::unauthorized());
+    }
+    let Login { login, password } = crate::parse(data)?;
+    let login = login.trim().to_lowercase();
+    let bucket = throttle(&app.pool, "login", &login, 10, 300).await?;
+    let row = sqlx::query_as::<_, (Uuid, Option<String>)>(
+        "SELECT id,password_hash FROM users WHERE local_login=$1",
+    )
+    .bind(login)
+    .fetch_optional(&app.pool)
+    .await?;
+    check_password(row.as_ref().and_then(|r| r.1.clone()), password).await?;
+    let (user, hash) = row.ok_or_else(Error::unauthorized)?;
+    let mut tx = app.pool.begin().await?;
+    sqlx::query("SELECT singleton FROM site FOR SHARE")
+        .fetch_one(&mut *tx)
+        .await?;
+    let valid = sqlx::query("SELECT id FROM users WHERE id=$1 AND password_hash=$2 FOR SHARE")
+        .bind(user)
+        .bind(hash)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if valid.is_none() {
+        return Err(Error::unauthorized());
+    }
+    if let Some(old) = cookie(headers)? {
+        sqlx::query("UPDATE credentials SET revoked_at=now(),revocation_reason='sign_out' WHERE kind='session' AND secret_hash=$1 AND revoked_at IS NULL")
+          .bind(digest(old.as_bytes())).execute(&mut *tx).await?;
+    }
+    sqlx::query("DELETE FROM rate_windows WHERE bucket=$1")
+        .bind(bucket)
+        .execute(&mut *tx)
+        .await?;
+    let cookie = issue_session(&mut tx, user).await?;
+    let raw = cookie.split_once('=').unwrap().1.split(';').next().unwrap();
+    let result = session_info(&mut tx, user, raw).await?;
+    audit(&mut tx, None, None, "sign_in", &json!({"user_id":user})).await?;
+    tx.commit().await?;
+    Ok((cookie, result))
+}
+
+pub async fn session_info(db: &mut PgConnection, user: Uuid, raw: &str) -> Result<Value> {
+    let mut data:Value=sqlx::query_scalar("SELECT jsonb_build_object('user_id',u.id,'local_login',u.local_login,
+         'administrator',u.administrator,'display_name',p.display_name,'project_id',pr.id,
+         'multi_user',s.multi_user,'index_text',s.index_text,'allow_empty_trash',s.allow_empty_trash,
+         'public_links',s.public_links,'direct_agents',s.direct_agents,'microsoft',(SELECT jsonb_build_object('source',observation_source,'observed_at',observed_at,'valid_until',valid_until) FROM entra_users e WHERE e.user_id=u.id))
+        FROM users u JOIN principals p USING(id) CROSS JOIN site s
+        LEFT JOIN projects pr ON pr.owner_id=u.id AND NOT pr.shared AND pr.suspended_at IS NULL
+        WHERE u.id=$1 AND EXISTS (SELECT FROM effective_principals($1) WHERE id=$1)").bind(user).fetch_one(db).await?;
+    data["csrf_token"] = json!(csrf(raw));
+    Ok(data)
+}
+
+#[derive(sqlx::FromRow)]
+struct Verified {
+    id: Uuid,
+    user_id: Uuid,
+    kind: String,
+    ingress: Option<String>,
+    csrf_hash: Option<Vec<u8>>,
+    scopes: Vec<String>,
+    authenticated_at: DateTime<Utc>,
+    administrator: bool,
+    multi_user: bool,
+    projects: Vec<Uuid>,
+    admitted: bool,
+    login_needed: bool,
+    touch: bool,
+}
+const VERIFY:&str="SELECT c.id,c.user_id,c.kind::text,c.ingress,c.csrf_hash,c.scopes,c.authenticated_at,
+    u.administrator,s.multi_user,ARRAY(SELECT project_id FROM credential_projects WHERE credential_id=c.id ORDER BY project_id) AS projects,
+    EXISTS(SELECT FROM effective_principals(c.user_id) WHERE id=c.user_id) AS admitted,
+    EXISTS(SELECT FROM entra_users e WHERE e.user_id=c.user_id AND e.blocked_at IS NULL
+        AND s.microsoft_enabled AND NOT s.directory_enabled AND e.valid_until<=statement_timestamp()) AS login_needed,
+    (c.last_used_at IS NULL OR c.last_used_at<statement_timestamp()-interval '60 seconds') AS touch
+    FROM credentials c JOIN users u ON u.id=c.user_id CROSS JOIN site s
+    WHERE c.revoked_at IS NULL AND c.security_version=u.security_version AND c.expires_at>statement_timestamp()
+      AND (c.kind<>'session' OR coalesce(c.last_used_at,c.issued_at)>statement_timestamp()-interval '30 minutes')
+      AND (c.ingress IS DISTINCT FROM 'direct' OR s.direct_agents)";
+impl Verified {
+    fn actor(self) -> Result<Actor> {
+        if !self.admitted {
+            if self.login_needed {
+                return Err(Error::new(
+                    403,
+                    "microsoft_sign_in_required",
+                    "Sign in to Pages with Microsoft again.",
+                ));
+            }
+            return Err(Error::unauthorized());
+        }
+        Ok(Actor {
+            user_id: self.user_id,
+            credential_id: self.id,
+            session: self.kind == "session",
+            ingress: self.ingress,
+            admin: self.administrator,
+            multi_user: self.multi_user,
+            scopes: self.scopes,
+            projects: self.projects,
+            discovery: self.kind == "discovery",
+            login_at: self.authenticated_at,
+        })
+    }
+}
+pub async fn authenticate(
+    app: &App,
+    headers: &HeaderMap,
+    write: bool,
+    broker: bool,
+) -> Result<Actor> {
+    let bearer = headers.get(header::AUTHORIZATION);
+    let browser = cookie(headers)?;
+    if headers.get_all(header::AUTHORIZATION).iter().count() > 1
+        || (bearer.is_some() && headers.contains_key(header::COOKIE))
+    {
+        return Err(Error::unauthorized());
+    }
+    let raw = if let Some(b) = bearer {
+        b.to_str()
+            .ok()
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
+            .ok_or_else(Error::unauthorized)?
+    } else {
+        origin(app, headers, write)?;
+        browser.ok_or_else(Error::unauthorized)?
+    };
+    let verified = sqlx::query_as::<_, Verified>(&format!("{VERIFY} AND c.secret_hash=$1"))
+        .bind(digest(raw.as_bytes()))
+        .fetch_optional(&app.pool)
+        .await?
+        .ok_or_else(Error::unauthorized)?;
+    if browser.is_some() {
+        if verified.kind != "session" || broker {
+            return Err(Error::unauthorized());
+        }
+        if write {
+            let supplied = headers.get("x-csrf-token").ok_or_else(Error::forbidden)?;
+            if headers.get_all("x-csrf-token").iter().count() != 1
+                || Some(digest(supplied.as_bytes())) != verified.csrf_hash
+            {
+                return Err(Error::forbidden());
+            }
+        }
+    } else if verified.ingress.as_deref() != Some(if broker { "broker" } else { "direct" })
+        || verified.kind == "session"
+    {
+        return Err(Error::unauthorized());
+    }
+    let touch = verified.touch;
+    let actor = verified.actor().map_err(|mut e| {
+        if e.code == "microsoft_sign_in_required" {
+            e.message = format!(
+                "Sign in to Pages with Microsoft again at {}/auth/microsoft/start",
+                app.config.management_origin
+            );
+        }
+        e
+    })?;
+    if touch {
+        sqlx::query("UPDATE credentials SET last_used_at=statement_timestamp() WHERE id=$1 AND revoked_at IS NULL
+           AND (last_used_at IS NULL OR last_used_at<statement_timestamp()-interval '60 seconds')").bind(actor.credential_id).execute(&app.pool).await?;
+    }
+    Ok(actor)
+}
+pub async fn recheck(db: &mut PgConnection, actor: &Actor) -> Result<()> {
+    let signed = sqlx::query_as::<_, Verified>(&format!("{VERIFY} AND c.id=$1"))
+        .bind(actor.credential_id)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(Error::unauthorized)?
+        .actor()?;
+    if &signed != actor {
+        return Err(Error::unauthorized());
+    }
+    Ok(())
+}
+pub async fn admin(app: &App, headers: &HeaderMap, write: bool) -> Result<Actor> {
+    let actor = authenticate(app, headers, write, false).await?;
+    actor.require_admin()?;
+    actor.require_multi()?;
+    Ok(actor)
+}
+pub async fn invalidate(db: &mut PgConnection, user_id: Uuid, reason: &str) -> Result<()> {
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(user_id)
+        .fetch_one(&mut *db)
+        .await?;
+    sqlx::query(
+        "UPDATE entra_users SET sign_in_after_seq=nextval('observation_seq') WHERE user_id=$1",
+    )
+    .bind(user_id)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("UPDATE users SET security_version=security_version+1 WHERE id=$1")
+        .bind(user_id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("UPDATE credentials SET revoked_at=now(),revocation_reason=$2 WHERE user_id=$1 AND revoked_at IS NULL")
+        .bind(user_id).bind(reason).execute(db).await?;
+    Ok(())
+}
+pub async fn suspend_personal(db: &mut PgConnection, user_id: Uuid) -> Result<()> {
+    if let Some(id)=sqlx::query_scalar::<_,Uuid>("UPDATE projects SET suspended_at=now(),suspension_reason='owner_disabled',
+         access_version=access_version+1 WHERE owner_id=$1 AND NOT shared AND suspended_at IS NULL RETURNING id")
+        .bind(user_id).fetch_optional(&mut *db).await?{
+        sqlx::query("UPDATE share_links SET revoked_at=now() WHERE revoked_at IS NULL AND page_id IN (SELECT id FROM items WHERE project_id=$1)").bind(id).execute(&mut *db).await?;
+        sqlx::query("DELETE FROM view_tickets WHERE page_id IN (SELECT id FROM items WHERE project_id=$1)").bind(id).execute(db).await?;
+    }
+    Ok(())
+}
+pub async fn logout(pool: &PgPool, actor: &Actor) -> Result<()> {
+    actor.require_session()?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT singleton FROM site FOR SHARE")
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(actor.user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE credentials SET revoked_at=now(),revocation_reason='sign_out' WHERE id=$1 AND revoked_at IS NULL")
+        .bind(actor.credential_id).execute(&mut *tx).await?;
+    audit(&mut tx, Some(actor), None, "sign_out", &json!({})).await?;
+    tx.commit().await?;
+    Ok(())
+}

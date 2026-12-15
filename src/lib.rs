@@ -13,11 +13,12 @@ use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Actor {
     pub user_id: Uuid,
     pub credential_id: Uuid,
     pub session: bool,
+    pub ingress: Option<String>,
     pub admin: bool,
     pub multi_user: bool,
     pub scopes: Vec<String>,
@@ -126,5 +127,45 @@ mod tests {
 }
 
 pub mod contracts;
-pub mod shell;
 pub mod postgres;
+pub mod shell;
+
+#[cfg(test)]
+extern crate self as pages;
+pub mod cli;
+pub mod library;
+pub mod publishing;
+
+#[derive(Clone)]
+pub struct App {
+    pub pool: sqlx::PgPool,
+    pub config: std::sync::Arc<Config>,
+    pub microsoft: std::sync::Arc<microsoft::Microsoft>,
+}
+
+impl App {
+    pub fn test(pool: sqlx::PgPool) -> Self {
+        Self::test_config(pool, Config::test())
+    }
+    pub fn test_config(pool: sqlx::PgPool, config: Config) -> Self {
+        Self {
+            pool,
+            config: config.into(),
+            microsoft: Default::default(),
+        }
+    }
+}
+pub mod auth;
+pub mod microsoft;
+
+pub mod account;
+pub mod operations;
+pub mod registry;
+pub mod sharing;
+pub use operations::execute;
+pub mod mcp;
+pub mod operator;
+pub mod people;
+pub mod recovery;
+pub mod server;
+pub mod viewer;

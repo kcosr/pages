@@ -71,6 +71,7 @@ CREATE TABLE submissions (
     policy_version bigint NOT NULL,
     review_reason text CHECK (review_reason IN ('policy','scope','requested','first_pending','editor')),
     state decision NOT NULL DEFAULT 'pending',
+    review_requested_at timestamptz,
     decided_by uuid REFERENCES credentials,
     decided_at timestamptz,
     decision_note text CHECK (length(decision_note) <= 2000),
@@ -93,6 +94,18 @@ CREATE INDEX author_submissions ON submissions (submitted_by, submitted_at DESC)
 -- The runtime role can update only state, decided_by, decided_at and decision_note.
 CREATE FUNCTION decide_once() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.review_requested_at IS NOT NULL OR (NEW.review_reason = 'editor' AND
+            (NEW.state <> 'working' OR NOT EXISTS (
+                SELECT FROM pages.credentials WHERE id = NEW.submitted_by AND kind = 'session'
+            ))) THEN
+            RAISE EXCEPTION 'invalid editor submission' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF OLD.state = 'working' AND NEW.state = 'pending' THEN
+        NEW.review_requested_at := clock_timestamp();
+    END IF;
     IF (OLD.state = 'working' AND NEW.state IN ('pending','superseded'))
         OR (OLD.state = 'pending' AND NEW.state IN ('published','rejected','superseded')) THEN
         RETURN NEW;
@@ -100,7 +113,7 @@ BEGIN
     RAISE EXCEPTION 'invalid submission transition' USING ERRCODE = '23514';
 END;
 $$;
-CREATE TRIGGER terminal_decision BEFORE UPDATE ON submissions
+CREATE TRIGGER terminal_decision BEFORE INSERT OR UPDATE ON submissions
     FOR EACH ROW EXECUTE FUNCTION decide_once();
 
 CREATE TABLE publications (

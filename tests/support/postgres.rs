@@ -153,7 +153,7 @@ impl Cluster {
         .unwrap();
         fs::write(
             root.join("data/pg_hba.conf"),
-            "local all postgres trust\nhostssl all all 127.0.0.1/32 scram-sha-256\n",
+            "local all postgres trust\nlocal pages pages_runtime scram-sha-256\nhostssl all all 127.0.0.1/32 scram-sha-256\n",
         )
         .unwrap();
     }
@@ -242,6 +242,23 @@ impl Drop for Cluster {
 
 impl Postgres {
     pub async fn new() -> Self {
+        let pg = Self::empty().await;
+        if let Err(error) = postgres::migrate(&pg.owner).await {
+            panic!(
+                "Failed migrating private cluster: {error} {}",
+                pg.cluster.log()
+            );
+        }
+        if let Err(error) = postgres::verify(&pg.runtime).await {
+            panic!(
+                "Failed verifying private cluster: {error} {}",
+                pg.cluster.log()
+            );
+        }
+        pg
+    }
+
+    pub async fn empty() -> Self {
         let mut cluster = Cluster::new();
         cluster.start();
         let mut admin = cluster.admin().await;
@@ -266,19 +283,7 @@ impl Postgres {
         let owner_url = cluster.url("pages_owner", &owner_password);
         let runtime_url = cluster.url("pages_runtime", &runtime_password);
         let owner = postgres::connect(&owner_url).await.unwrap();
-        if let Err(error) = postgres::migrate(&owner).await {
-            panic!(
-                "Failed migrating private cluster: {error} {}",
-                cluster.log()
-            );
-        }
         let runtime = postgres::connect(&runtime_url).await.unwrap();
-        if let Err(error) = postgres::verify(&runtime).await {
-            panic!(
-                "Failed verifying private cluster: {error} {}",
-                cluster.log()
-            );
-        }
         Self {
             owner,
             runtime,

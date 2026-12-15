@@ -3,7 +3,7 @@ import { BookOpenText, ArrowRight } from 'lucide-react'
 import { microsoftStart, post, type Session } from './api'
 import { ErrorNotice, HelpLink, useAction, useRead } from './ui'
 
-export default function SignIn({accept, restricted}: {accept: (user: Session) => void, restricted?: boolean}) {
+export default function SignIn({accept, restricted,saveLink}: {accept: (user: Session) => void, restricted?: boolean, saveLink?:()=>void}) {
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
   const action = useAction()
@@ -24,7 +24,7 @@ export default function SignIn({accept, restricted}: {accept: (user: Session) =>
       <ErrorNotice error={error} retry={retry}/>
       {authError && <p role="alert" className="notice error">Microsoft sign-in could not be completed. Try again or ask your administrator for help.</p>}
       {data?.microsoft_enabled && <>
-        <a href={microsoftStart()} className="button border">Sign in with Microsoft</a>
+        <a href={microsoftStart()} onClick={()=>saveLink?.()} className="button border">Sign in with Microsoft</a>
         <div className="or">or use a local account</div>
       </>}
       <label>Username<input autoComplete="username" spellCheck={false} value={login} onChange={e => setLogin(e.target.value)} required /></label>

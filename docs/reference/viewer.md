@@ -1,0 +1,37 @@
+# Viewing published pages and draft previews
+
+Open a published page at `/p/{page_id}`. Share the stable library address with people who already have permission. Use a [view-only link](sharing.md#view-only-links) to give someone access to just the selected page. A link recipient needs no library role. A frame URL contains a short-lived secret and should never be copied into a message, bookmark, log or analytics event.
+
+## Opening a view
+
+The management origin accepts JSON at the following paths under `/api/v1`. Supply the exact management `Origin` and, whenever a session cookie is present, its `X-CSRF-Token`. The endpoints reject agent credentials and use no operation ID.
+
+| Request | Access required |
+| --- | --- |
+| `POST /views` with `page_id` | Viewer or higher on the page. Selects the current revision. |
+| `POST /views` with `page_id` and `revision` | Contributor or higher. Opens that publication in history. |
+| `POST /views` with `submission_id` | An author with Contributor access can preview their working copy or pending submission. A Manager or Owner can also preview pending submissions. |
+| `POST /links/redeem` with `secret` | An active link. A restricted link also requires a signed-in current recipient, including eligible group members. An Anyone link requires the site switch. |
+| `POST /views/renew` with `ticket` | An unexpired ticket and continuing permission. Session-bound tickets require the same browser session. |
+
+Successful responses include `url`, `ticket`, `expires_at` in UTC, `page_id`, `title` and `revision`. The revision is null for previews. Load the URL in a single persistent iframe. Keep controls for review, publication and sharing in the management UI outside that frame.
+
+Pass the secret from `/s#<secret>` only to the redemption endpoint. Remove it from the address bar promptly. A restricted link without a session returns HTTP 401. During sign-in keep the secret only in temporary tab state, separate from return URLs and identity provider requests.
+
+## Lifetimes and revisions
+
+Pages stores the ticket digest and pins one immutable publication or proposal. The lifetime is up to 15 minutes, capped by session, session idle and link expiry as applicable. Asset reads never extend it. Renew the same ticket from the shell before the deadline to preserve scroll position, form inputs and script state.
+
+When a newer publication becomes live, the old live ticket can finish loading its original files until its current deadline. Renewal returns HTTP 409 with `revision_changed`. Offer to reload the new publication. A pinned history view or snapshot link can still renew its chosen revision. Submitting, replacing, discarding or deciding a previewed draft invalidates the corresponding preview.
+
+Each file request checks the ticket and its authorization again. Expiry, logout of a bound session, removal of the required access, link revocation, Trash, project suspension or package withdrawal can stop further reads. Remove a frame that loses permission. A recipient can save any bytes already delivered, and code already loaded can continue running.
+
+## Content origin
+
+Serve `GET` and `HEAD /v/{ticket}/{path}` on a dedicated HTTPS content host. Keep management cookies host-only. The content listener rejects cookies and authorization headers. Redact the entire asset path at proxies and disable response caching. A ticket is transferable while active and provides access to every file in its selected package. The service never exposes a general blob lookup.
+
+Content responses specify the server-selected media type, `nosniff`, `private, no-store` and `no-referrer`. CSP restricts embedding to the management origin and applies `sandbox allow-scripts allow-forms` even on a direct document load. The shell applies the matching iframe sandbox. Scripts run under an opaque origin. Ticketed assets allow credential-free CORS so local JavaScript modules, bundled JSON and fonts work.
+
+Use relative URLs inside a [static package](packages.md). Inline scripts and styles are supported. Fetches, external script files, stylesheets, images, media and fonts are limited to the ticket's URL prefix, with an extra `data:` allowance for images. Handle form events locally with `preventDefault()`. CSP blocks outbound form submissions, workers, objects, embedded frames and base URL changes. Avoid browser storage, downloads, popups, native dialogs and dynamic code compilation.
+
+Review source before opening interactive previews. Sandboxing limits browser privileges. It cannot stop a page from displaying sensitive information or attempting navigation. Exclude secrets from the package and keep the viewer separate from trusted management actions.

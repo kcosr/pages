@@ -17,6 +17,7 @@ pub struct Tool {
     pub scope: &'static str,
     pub minimum_role: &'static str,
     pub write: bool,
+    pub credential_classes: &'static [&'static str],
     pub idempotency: &'static str,
     pub input_schema: Value,
     pub output_schema: Value,
@@ -65,6 +66,7 @@ macro_rules! entry {
             scope: $scope,
             minimum_role: $role,
             write,
+            credential_classes: &["session", "direct_agent", "broker_agent"],
             idempotency: match method {
                 "GET" => "read",
                 "PUT" => "upload_id+index",

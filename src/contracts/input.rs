@@ -29,25 +29,27 @@ pub enum Kind {
     Page,
 }
 
-input!(ListProjects { limit: Option<u32>, cursor: Option<String> });
+input!(ListProjects { #[schemars(range(min=1, max=100))] limit: Option<u32>, #[schemars(length(min=1, max=8192))] cursor: Option<String> });
 input!(ListItems {
     project_id: Option<Uuid>, parent_id: Option<Uuid>, shared: Option<bool>,
-    limit: Option<u32>, cursor: Option<String>
+    #[schemars(range(min=1, max=100))] limit: Option<u32>, #[schemars(length(min=1, max=8192))] cursor: Option<String>
 });
 input!(Search {
-    q: String, scope: Option<Scope>, project_id: Option<Uuid>, folder_id: Option<Uuid>,
-    kind: Option<Kind>, include_text: Option<bool>, limit: Option<u32>, cursor: Option<String>
+    #[schemars(length(min=1,max=180))] q: String, scope: Option<Scope>, project_id: Option<Uuid>, folder_id: Option<Uuid>,
+    kind: Option<Kind>, include_text: Option<bool>, #[schemars(range(min=1, max=100))] limit: Option<u32>, #[schemars(length(min=1, max=8192))] cursor: Option<String>
 });
 input!(Page { page_id: Uuid });
-input!(Revisions { page_id: Uuid, limit: Option<u32>, cursor: Option<String> });
+input!(Revisions { page_id: Uuid, #[schemars(range(min=1, max=100))] limit: Option<u32>, #[schemars(length(min=1, max=8192))] cursor: Option<String> });
 input!(Files {
-    page_id: Uuid, revision: u64, path: Option<String>, offset: Option<u64>, limit: Option<u32>
+    page_id: Uuid, #[schemars(range(min=1))] revision: u64, #[schemars(length(min=1,max=512))] path: Option<String>, #[schemars(range(max=10485760))] offset: Option<u64>, #[schemars(range(min=1, max=49152))] limit: Option<u32>
 });
 input!(Folder {
-    operation_id: Uuid, project_id: Option<Uuid>, parent_id: Option<Uuid>, title: String
+    operation_id: Uuid, project_id: Option<Uuid>, parent_id: Option<Uuid>, #[schemars(length(min=1,max=180))] title: String
 });
 input!(ManifestEntry {
+    #[schemars(length(min = 1, max = 512))]
     path: String,
+    #[schemars(range(max = 10485760))]
     size: u64,
     #[schemars(regex(pattern = "^[a-f0-9]{64}$"))]
     sha256: String
@@ -59,7 +61,9 @@ input!(StartUpload {
 input!(Upload { upload_id: Uuid });
 input!(Chunk {
     upload_id: Uuid,
+    #[schemars(range(max = 533))]
     index: u32,
+    #[schemars(length(min = 1, max = 65536))]
     data_base64: String
 });
 input!(Seal {
@@ -74,23 +78,33 @@ input!(Operation { operation_id: Uuid });
 #[derive(JsonSchema, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum File {
-    Text { path: String, text: String },
-    Binary { path: String, data_base64: String },
+    Text {
+        #[schemars(length(min = 1, max = 512))]
+        path: String,
+        #[schemars(length(max = 49152))]
+        text: String,
+    },
+    Binary {
+        #[schemars(length(min = 1, max = 512))]
+        path: String,
+        #[schemars(length(max = 65536))]
+        data_base64: String,
+    },
 }
 
 input!(Create {
-    operation_id: Uuid, project_id: Option<Uuid>, parent_id: Option<Uuid>, title: String,
+    operation_id: Uuid, project_id: Option<Uuid>, parent_id: Option<Uuid>, #[schemars(length(min=1,max=180))] title: String,
     files: Option<Vec<File>>, upload_id: Option<Uuid>, draft_only: Option<bool>,
-    message: Option<String>
+    #[schemars(length(max=2000))] message: Option<String>
 });
 input!(Update {
-    operation_id: Uuid, page_id: Uuid, expected_revision: Option<u64>,
+    operation_id: Uuid, page_id: Uuid, #[schemars(range(min=1))] expected_revision: Option<u64>,
     files: Option<Vec<File>>, upload_id: Option<Uuid>, draft_only: Option<bool>,
-    message: Option<String>
+    #[schemars(length(max=2000))] message: Option<String>
 });
 input!(Restore {
-    operation_id: Uuid, page_id: Uuid, revision: u64, expected_revision: u64,
-    draft_only: Option<bool>, message: Option<String>
+    operation_id: Uuid, page_id: Uuid, #[schemars(range(min=1))] revision: u64, #[schemars(range(min=1))] expected_revision: u64,
+    draft_only: Option<bool>, #[schemars(length(max=2000))] message: Option<String>
 });
 
 pub(super) fn schema<T: JsonSchema>() -> Value {
@@ -102,7 +116,7 @@ pub(super) fn schema<T: JsonSchema>() -> Value {
     s
 }
 
-// Serde Option distinguishes an omitted field from a mandatory-null field
+// Serde Option distinguishes an omitted field from an explicit null
 // only with an additional presence check. Encode that here for all clients.
 pub(super) fn package_schema<T: JsonSchema>(update: bool) -> Value {
     let mut s = schema::<T>();

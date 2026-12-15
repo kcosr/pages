@@ -1,0 +1,398 @@
+//! A transaction owns its operation key, authorization check, mutations, audit
+//! and replay result. The caller never sees a success before COMMIT.
+use crate::{
+    Actor, App, Error, Result, Role, account, auth, digest, library, parse, publishing,
+    registry::{self, Access, Domain, Mode, Operation},
+    sharing,
+};
+use hmac::{Hmac, Mac};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use sqlx::{PgConnection, Postgres, Transaction};
+use uuid::Uuid;
+
+fn id(input: &Value, key: &str) -> Option<Uuid> {
+    input.get(key)?.as_str()?.parse().ok()
+}
+fn hash(app: &App, op: &str, input: &Value) -> Result<Vec<u8>> {
+    let data = serde_json::to_vec(&(op, input))?;
+    // A database backup must not contain an unsalted password verifier in a receipt.
+    if input.get("password").is_some() || input.get("current_password").is_some() {
+        let mut mac = Hmac::<Sha256>::new_from_slice(app.config.cursor_key.as_bytes())
+            .map_err(|_| Error::internal())?;
+        mac.update(b"pages/operation/v1");
+        mac.update(&data);
+        Ok(mac.finalize().into_bytes().to_vec())
+    } else {
+        Ok(digest(&data))
+    }
+}
+pub async fn guard(
+    db: &mut PgConnection,
+    a: &Actor,
+    spec: &Operation,
+    input: &Value,
+) -> Result<()> {
+    if spec.mode == Mode::Read {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *db)
+            .await?;
+        return auth::recheck(db, a).await;
+    }
+    if spec.idempotent() {
+        let key: Uuid = parse(&input["operation_id"])?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,30))")
+            .bind(format!("{}/{}", a.user_id, key))
+            .execute(&mut *db)
+            .await?;
+    }
+    let global = spec.mode == Mode::Global;
+    sqlx::query(if global {
+        "SELECT singleton FROM site FOR UPDATE"
+    } else {
+        "SELECT singleton FROM site FOR SHARE"
+    })
+    .fetch_one(&mut *db)
+    .await?;
+    let exclusive = matches!(spec.name, "start_upload" | "password" | "revoke_token");
+    let mut users = vec![a.user_id];
+    let mut creds = vec![a.credential_id];
+    if matches!(spec.name, "publish" | "reject") {
+        let submission: Uuid = parse(&input["submission_id"])?;
+        if let Some((user,cred))=sqlx::query_as::<_,(Uuid,Uuid)>("SELECT c.user_id,c.id FROM submissions s JOIN credentials c ON c.id=s.submitted_by WHERE s.id=$1")
+            .bind(submission).fetch_optional(&mut *db).await?{
+            users.push(user);creds.push(cred);
+        }
+    }
+    let select = if exclusive {
+        "SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR UPDATE"
+    } else {
+        "SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR SHARE"
+    };
+    sqlx::query(select).bind(users).fetch_all(&mut *db).await?;
+    if spec.name == "revoke_token" {
+        creds.push(parse(&input["token_id"])?);
+    }
+    sqlx::query(if exclusive {
+        "SELECT id FROM credentials WHERE id=ANY($1) ORDER BY id FOR UPDATE"
+    } else {
+        "SELECT id FROM credentials WHERE id=ANY($1) ORDER BY id FOR SHARE"
+    })
+    .bind(creds)
+    .fetch_all(&mut *db)
+    .await?;
+    auth::recheck(db, a).await
+}
+
+#[derive(sqlx::FromRow)]
+struct Receipt {
+    credential_id: Uuid,
+    project_id: Option<Uuid>,
+    item_id: Option<Uuid>,
+    action: String,
+    request_hash: Vec<u8>,
+    result: Value,
+}
+
+async fn lookup(
+    db: &mut PgConnection,
+    a: &Actor,
+    operation_id: Uuid,
+    expected: Option<(&str, &[u8])>,
+) -> Result<Option<Value>> {
+    let Some(mut r)=sqlx::query_as::<_,Receipt>("SELECT credential_id,project_id,item_id,action,request_hash::bytea,result FROM receipts WHERE user_id=$1 AND operation_id=$2")
+        .bind(a.user_id).bind(operation_id).fetch_optional(&mut *db).await? else{return Ok(None)};
+    let op = registry::lookup(&r.action)?;
+    match op.access {
+        Access::Agent => {
+            if !op.tool.is_some_and(|t| t.visible_to(a)) {
+                return Err(Error::missing());
+            }
+        }
+        Access::Admin => a.require_admin()?,
+        Access::TeamAdmin => {
+            a.require_multi()?;
+            a.require_admin()?
+        }
+        Access::Team => {
+            a.require_multi()?;
+            a.require_session()?
+        }
+        _ => a.require_session()?,
+    }
+    if let Some(project) = r.project_id
+        && !matches!(op.name, "request_recovery" | "create_project")
+    {
+        if !a.allows(project) {
+            return Err(Error::missing());
+        }
+        let mut item = r.item_id;
+        if matches!(op.name, "start_upload" | "seal_upload") {
+            if a.credential_id != r.credential_id {
+                return Err(Error::missing());
+            }
+            item=sqlx::query_scalar("SELECT coalesce(target_page_id,parent_id) FROM uploads WHERE id=$1 AND credential_id=$2 AND expires_at>now()")
+                .bind(id(&r.result,"upload_id")).bind(a.credential_id).fetch_optional(&mut *db).await?.flatten();
+        }
+        let role = library::role(db, a, project, item).await?;
+        // Only retain ancestry which remains visible. The immutable operation result
+        // may predate a transfer or a change from library access to an item grant.
+        if let Some(original) = id(&r.result, "project_id")
+            && (original != project || library::role(db, a, project, None).await? == Role::None)
+        {
+            r.result["project_id"] = Value::Null;
+        }
+        if let Some(parent) = id(&r.result, "parent_id")
+            && library::role(db, a, project, Some(parent)).await? == Role::None
+        {
+            r.result["parent_id"] = Value::Null;
+        }
+        let min = match op.name {
+            "create_page" | "update_page" | "editor_submit" | "editor_save" | "editor_discard"
+            | "seal_upload" | "start_upload" => Role::Contributor,
+            "publish" | "reject" | "restore_revision" | "rename_item" | "move"
+            | "create_folder" => Role::Manager,
+            _ => Role::Owner,
+        };
+        if role < min {
+            let owner = library::role(db, a, project, None).await? == Role::Owner;
+            if !owner {
+                return Err(Error::missing());
+            }
+        }
+    }
+    if let Some((name, hash)) = expected
+        && (name != r.action || r.request_hash != hash)
+    {
+        return Err(Error::conflict(
+            "operation_mismatch",
+            "That operation ID was already used for different input.",
+        ));
+    }
+    Ok(Some(r.result))
+}
+
+async fn record(
+    db: &mut PgConnection,
+    a: &Actor,
+    op: &str,
+    key: Uuid,
+    fingerprint: &[u8],
+    result: &Value,
+) -> Result<()> {
+    let mut safe = result.clone();
+    let map = safe.as_object_mut().ok_or_else(Error::internal)?;
+    for sensitive in [
+        "secret",
+        "token",
+        "ticket",
+        "url",
+        "csrf_token",
+        "confirmation",
+    ] {
+        map.remove(sensitive);
+    }
+    let item = id(&safe, "page_id").or_else(|| id(&safe, "item_id"));
+    let submission = id(&safe, "submission_id").filter(|_| item.is_some());
+    let mut project = id(&safe, "project_id");
+    if let Some(item) = item {
+        project = Some(
+            sqlx::query_scalar("SELECT project_id FROM items WHERE id=$1")
+                .bind(item)
+                .fetch_one(&mut *db)
+                .await?,
+        );
+    } else if let Some(upload) = id(&safe, "upload_id") {
+        project = Some(
+            sqlx::query_scalar("SELECT project_id FROM uploads WHERE id=$1")
+                .bind(upload)
+                .fetch_one(&mut *db)
+                .await?,
+        );
+    }
+    sqlx::query("INSERT INTO receipts(user_id,credential_id,operation_id,project_id,item_id,submission_id,request_hash,action,result)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        .bind(a.user_id).bind(a.credential_id).bind(key).bind(project).bind(item).bind(submission).bind(fingerprint).bind(op).bind(&safe).execute(&mut *db).await?;
+    let mut details = json!({"ingress":a.ingress.as_deref().unwrap_or("browser")});
+    for field in [
+        "status",
+        "id",
+        "published_revision",
+        "base_revision",
+        "source_project_id",
+        "access_version",
+        "policy_version",
+        "review_new",
+        "review_updates",
+        "version",
+        "owner_id",
+        "previous_owner_id",
+        "disabled",
+        "administrator",
+        "member_count",
+        "password_reset",
+        "resume_personal",
+        "public_links",
+        "allow_empty_trash",
+        "index_text",
+        "direct_agents",
+        "revoked",
+    ] {
+        if let Some(val) = safe.get(field) {
+            details[field] = val.clone();
+        }
+    }
+    sqlx::query("INSERT INTO audit_events(actor_id,credential_id,operation_id,event,project_id,item_id,submission_id,details)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(a.user_id).bind(a.credential_id).bind(key).bind(op).bind(project).bind(item).bind(submission).bind(details).execute(db).await?;
+    Ok(())
+}
+
+pub async fn commit(tx: Transaction<'_, Postgres>) -> Result<()> {
+    match tx.commit().await {
+        Ok(()) => Ok(()),
+        Err(e) if e.as_database_error().is_some() => Err(e.into()),
+        Err(_) => Err(Error::new(
+            503,
+            "commit_unknown",
+            "Check the receipt. If absent, repeat the same request with its original operation ID.",
+        )),
+    }
+}
+
+pub async fn execute(app: &App, a: &Actor, op: &str, input: Value) -> Result<Value> {
+    for attempt in 0..3 {
+        let outcome = Box::pin(attempt_operation(app, a, op, input.clone())).await;
+        match &outcome {
+            Err(e) if e.code == "retry_transaction" && attempt < 2 => {
+                let wait = 20 * (attempt + 1) + u64::from(rand::random::<u8>() % 30);
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            }
+            _ => return outcome,
+        }
+    }
+    unreachable!()
+}
+
+async fn attempt_operation(app: &App, a: &Actor, op: &str, mut input: Value) -> Result<Value> {
+    let spec = registry::lookup(op)?;
+    spec.check(a, &input)?;
+    if !input.is_object() {
+        return Err(Error::bad("Expected an object."));
+    }
+    let key = if spec.idempotent() {
+        Some((
+            parse::<Uuid>(&input["operation_id"])?,
+            hash(app, op, &input)?,
+        ))
+    } else {
+        None
+    };
+    // Fast replay check also avoids reading expired staging or superseded submissions.
+    if let Some((key, ref hash)) = key
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM receipts WHERE user_id=$1 AND operation_id=$2)",
+        )
+        .bind(a.user_id)
+        .bind(key)
+        .fetch_one(&app.pool)
+        .await?
+    {
+        let mut tx = app.pool.begin().await?;
+        guard(&mut tx, a, spec, &input).await?;
+        return lookup(&mut tx, a, key, Some((op, hash)))
+            .await?
+            .ok_or_else(Error::missing);
+    }
+    match op {
+        "create_token" | "start_upload" | "password" => {
+            let max = match op {
+                "password" => 6,
+                "create_token" => 20,
+                _ => 60,
+            };
+            auth::throttle(&app.pool, op, &a.credential_id.to_string(), max, 60).await?;
+        }
+        _ => {}
+    }
+    app.config.check_sizes(op, &input)?;
+    let prepared = if spec.domain == Domain::Publishing {
+        Box::pin(publishing::prepare(app, a, op, &input)).await?
+    } else {
+        None
+    };
+    let mut verifier = None;
+    let mut previous = None;
+    if matches!(op, "password" | "create_user" | "update_user") {
+        let m = input.as_object_mut().unwrap();
+        if op == "password" {
+            let current: String =
+                parse(&m.remove("current_password").ok_or_else(Error::forbidden)?)?;
+            let encoded: Option<String> =
+                sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1")
+                    .bind(a.user_id)
+                    .fetch_one(&app.pool)
+                    .await?;
+            auth::check_password(encoded.clone(), current)
+                .await
+                .map_err(|e| {
+                    if e.status == 401 {
+                        Error::new(403, "password_incorrect", "Check the current password.")
+                    } else {
+                        e
+                    }
+                })?;
+            previous = encoded;
+        }
+        if let Some(v) = m.remove("password") {
+            verifier = Some(auth::hash_password(v.as_str().ok_or_else(Error::forbidden)?).await?)
+        }
+    }
+    let mut tx = app.pool.begin().await?;
+    guard(&mut tx, a, spec, &input).await?;
+    if let Some(previous) = previous
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT password_hash IS NOT DISTINCT FROM $2 FROM users WHERE id=$1",
+        )
+        .bind(a.user_id)
+        .bind(previous)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(Error::forbidden());
+    }
+    if op == "get_operation" {
+        return lookup(&mut tx, a, parse(&input["operation_id"])?, None)
+            .await?
+            .ok_or_else(Error::missing);
+    }
+    if let Some((key, ref hash)) = key
+        && let Some(value) = lookup(&mut tx, a, key, Some((op, hash))).await?
+    {
+        return Ok(value);
+    }
+    if spec.domain != Domain::Publishing && spec.idempotent() {
+        input.as_object_mut().unwrap().remove("operation_id");
+    }
+    let db = &mut *tx;
+    let mut result = match spec.domain {
+        Domain::Library => Box::pin(library::run(app, db, a, op, &input)).await?,
+        Domain::Publishing => Box::pin(publishing::run(app, db, a, op, &input, prepared)).await?,
+        Domain::Recovery => crate::recovery::run(db, a, op, &input).await?,
+        Domain::Account if spec.access == Access::TeamAdmin => {
+            crate::people::run(db, a, op, &input, verifier.as_deref()).await?
+        }
+        Domain::Account => account::run(db, a, op, &input, verifier.as_deref()).await?,
+        Domain::Sharing => Box::pin(sharing::run(app, db, a, op, &input)).await?,
+        _ => return Err(Error::missing()),
+    };
+    if matches!(op, "create_page" | "update_page")
+        && let Some(upload) = input.get("upload_id")
+    {
+        result["upload_id"] = upload.clone();
+    }
+    if let Some((key, hash)) = key {
+        record(db, a, op, key, &hash, &result).await?;
+    }
+    commit(tx).await?;
+    Ok(result)
+}

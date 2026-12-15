@@ -1,22 +1,33 @@
+import '@fontsource-variable/inter'
+import './app/styles.css'
+import Shell from './app/Shell'
 import { createRoot } from 'react-dom/client'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { Failure, get, setCurrent, type Session } from './app/api'
 import { Busy, ErrorNotice } from './app/ui'
 import SignIn from './app/signin'
 import { LinkReader } from './viewer/Frame'
-import './app/styles.css'
 
 const Help = lazy(() => import('./help/Help'))
 const link = location.pathname === '/s'
 const help = /^\/help(?:\/|$)/.test(location.pathname)
 function readLink() {
-  if (!link) return ''
+  if (!link) {
+    if (new URLSearchParams(location.search).has('auth_error')) {
+      try {sessionStorage.removeItem('linkForLogin')} catch { /* Storage is unavailable. */ }
+    }
+    return ''
+  }
   const fragment = location.hash.slice(1)
   history.replaceState(null, '', '/s')
   let pending = ''
   try {
-    pending = sessionStorage.getItem('linkForLogin') ?? ''
+    const stored = sessionStorage.getItem('linkForLogin')
     sessionStorage.removeItem('linkForLogin')
+    if (stored) {
+      const {secret,until}=JSON.parse(stored)
+      if (typeof secret==='string' && Date.now()<until) pending=secret
+    }
   } catch { /* Basic viewing also works with storage disabled. */ }
   return fragment || pending
 }
@@ -45,11 +56,11 @@ function App() {
       window.removeEventListener('focus', check)
     }
   }, [])
-  if (error) return <ErrorNotice error={error} retry={() => location.reload()}/>
+  if (error && session===undefined) return <ErrorNotice error={error} retry={() => location.reload()}/>
   if (session === undefined) return <Busy />
   if (link) return <LinkReader session={session} accept={accept} secret={secret} />
   if (!session) return <SignIn accept={accept}/>
-  return <main className="sheet"><a className="inline" href="/help">Pages user guide</a></main>
+  return <Shell key={session.user_id} session={session} accept={accept}/>
 }
 
 createRoot(document.getElementById('root')!).render(help ? <Suspense fallback={<Busy />}><Help/></Suspense> : <App/>)

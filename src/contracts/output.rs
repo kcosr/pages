@@ -23,7 +23,7 @@ fn array(item: Value) -> Value {
 
 pub(super) fn folder() -> Value {
     object(
-        &["id", "title"],
+        &["id", "title", "kind", "version", "parent_id", "project_id"],
         json!({
             "id":id(),"kind":text(),"title":text(),"version":number(),
             "project_id":nullable("string"),"parent_id":nullable("string")
@@ -38,12 +38,25 @@ pub(super) fn item() -> Value {
         "changed_at":text(),"path":array(object(&["id","kind","title"],json!({"id":id(),"kind":text(),"title":text()}))),
         "match_reason":text(), "excerpt":nullable("string")
     }).as_object().unwrap().clone());
+    i["required"]
+        .as_array_mut()
+        .unwrap()
+        .extend(["live_no", "changed_at", "role", "allowed_actions", "path"].map(Value::from));
     i
 }
 
 pub(super) fn project() -> Value {
     object(
-        &["id", "kind", "name"],
+        &[
+            "id",
+            "kind",
+            "name",
+            "owner_id",
+            "role",
+            "access_version",
+            "tree_version",
+            "allowed_actions",
+        ],
         json!({
             "id":id(),"kind":{"enum":["personal","shared"]},"name":text(),
             "owner_id":id(),"role":text(),"access_version":number(),"tree_version":number(),
@@ -61,9 +74,19 @@ pub(super) fn list(row: Value) -> Value {
 
 pub(super) fn publication() -> Value {
     object(
-        &[],
+        &[
+            "revision",
+            "submission_id",
+            "author",
+            "publisher",
+            "published_at",
+            "message",
+            "withdrawn",
+            "restore_revision",
+            "manifest_hash",
+        ],
         json!({
-            "revision":number(), "published_at":text(),"submission_id":id(),
+            "revision":number(),"author":text(),"publisher":text(),"manifest_hash":text(),"restore_revision":nullable("integer"), "published_at":text(),"submission_id":id(),
             "message":nullable("string"),"withdrawn":{"type":"boolean"}
         }),
     )
@@ -77,16 +100,24 @@ pub(super) fn files() -> Value {
     range["next_offset"] = nullable("integer");
     json!({"type":"object","oneOf":[
         object(&["manifest_hash","files"],json!({"manifest_hash":text(),"files":array(object(&["path","size","sha256","media_type"],info))})),
-        object(&["path","offset","data_base64","next_offset"],range)
+        object(&["path","size","sha256","media_type","offset","data_base64","next_offset"],range)
     ]})
 }
 
 pub(super) fn upload() -> Value {
     object(
-        &["upload_id"],
+        &[
+            "upload_id",
+            "chunk_size",
+            "total_bytes",
+            "expires_at",
+            "received_chunks",
+            "manifest_hash",
+            "sealed",
+        ],
         json!({
             "upload_id":id(),"chunk_size":number(),"total_bytes":number(),"expires_at":text(),
-            "received_chunks":array(number()),"manifest_hash":nullable("string"),"sealed":{"type":"boolean"}
+            "project_id":nullable("string"), "received_chunks":array(number()),"manifest_hash":text(),"sealed":{"type":"boolean"}
         }),
     )
 }
@@ -96,6 +127,9 @@ pub(super) fn submission() -> Value {
         &["page_id", "submission_id", "status"],
         json!({
             "page_id":id(),"submission_id":id(),"status":text(),"message":nullable("string"),
+            "project_id":nullable("string"),"parent_id":nullable("string"),"title":text(),"submitted_at":text(),
+            "author":text(),"credential":text(),"decision_note":nullable("string"),"can_review":{"type":"boolean"},
+            "can_edit":{"type":"boolean"},"withdrawn":{"type":"boolean"},
             "review_reason":nullable("string"),"manifest_hash":text(),
             "base_revision":nullable("integer"),"published_revision":nullable("integer"),
             "live_revision":nullable("integer"),"viewer_url":nullable("string"),"review_url":nullable("string")
@@ -105,10 +139,15 @@ pub(super) fn submission() -> Value {
 pub(super) fn receipt() -> Value {
     let mut s = submission();
     s["properties"]["operation_id"] = id();
-    s["properties"]["warnings"] = array(json!({}));
+    s["properties"]["upload_id"] = id();
+    s["properties"]["warnings"] = array(text());
     s["properties"]["status"] = json!({"enum":["pending","published"]});
     s["required"] = json!([
         "operation_id",
+        "manifest_hash",
+        "base_revision",
+        "review_reason",
+        "warnings",
         "page_id",
         "submission_id",
         "status",

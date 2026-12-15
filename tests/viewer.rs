@@ -1,0 +1,496 @@
+#[path = "support/postgres.rs"]
+mod fixture;
+
+use axum::{
+    body::to_bytes,
+    http::{HeaderMap, header},
+};
+use pages::{
+    Actor, App, auth, digest, secret,
+    viewer::{asset, view},
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+async fn signed(app: &App, credential: &str) -> Actor {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        format!("__Host-pages={credential}").parse().unwrap(),
+    );
+    auth::authenticate(app, &headers, false, false)
+        .await
+        .unwrap()
+}
+
+async fn setup() -> (fixture::Postgres, App, Actor, Actor) {
+    let pg = fixture::Postgres::new().await;
+    sqlx::query("UPDATE site SET multi_user=true,public_links=true")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("support/content.sql"))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO credentials(user_id,kind,label,secret_hash,csrf_hash,security_version,expires_at)
+        VALUES($1,'session','Second',sha256('second'::bytea),sha256('csrf2'::bytea),1,now()+interval '1 hour')")
+        .bind(id(2)).execute(&pg.runtime).await.unwrap();
+    let app = App::test(pg.runtime.clone());
+    let owner = signed(&app, "browser").await;
+    let reader = signed(&app, "second").await;
+    (pg, app, owner, reader)
+}
+
+fn path(ticket: &Value, file: &str) -> String {
+    format!("/v/{}/{file}", ticket["ticket"].as_str().unwrap())
+}
+fn renew(ticket: &Value) -> Value {
+    json!({"ticket":ticket["ticket"]})
+}
+
+async fn create_link(app: &App, restricted: bool, snapshot: Option<i64>) -> (Uuid, Value) {
+    let raw = secret();
+    let link:Uuid=sqlx::query_scalar("INSERT INTO share_links(page_id,secret_hash,restricted,snapshot_no,
+        created_by,expires_at) VALUES($1,$2,$3,$4,$5,statement_timestamp()+interval '5 minutes') RETURNING id")
+        .bind(id(9)).bind(digest(raw.as_bytes())).bind(restricted).bind(snapshot).bind(id(1)).fetch_one(&app.pool).await.unwrap();
+    if restricted {
+        sqlx::query("INSERT INTO link_recipients(link_id,principal_id) VALUES($1,$2)")
+            .bind(link)
+            .bind(id(3))
+            .execute(&app.pool)
+            .await
+            .unwrap();
+    }
+    (link, json!({"secret":raw}))
+}
+
+#[tokio::test]
+async fn library_view_never_outlives_its_authority() {
+    let (pg, app, owner, reader) = setup().await;
+    let target = json!({"page_id":id(9)});
+    assert_eq!(
+        view(&app, None, "views", &target).await.unwrap_err().status,
+        401
+    );
+    assert_eq!(
+        view(&app, Some(&reader), "views", &json!({"page_id":id(10)}))
+            .await
+            .unwrap_err()
+            .status,
+        404
+    );
+    let ticket = view(&app, Some(&reader), "views", &target).await.unwrap();
+    assert_eq!(ticket["revision"], 1);
+    assert_eq!(ticket["title"], "Atlas");
+    assert_eq!(
+        ticket["url"],
+        format!(
+            "{}{}",
+            app.config.content_origin,
+            path(&ticket, "index.html")
+        )
+    );
+    let file = path(&ticket, "extra.html");
+    let response = asset(&app, &file).await.unwrap();
+    let headers = response.headers();
+    assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+    assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    for rule in [
+        "sandbox allow-scripts allow-forms",
+        "default-src 'none'",
+        "frame-src 'none'",
+        "worker-src 'none'",
+        "form-action 'none'",
+        "base-uri 'none'",
+    ] {
+        assert!(csp.contains(rule));
+    }
+    assert!(!csp.contains("allow-same-origin") && !csp.contains("unsafe-eval"));
+    assert!(csp.contains(&format!("frame-ancestors {}", app.config.management_origin)));
+    assert!(csp.contains(&format!(
+        "connect-src {}{}",
+        app.config.content_origin,
+        path(&ticket, "")
+    )));
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await.unwrap(),
+        "<title>Atlas</title>"
+    );
+    assert!(asset(&app, &path(&ticket, "missing.txt")).await.is_err());
+    assert!(view(&app, None, "renew", &renew(&ticket)).await.is_err());
+    assert!(
+        view(&app, Some(&owner), "renew", &renew(&ticket))
+            .await
+            .is_err()
+    );
+    let renewed = view(&app, Some(&reader), "renew", &renew(&ticket))
+        .await
+        .unwrap();
+    assert_eq!(renewed["url"], ticket["url"]);
+    let history = view(
+        &app,
+        Some(&reader),
+        "views",
+        &json!({"page_id":id(9),"revision":1}),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE item_grants SET role='viewer' WHERE item_id=$1")
+        .bind(id(8))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert!(asset(&app, &file).await.is_ok());
+    assert!(asset(&app, &path(&history, "index.html")).await.is_err());
+    sqlx::query("DELETE FROM local_members WHERE user_id=$1")
+        .bind(reader.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert!(asset(&app, &file).await.is_err());
+    assert!(
+        view(&app, Some(&reader), "renew", &renew(&ticket))
+            .await
+            .is_err()
+    );
+    let mine = view(&app, Some(&owner), "views", &target).await.unwrap();
+    auth::logout(&app.pool, &owner).await.unwrap();
+    assert!(asset(&app, &path(&mine, "index.html")).await.is_err());
+    assert!(view(&app, Some(&owner), "views", &target).await.is_err());
+}
+
+#[tokio::test]
+async fn restricted_link_needs_membership_and_session_public_link_needs_enablement() {
+    let (pg, app, owner, reader) = setup().await;
+    sqlx::query("DELETE FROM item_grants")
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let (_id, restricted) = create_link(&app, true, Some(1)).await;
+    assert_eq!(
+        view(&app, None, "redeem", &restricted)
+            .await
+            .unwrap_err()
+            .status,
+        401
+    );
+    assert!(
+        view(&app, Some(&owner), "redeem", &restricted)
+            .await
+            .is_err()
+    );
+    let granted = view(&app, Some(&reader), "redeem", &restricted)
+        .await
+        .unwrap();
+    assert!(asset(&app, &path(&granted, "index.html")).await.is_ok());
+    assert!(
+        view(&app, Some(&reader), "views", &json!({"page_id":id(9)}))
+            .await
+            .is_err()
+    );
+    sqlx::query("DELETE FROM local_members WHERE user_id=$1")
+        .bind(reader.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert!(asset(&app, &path(&granted, "extra.html")).await.is_err());
+    assert!(
+        view(&app, Some(&reader), "redeem", &restricted)
+            .await
+            .is_err()
+    );
+    let (link, public) = create_link(&app, false, None).await;
+    let grant = view(&app, None, "redeem", &public).await.unwrap();
+    let expires:bool=sqlx::query_scalar("SELECT v.expires_at=l.expires_at FROM view_tickets v JOIN share_links l ON l.id=v.link_id WHERE l.id=$1")
+        .bind(link).fetch_one(&pg.runtime).await.unwrap();
+    assert!(expires);
+    assert!(view(&app, None, "renew", &renew(&grant)).await.is_ok());
+    assert!(asset(&app, &path(&grant, "index.html")).await.is_ok());
+    sqlx::query("UPDATE site SET public_links=false")
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert!(asset(&app, &path(&grant, "index.html")).await.is_err());
+    assert!(view(&app, None, "redeem", &public).await.is_err());
+    sqlx::query("UPDATE site SET public_links=true")
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE share_links SET revoked_at=now() WHERE id=$1")
+        .bind(link)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert!(asset(&app, &path(&grant, "extra.html")).await.is_err());
+    assert!(view(&app, None, "renew", &renew(&grant)).await.is_err());
+}
+
+#[tokio::test]
+async fn previews_close_on_decision_live_views_pin_bytes_and_snapshots_renew() {
+    use pages::execute;
+    let (_pg, app, owner, reader) = setup().await;
+    let page = json!({"page_id":id(9)});
+    let old = view(&app, Some(&reader), "views", &page).await.unwrap();
+    let (_, public) = create_link(&app, false, None).await;
+    let live = view(&app, None, "redeem", &public).await.unwrap();
+    let (_, fixed) = create_link(&app, false, Some(1)).await;
+    let snapshot = view(&app, None, "redeem", &fixed).await.unwrap();
+    let history = view(
+        &app,
+        Some(&reader),
+        "views",
+        &json!({"page_id":id(9),"revision":1}),
+    )
+    .await
+    .unwrap();
+    let proposal = execute(&app,&owner,"editor_save",
+        json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"expected_revision":1,
+               "files":[{"path":"index.html","text":"Atlas 2"},{"path":"images/étoile.txt","text":"star"}]}))
+        .await.unwrap();
+    let submission = json!({"submission_id":proposal["submission_id"]});
+    let working = view(&app, Some(&owner), "views", &submission)
+        .await
+        .unwrap();
+    assert!(working["revision"].is_null());
+    // This reader is a Manager, but even a reviewer cannot open private editor work.
+    assert!(
+        view(&app, Some(&reader), "views", &submission)
+            .await
+            .is_err()
+    );
+    assert!(asset(&app, &path(&working, "index.html")).await.is_ok());
+    execute(
+        &app,
+        &owner,
+        "editor_submit",
+        json!({"operation_id":Uuid::new_v4(),
+        "submission_id":proposal["submission_id"],"manifest_hash":proposal["manifest_hash"]}),
+    )
+    .await
+    .unwrap();
+    assert!(asset(&app, &path(&working, "index.html")).await.is_err());
+    let pending = view(&app, Some(&reader), "views", &submission)
+        .await
+        .unwrap();
+    assert!(asset(&app, &path(&pending, "index.html")).await.is_ok());
+    let review = execute(&app, &reader, "review", submission.clone())
+        .await
+        .unwrap();
+    execute(
+        &app,
+        &reader,
+        "publish",
+        json!({"operation_id":Uuid::new_v4(),
+        "submission_id":proposal["submission_id"],"preconditions":review["preconditions"]}),
+    )
+    .await
+    .unwrap();
+    assert!(asset(&app, &path(&pending, "index.html")).await.is_err());
+    assert!(
+        view(&app, Some(&reader), "views", &submission)
+            .await
+            .is_err()
+    );
+    for pinned in [&old, &live, &history, &snapshot] {
+        let html = asset(&app, &path(pinned, "extra.html")).await.unwrap();
+        assert_eq!(
+            to_bytes(html.into_body(), 1024).await.unwrap(),
+            "<title>Atlas</title>"
+        );
+    }
+    assert_eq!(
+        view(&app, Some(&reader), "renew", &renew(&old))
+            .await
+            .unwrap_err()
+            .code,
+        "revision_changed"
+    );
+    assert_eq!(
+        view(&app, None, "renew", &renew(&live))
+            .await
+            .unwrap_err()
+            .code,
+        "revision_changed"
+    );
+    assert_eq!(
+        view(&app, None, "renew", &renew(&snapshot)).await.unwrap()["revision"],
+        1
+    );
+    assert_eq!(
+        view(&app, Some(&reader), "renew", &renew(&history))
+            .await
+            .unwrap()["revision"],
+        1
+    );
+    let current = view(&app, None, "redeem", &public).await.unwrap();
+    assert_eq!(current["revision"], 2);
+    let text = asset(&app, &path(&current, "images/%C3%A9toile.txt"))
+        .await
+        .unwrap();
+    assert_eq!(to_bytes(text.into_body(), 1024).await.unwrap(), "star");
+    let preview = execute(
+        &app,
+        &owner,
+        "withdraw_preview",
+        json!({"page_id":id(9),"revision":1}),
+    )
+    .await
+    .unwrap();
+    execute(
+        &app,
+        &owner,
+        "withdraw",
+        json!({"operation_id":Uuid::new_v4(),"page_id":id(9),"revision":1,
+        "reason":"Incorrect image","preconditions":preview["preconditions"]}),
+    )
+    .await
+    .unwrap();
+    for unavailable in [&old, &live, &history, &snapshot] {
+        assert!(asset(&app, &path(unavailable, "index.html")).await.is_err());
+    }
+    assert!(view(&app, None, "redeem", &fixed).await.is_err());
+    assert!(asset(&app, &path(&current, "index.html")).await.is_ok());
+}
+
+#[tokio::test]
+async fn listeners_separate_credentials_and_deny_expired_content() {
+    use axum::{
+        body::Body,
+        http::{Method, Request},
+    };
+    use pages::server;
+    use tower::ServiceExt;
+
+    let (pg, app, _owner, _reader) = setup().await;
+    let management = server::management(app.clone());
+    let content = server::content(app.clone());
+    let management_host = app.config.management_origin.split_once("://").unwrap().1;
+    let content_host = app.config.content_origin.split_once("://").unwrap().1;
+    let open = || {
+        Request::post("/api/v1/views")
+            .header(header::HOST, management_host)
+            .header(header::CONTENT_TYPE, "application/json")
+    };
+    let target = || Body::from(json!({"page_id":id(9)}).to_string());
+    let session = || open().header(header::COOKIE, "__Host-pages=browser");
+    for invalid in [
+        session().header(header::ORIGIN, &app.config.management_origin),
+        session()
+            .header(header::ORIGIN, "null")
+            .header("x-csrf-token", "csrf"),
+        open()
+            .header(header::ORIGIN, &app.config.management_origin)
+            .header(header::AUTHORIZATION, "Bearer secret"),
+    ] {
+        let response = management
+            .clone()
+            .oneshot(invalid.body(target()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
+        assert!(
+            !response
+                .headers()
+                .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        );
+    }
+    let trusted = session()
+        .header(header::ORIGIN, &app.config.management_origin)
+        .header("x-csrf-token", "csrf")
+        .body(target())
+        .unwrap();
+    let response = management.oneshot(trusted).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(
+        !response
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+    );
+    let grant: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    let entry = path(&grant, "index.html");
+    let request = |method: Method| {
+        Request::builder()
+            .method(method)
+            .uri(&entry)
+            .header(header::HOST, content_host)
+    };
+    for method in [Method::HEAD, Method::GET] {
+        let req = request(method.clone())
+            .header(header::ORIGIN, "null")
+            .body(Body::empty())
+            .unwrap();
+        let got = content.clone().oneshot(req).await.unwrap();
+        assert_eq!(got.status(), 200);
+        let h = got.headers();
+        assert_eq!(h[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(
+            h[header::CONTENT_LENGTH],
+            "<h1>Common content</h1>".len().to_string()
+        );
+        let policy = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(policy.contains("sandbox allow-scripts allow-forms"));
+        assert!(policy.contains("form-action 'none'"));
+        assert_eq!(
+            to_bytes(got.into_body(), 4096).await.unwrap().is_empty(),
+            method == Method::HEAD
+        );
+    }
+    for denied in [
+        request(Method::GET).header(header::COOKIE, "__Host-pages=browser"),
+        request(Method::GET).header(header::AUTHORIZATION, "Bearer secret"),
+        request(Method::POST),
+        Request::get(&entry).header(header::HOST, management_host),
+        Request::get("/api/v1/session").header(header::HOST, content_host),
+    ] {
+        let response = content
+            .clone()
+            .oneshot(denied.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert!(response.status().is_client_error());
+        assert!(
+            !response
+                .headers()
+                .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        );
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+    }
+    sqlx::query("UPDATE view_tickets SET issued_at=now()-interval '30 minutes', expires_at=now()-interval '1 second'
+         WHERE secret_hash=$1")
+        .bind(digest(grant["ticket"].as_str().unwrap().as_bytes())).execute(&pg.owner).await.unwrap();
+    let expired = content
+        .oneshot(request(Method::GET).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(expired.status(), 404);
+    assert_eq!(
+        expired.headers()[header::CONTENT_SECURITY_POLICY],
+        "sandbox; default-src 'none'; frame-ancestors 'none'"
+    );
+    assert!(
+        !expired
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+    );
+    assert!(
+        !String::from_utf8(to_bytes(expired.into_body(), 4096).await.unwrap().to_vec())
+            .unwrap()
+            .contains(grant["ticket"].as_str().unwrap())
+    );
+}

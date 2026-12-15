@@ -11,6 +11,7 @@ CREATE TABLE users (
     id uuid PRIMARY KEY,
     kind principal_kind NOT NULL DEFAULT 'user' CHECK (kind = 'user'),
     administrator boolean NOT NULL DEFAULT false,
+    ever_administrator boolean NOT NULL DEFAULT false,
     security_version bigint NOT NULL DEFAULT 1 CHECK (security_version > 0),
     local_login text UNIQUE,
     password_hash text,
@@ -18,6 +19,17 @@ CREATE TABLE users (
     CHECK ((local_login IS NULL) = (password_hash IS NULL)),
     CHECK (local_login IS NULL OR local_login ~ '^[a-z0-9][a-z0-9_.-]{0,63}$')
 );
+-- Password recovery must remember a prior administrator after demotion.
+CREATE FUNCTION record_administrator() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    NEW.ever_administrator := NEW.administrator OR (TG_OP = 'UPDATE' AND OLD.ever_administrator);
+    RETURN NEW;
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION record_administrator() FROM PUBLIC;
+CREATE TRIGGER administrator_history BEFORE INSERT OR UPDATE OF administrator, ever_administrator
+    ON users FOR EACH ROW EXECUTE FUNCTION record_administrator();
+
 CREATE TABLE groups (
     id uuid PRIMARY KEY,
     kind principal_kind NOT NULL DEFAULT 'group' CHECK (kind = 'group'),
@@ -45,6 +57,7 @@ CREATE TABLE entra_users (
     blocked_at timestamptz,
     directory_version bigint NOT NULL,
     applied_seq bigint NOT NULL DEFAULT 0,
+    sign_in_after_seq bigint NOT NULL DEFAULT 0,
     observation_source text CHECK (observation_source IN ('claims','graph')),
     observed_at timestamptz,
     valid_until timestamptz,

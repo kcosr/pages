@@ -55,3 +55,11 @@ CREATE TABLE site (
     CHECK (NOT directory_enabled OR microsoft_enabled)
 );
 INSERT INTO site DEFAULT VALUES;
+
+-- Opaque buckets keep sign-in throttling consistent across service instances.
+CREATE TABLE rate_windows (
+    bucket bytea NOT NULL PRIMARY KEY,
+    opens_at timestamptz NOT NULL,
+    attempts integer NOT NULL CHECK (attempts > 0)
+);
+CREATE INDEX rate_windows_opens_at ON rate_windows (opens_at);

@@ -1,0 +1,130 @@
+# Restore pages, transfer a folder or recover ownership
+
+**Trash** is the place to recover a missing page or folder. If the page still opens and you need an older version, use **Revision history** instead. The examples below use a separate folder beside **Through Webb’s eyes** in **My pages → Field guides**.
+
+## Move a page or folder to Trash
+
+You must own the project. In the main list, select the three dots beside the item and choose **Move to Trash**, then **Review changes**. For a folder, this includes its contents.
+
+1. Check the number of revisions, drafts, direct grants and links. People lose access while the items are in Trash. Pages revokes the sharing links.
+2. Open **View affected items**. Make sure you recognize the pages and folders.
+3. Select **Move to Trash** to remove them from the library. Choose **Cancel** if anything looks wrong.
+
+![Move to Trash shows the access count, expanded list of two pages and their folder, and confirmation button.](images/recovery/trash.png)
+
+*Two direct grants and two links are affected (1). The two pages and their folder (2) move together when you confirm (3).*
+
+## Restore a folder when the name is taken
+
+Open **Library → Trash**. On a phone, tap the panel icon at the upper left to open **Library**. With a keyboard, use Tab to reach a control and Enter to select it. Escape closes an open dialog before confirmation.
+
+1. If you see **All owned projects**, select the project under **Trash in**. Single-user installations already show your own library.
+2. Check the name, date and item count, then select **Restore**. The folder and everything moved with it count as one batch. Items moved to Trash earlier have their own batches.
+
+![Narrow Trash screen with My pages selected and a Restore button for Observation notes.](images/recovery/find.png)
+
+*On a small screen, the project selector (1) sits above the Restore button (2).*
+
+If another folder already has the same name, Pages asks you to choose a different name. Your existing folder stays untouched.
+
+1. Change **Name after restore**. Here we use **Recovered observations**.
+2. Check the folder path. To keep the original location, leave it selected. If the parent is unavailable, select **Use project root**, then open any destination folder in that project.
+3. Select **Review changes**. Check who will have access. Select **Change destination** to revise the location, or **Restore** to continue.
+
+![Restore from Trash with a replacement name, the project root option and Review changes.](images/recovery/rename.png)
+
+*The replacement name (1) resolves the conflict. You can also choose another location (2) before reviewing the change (3).*
+
+Open **Field guides** again. The existing **Observation notes** and the restored **Recovered observations** appear separately. Open a restored page and check its **Revision history**.
+
+![Field guides now contains the original new folder and a separate restored folder called Recovered observations.](images/recovery/restored.png)
+
+*The existing folder (1) and the recovered folder (2) both remain available.*
+
+Direct permissions on the restored items take effect again. The destination can also grant access through a parent folder. **Old sharing links stay revoked.** Inspect **Share** before you [create replacement links](sharing.md).
+
+## Transfer a page or folder between projects
+
+In multi-user mode you can transfer an item between two projects you own. To hand over an entire shared project to another person, use [project ownership settings](teams.md) instead.
+
+Open the three dots beside **Recovered observations** and choose **Move to folder**. This works with a keyboard or touch screen without dragging.
+
+1. Choose the **Destination project**. Open a folder there if needed. This example uses the top level of **Lunar Survey**.
+2. Select **Review changes**.
+
+![Move to folder with Lunar Survey selected as the destination project and the Review changes button.](images/recovery/destination.png)
+
+*Choose a project (1) and review the proposed transfer (2).*
+
+1. Read the transfer warning. Pages keeps the content and revision history, removes direct grants on the transferred items and revokes their sharing links.
+2. Compare **Before** and **After** for inherited access. A Contributor in the destination can read eligible source files and history. Check **View affected items** before including the whole folder.
+3. Select **Move** if the destination and new audience are correct. To reconsider, select **Change destination** or **Cancel**.
+
+![Transfer warning and inherited roles showing Mira Quinn as a Contributor in the new project, with Move highlighted.](images/recovery/transfer.png)
+
+*The warning (1) covers old grants and links. Compare inherited roles (2) before you move (3).*
+
+Open the new project and find the folder. Check the path, open each page and verify any needed new sharing permissions.
+
+![Lunar Survey in the breadcrumb and the transferred Moonrise page in Recovered observations.](images/recovery/transferred.png)
+
+*The breadcrumb shows Lunar Survey (1). Moonrise (2) still has its published revision.*
+
+If the transfer is blocked, resolve working drafts and pending reviews, finish active uploads or let them expire, and restore any separately trashed descendants. If a confirmation expires or the selection changes, review it again before confirming.
+
+## Empty Trash permanently
+
+**Empty Trash removes every batch in the selected project, including revisions and drafts. You cannot undo this in Pages.** Restore anything you need first. The administrator controls this option under **Management menu → Settings → Publishing → Enable Empty Trash**, then **Save site settings**.
+
+1. Sign in again as project Owner. Within five minutes, open **Library → Trash**. In multi-user mode select one project. **Empty Trash** stays hidden for **All owned projects**.
+2. Choose **Empty Trash**, then **Review changes**. Read the project name, batch names and counts.
+3. Type the exact project name in the confirmation field. Select **Empty Trash** only if the entire list can go.
+
+![Permanent Empty Trash confirmation with the exact project name, list of batches and final Empty Trash button.](images/recovery/empty.png)
+
+*The typed name (1) must match the project. Check every batch (2) before the irreversible confirmation (3).*
+
+![Trash is empty for the selected Lunar Survey project after the permanent removal.](images/recovery/emptied.png)
+
+*Check that the intended project (1) shows Trash is empty (2). Other projects keep their Trash.*
+
+## Recover a disabled owner’s project
+
+In multi-user mode a disabled account or confirmed directory block can leave a project without an active owner. Team members keep their own shared project access. A suspended personal library stays private. If the owner is returning, ask an administrator about restoring the account and resuming the library before requesting a change of ownership.
+
+1. As an administrator, sign in again. Within five minutes, open **Management menu → Settings → Recovery**.
+2. Match the project, owner name and short identifier to the approved request. Select **Request recovery** for the correct row.
+
+![Settings Recovery shows a personal library and a shared project belonging to the same disabled owner.](images/recovery/recovery.png)
+
+*Open Recovery (1). Verify the owner and whether the selected row (2) is Personal or Shared.*
+
+Both recovery options preserve content and history and revoke existing sharing links. The effect on previous permissions depends on which row you choose.
+
+### Reassign a shared project
+
+In **Reassign project**, verify the project and previous owner. Choose the **Proposed new owner**, enter a **Reason** and select **Request recovery**. Other members retain their grants if the request is approved.
+
+![Reassign project dialog for the Sky archive team with a new owner chosen and the reason filled in.](images/recovery/reassign.png)
+
+*Check the project and owner (1), explain the handover (2) and request independent review (3).*
+
+### Convert a personal library
+
+**Convert personal project** makes the library a shared project under the new owner and removes all prior grants. A returning former owner gets a fresh personal library. Only request a conversion with explicit organizational authorization.
+
+1. Search for the **Proposed new owner**, choose the person and verify their name.
+2. Enter a clear **Reason**. For a personal conversion, also enter the reference to the explicit **Organizational authorization**. Keep sensitive documents and passwords out of the form.
+3. Select **Request recovery**. This creates a request without granting access.
+
+![Personal library conversion form with selected recipient, organizational approval reference and Request recovery button.](images/recovery/convert.png)
+
+*Check the recipient (1), record authorization for the conversion (2) and send the request for review (3).*
+
+### Follow up on either request
+
+![Pending recovery dialog showing where to copy the request identifier for the independent operator.](images/recovery/pending.png)
+
+*Give the independent operator your request identifier (1). The example identifier is masked.*
+
+Send the identifier through your approved internal channel. An independently authorized operator must inspect and apply or reject the request within 24 hours. Neither the requester nor either owner can approve it. If the account or project changes, ask the operator to check the request before submitting another. After approval, have the new owner open the project and review its members and sharing settings.
