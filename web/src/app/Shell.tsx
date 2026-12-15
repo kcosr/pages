@@ -1,4 +1,16 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type LazyExoticComponent,
+  type ReactNode,
+} from 'react'
 import {
   CircleUserRound,
   Ellipsis,
@@ -16,7 +28,7 @@ import {
   Share2,
   X,
 } from 'lucide-react'
-import { get, query, signOut, type Session } from './api'
+import { Failure, get, query, signOut, type Session } from './api'
 import {
   can,
   Context,
@@ -34,11 +46,84 @@ import { Manage } from '../library/Manage'
 import { Frame } from '../viewer/Frame'
 import './shell.css'
 
-const Account = lazy(() => import('../access/Account'))
-const Admin = lazy(() => import('../access/Admin'))
-const Editor = lazy(() => import('../review/Editor'))
-const Drafts = lazy(() => import('../review/Review').then((m) => ({ default: m.Drafts })))
-const ReviewScreen = lazy(() => import('../review/Review').then((m) => ({ default: m.ReviewScreen })))
+const failedRoutes = new Set<() => void>()
+function resetFailedRoutes() {
+  for (const reset of [...failedRoutes]) reset()
+}
+function lazyRoute(load: () => Promise<{ default: ComponentType }>) {
+  let Loaded: LazyExoticComponent<ComponentType> | null = null
+  const reset = () => {
+    Loaded = null
+    failedRoutes.delete(reset)
+  }
+  return function LazyRoute() {
+    if (!Loaded) {
+      Loaded = lazy(() =>
+        load().catch((error) => {
+          failedRoutes.add(reset)
+          throw error
+        }),
+      )
+    }
+    return <Loaded />
+  }
+}
+
+const Account = lazyRoute(() => import('../access/Account'))
+const Admin = lazyRoute(() => import('../access/Admin'))
+const Editor = lazyRoute(() => import('../review/Editor'))
+const Drafts = lazyRoute(() => import('../review/Review').then((m) => ({ default: m.Drafts })))
+const ReviewScreen = lazyRoute(() => import('../review/Review').then((m) => ({ default: m.ReviewScreen })))
+
+class RouteBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: unknown }> {
+  state: { error: unknown } = { error: null }
+
+  static getDerivedStateFromError(error: unknown) {
+    return { error }
+  }
+
+  componentDidUpdate(previous: { resetKey: string }) {
+    if (previous.resetKey !== this.props.resetKey && this.state.error) {
+      resetFailedRoutes()
+      this.setState({ error: null })
+    }
+  }
+
+  componentWillUnmount() {
+    if (this.state.error) resetFailedRoutes()
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="sheet stack">
+          <h1>View unavailable</h1>
+          <ErrorNotice error="Pages could not load this screen. Reload the page to try again." />
+          <div className="row">
+            <button type="button" className="border" onClick={() => window.location.reload()}>
+              Reload page
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return <Suspense fallback={<Busy />}>{this.props.children}</Suspense>
+  }
+}
+
+function routeListingPath(r: ReturnType<typeof parsePath>, personalProjectId: string | null) {
+  const active = r.type === 'home' ? personalProjectId : r.type === 'projects' ? r.id : null
+  return active
+    ? query('/items', { project_id: active })
+    : r.type === 'folders'
+      ? query('/items', { parent_id: r.id })
+      : null
+}
+
+function routePagePath(r: ReturnType<typeof parsePath>, background?: ReturnType<typeof parsePath>) {
+  const v = r.type === 'p' ? r : background
+  return v ? '/pages/' + v.id : null
+}
 
 const titles: Record<string, string> = {
   drafts: 'Drafts',
@@ -87,6 +172,8 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     return parsePath()
   })
   const [generation, bump] = useState(0)
+  const [navGeneration, bumpNav] = useState(0)
+  const [routeGeneration, bumpRoute] = useState(0)
   const [toast, message] = useState('')
   const [pinned, pin] = useState(getPreference)
   const [wide, resize] = useState(() => window.matchMedia('(min-width:850px)').matches)
@@ -100,24 +187,20 @@ export default function Shell({ session, accept }: { session: Session; accept: (
   const logoutAction = useAction()
   const pinnedNow = pinned && wide
   const shown = !focused && (pinnedNow || revealed)
-  const projects = useList<Project>('/projects?limit=100', generation)
+  const navChange = generation + navGeneration
+  const routeChange = generation + routeGeneration
+  const projects = useList<Project>('/projects?limit=100', navChange)
   const active = route.type === 'home' ? session.project_id : route.type === 'projects' ? route.id : null
-  const listing = useList<Item, Container>(
-    active
-      ? query('/items', { project_id: active })
-      : route.type === 'folders'
-        ? query('/items', { parent_id: route.id })
-        : null,
-    generation,
-  )
+  const listingPath = routeListingPath(route, session.project_id)
+  const listing = useList<Item, Container>(listingPath, routeChange)
   const background =
     route.type === 'search' ? (history.state?.viewer as ReturnType<typeof parsePath> | undefined) : undefined
   const viewer = route.type === 'p' ? route : background
-  const pagePath = viewer ? '/pages/' + viewer.id : null
-  const page = useRead<Item>(pagePath, generation, true)
+  const pagePath = routePagePath(route, background)
+  const page = useRead<Item>(pagePath, routeChange, true)
   const drafts = useList<{ submission_id: string }>(
     can(page.data, 'review') ? query('/drafts', { status: 'pending', page_id: viewer?.id, limit: 1 }) : null,
-    generation,
+    routeChange,
   )
   const selected = page.data ?? listing.data?.folder ?? null
   const home = projects.items.find((p) => p.id === session.project_id) ?? null
@@ -144,6 +227,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     const nextViewer = next.type === 'p' ? next : history.state?.viewer
     if (nextViewer?.url !== viewer?.url) setLive(null)
     setRoute(next)
+    return next
   }, [session.user_id, viewer?.url])
   function go(url: string, replace = false, titleFilter = '') {
     if (!mayLeave()) return
@@ -172,11 +256,19 @@ export default function Shell({ session, accept }: { session: Session; accept: (
         url,
       )
     dirty.current = false
-    reset()
-    // Changing routes already fetches the new destination fresh from the
-    // server; only bump generation when reloading the same URL or returning
-    // home so navigating between folders does not refetch /projects every click.
+    const next = reset()
+    const nextListingPath = routeListingPath(next, session.project_id)
+    const nextPagePath = routePagePath(next)
+    // Changing routes already fetches a new destination path fresh from the
+    // server. Bump full generation on reload/home, and bump destination
+    // revalidation when a distinct URL resolves to the same API key (for
+    // example `/` <-> `/projects/:personal` or `/p/:id` <-> `/p/:id/history/:rev`).
     if (route.url === url || url === '/') refresh()
+    else if (
+      (nextListingPath && nextListingPath === listingPath) ||
+      (next.type === 'p' && nextPagePath && nextPagePath === pagePath)
+    )
+      bumpRoute((n) => n + 1)
   }
   async function logout() {
     if (!mayLeave()) return
@@ -221,17 +313,31 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     document.title = title + ' · Pages'
   }, [title])
   useEffect(() => {
-    if (!pagePath) return
+    const denied = [listing.error, page.error].some(
+      (error) => error instanceof Failure && (error.status === 403 || error.status === 404),
+    )
+    if (denied) bumpNav((n) => n + 1)
+  }, [listing.error, page.error])
+  const liveRoute = Boolean(
+    pagePath ||
+    listingPath ||
+    route.type === 'shared' ||
+    route.type === 'recent' ||
+    route.type === 'trash' ||
+    route.type === 'drafts',
+  )
+  useEffect(() => {
+    if (!liveRoute) return
     const check = () => {
       if (!document.hidden) bump((n) => n + 1)
     }
-    const timer = setInterval(check, 45000)
     window.addEventListener('focus', check)
+    const timer = pagePath ? setInterval(check, 45000) : undefined
     return () => {
-      clearInterval(timer)
+      if (timer !== undefined) clearInterval(timer)
       window.removeEventListener('focus', check)
     }
-  }, [pagePath])
+  }, [liveRoute, pagePath])
   useLayoutEffect(() => {
     const main = (background ? document.querySelector<HTMLElement>('dialog') : null) ?? pane.current!
     const { scroll, selection } = history.state ?? {}
@@ -381,7 +487,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
         session,
         route,
         go,
-        change: generation,
+        change: navChange,
         dirty,
         projects: projects.items,
         current,
@@ -498,7 +604,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
             {projects.more}
           </aside>
           <main key={viewer?.url ?? route.url} ref={pane} className={pageVisible ? 'viewer' : 'scroll'}>
-            <Suspense fallback={<Busy />}>{view}</Suspense>
+            <RouteBoundary resetKey={viewer?.url ?? route.url}>{view}</RouteBoundary>
           </main>
         </div>
         {background && (

@@ -584,3 +584,132 @@ test('saving a stale working draft compares all three sources and keeps choices 
   await expect(text).toHaveValue(mine)
   data.verify()
 })
+
+test('failed route chunk keeps the shell mounted and offers recovery controls', async ({ page }) => {
+  const data = await install(page)
+  await page.goto(origin + '/')
+  await expect(page.getByRole('heading', { name: 'My pages' })).toBeVisible()
+  let failChunk = true
+  let blocked = 0
+  await page.route('**/assets/*.js', (route) => {
+    if (failChunk) {
+      blocked++
+      return route.fulfill({ status: 404, body: 'missing chunk' })
+    }
+    return route.continue()
+  })
+  await page.getByLabel('Management menu').click()
+  await page.getByRole('button', { name: 'Account and tokens' }).click()
+  await expect(page.getByRole('heading', { name: 'View unavailable' })).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('Pages could not load this screen')
+  await expect(page.getByRole('button', { name: 'Reload page' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Library', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Search', exact: true })).toBeVisible()
+  expect(blocked).toBeGreaterThan(0)
+  // Navigating back to an already-loaded route continues working while the shell stays mounted.
+  await page.getByRole('complementary').getByRole('button', { name: 'My pages', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'My pages' })).toBeVisible()
+  await page.getByLabel('Management menu').click()
+  await page.getByRole('button', { name: 'Account and tokens' }).click()
+  await expect(page.getByRole('heading', { name: 'View unavailable' })).toBeVisible()
+  failChunk = false
+  await page.getByRole('button', { name: 'Reload page' }).click()
+  await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible()
+  data.verify()
+})
+
+test('distinct URLs sharing a data key revalidate without refetching projects', async ({ page }) => {
+  const data = await install(page)
+  await page.goto(origin + '/')
+  await expect(page.getByRole('heading', { name: 'My pages' })).toBeVisible()
+  const itemsBefore = data.requests.filter((r) => r.path === '/items').length
+  const projectsBefore = data.requests.filter((r) => r.path === '/projects').length
+  await page.getByRole('complementary').getByRole('button', { name: 'My pages', exact: true }).click()
+  await expect(page).toHaveURL(origin + '/projects/project')
+  await expect.poll(() => data.requests.filter((r) => r.path === '/items').length).toBeGreaterThan(itemsBefore)
+  expect(data.requests.filter((r) => r.path === '/projects').length).toBe(projectsBefore)
+
+  await page.route('**/api/v1/pages/guide/revisions*', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          { revision: 3, withdrawn: false },
+          { revision: 2, withdrawn: false },
+        ],
+        next_cursor: null,
+      },
+    }),
+  )
+  await page.goto(origin + '/p/guide/history/2')
+  await expect(page.getByText('Viewing revision 2')).toBeVisible()
+  const pageReadsBefore = data.requests.filter((r) => r.path === '/pages/guide').length
+  await page.getByRole('button', { name: 'Back to current' }).click()
+  await expect(page).toHaveURL(origin + '/p/guide')
+  await expect
+    .poll(() => data.requests.filter((r) => r.path === '/pages/guide').length)
+    .toBeGreaterThan(pageReadsBefore)
+  data.verify()
+})
+
+test('revocation clears stale sidebar items and focus refreshes library routes', async ({ page }) => {
+  const data = await install(page)
+  let added = false
+  await page.goto(origin + '/')
+  const sidebar = page.getByRole('complementary')
+  await page.getByLabel('Expand Field guides').click()
+  await expect(sidebar.getByText('Through Webb’s eyes')).toBeVisible()
+
+  await page.route('**/api/v1/items*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    if (params.get('parent_id') === 'folder') {
+      return route.fulfill({ status: 404, json: { error: { code: 'not_found', message: 'Folder unavailable' } } })
+    }
+    if (params.get('project_id') === 'project') {
+      const items = added
+        ? [
+            {
+              id: 'comet',
+              kind: 'page',
+              title: 'Comet log',
+              project_id: 'project',
+              parent_id: null,
+              path: [{ id: 'project', kind: 'project', title: 'My pages' }],
+              live_no: 1,
+              role: 'owner',
+              version: 1,
+              changed_at: '2026-12-15T09:42:00Z',
+              allowed_actions: ['view'],
+            },
+          ]
+        : []
+      return route.fulfill({
+        json: {
+          items,
+          next_cursor: null,
+          project: {
+            id: 'project',
+            kind: 'personal',
+            name: 'My pages',
+            role: 'owner',
+            allowed_actions: ['browse', 'create_folder', 'create_page'],
+          },
+          folder: null,
+          path: [{ id: 'project', kind: 'project', title: 'My pages' }],
+        },
+      })
+    }
+    return route.fallback()
+  })
+  await sidebar.getByRole('button', { name: 'Field guides', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('Folder unavailable')
+  await expect(sidebar.getByText('Field guides')).toHaveCount(0)
+  await expect(sidebar.getByText('Through Webb’s eyes')).toHaveCount(0)
+
+  await page.getByRole('complementary').getByRole('button', { name: 'My pages', exact: true }).click()
+  await expect(page).toHaveURL(origin + '/projects/project')
+  added = true
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(page.getByRole('main').getByText('Comet log')).toBeVisible()
+  await expect(sidebar.getByText('Comet log')).toBeVisible()
+  data.verify()
+})
