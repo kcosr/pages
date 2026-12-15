@@ -45,5 +45,11 @@ case "${1:-}" in
     browser_scenario web
     npm run guide:capture --prefix web -- --check library
     ;;
+  07)
+    run_tests --test publishing policy::
+    run_tests --test publishing reviews::
+    run_tests --test publishing revisions::
+    npm run guide:capture --prefix web -- --check review
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
