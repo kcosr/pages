@@ -310,18 +310,60 @@ async fn concurrent_uploads_with_overlapping_reordered_digests_pin_cleanly() {
     use tokio::sync::Barrier;
 
     let (pg, app, owner, _agent) = setup().await;
-    // Create four distinct projects so concurrent submissions do not serialize
-    // on a shared project lock before reaching Prepared::pin().
+    // Create four distinct users, credentials, and projects so concurrent
+    // submissions never serialize on a shared user rate lock or project lock
+    // before reaching Prepared::pin().
+    let mut actors = Vec::with_capacity(4);
     let mut projects = Vec::with_capacity(4);
-    for i in 0..4 {
+    for i in 0..4usize {
+        let user_id = Uuid::new_v4();
+        let cred_id = Uuid::new_v4();
         let project_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO projects(id,name,owner_id,shared) VALUES($1,$2,$3,true)")
-            .bind(project_id)
-            .bind(format!("Concurrent {i}"))
-            .bind(owner.user_id)
+        sqlx::query("INSERT INTO principals(id,kind,display_name) VALUES($1,'user',$2)")
+            .bind(user_id)
+            .bind(format!("Publisher {i}"))
             .execute(&pg.runtime)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO users(id,administrator,local_login,password_hash)
+             VALUES($1,false,$2,'test-only')",
+        )
+        .bind(user_id)
+        .bind(format!("pub{i}"))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO credentials(id,user_id,kind,label,secret_hash,security_version,csrf_hash,expires_at)
+             VALUES($1,$2,'session',$3,sha256($4::bytea),1,sha256($5::bytea),now()+interval '1 hour')",
+        )
+        .bind(cred_id)
+        .bind(user_id)
+        .bind(format!("Browser {i}"))
+        .bind(format!("pub-secret-{i}").into_bytes())
+        .bind(format!("pub-csrf-{i}").into_bytes())
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO projects(id,name,owner_id,shared) VALUES($1,$2,$3,false)")
+            .bind(project_id)
+            .bind(format!("Concurrent {i}"))
+            .bind(user_id)
+            .execute(&pg.runtime)
+            .await
+            .unwrap();
+        actors.push(Actor {
+            user_id,
+            credential_id: cred_id,
+            session: true,
+            oauth: None,
+            multi_user: true,
+            admin: false,
+            scopes: Vec::new(),
+            projects: Vec::new(),
+            login_at: chrono::Utc::now(),
+        });
         projects.push(project_id);
     }
 
@@ -385,7 +427,7 @@ async fn concurrent_uploads_with_overlapping_reordered_digests_pin_cleanly() {
             });
             let app = app.clone();
             let pool = pg.runtime.clone();
-            let who = owner.clone();
+            let who = actors[slot].clone();
             let barrier = barrier.clone();
             tasks.push(tokio::spawn(async move {
                 let prepared = publishing::prepare(&app, &who, "create_page", &input)
