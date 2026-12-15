@@ -40,5 +40,10 @@ case "${1:-}" in
     export PAGES_BROWSER_ENGINES=${PAGES_BROWSER_ENGINES:-chromium,firefox,webkit}
     browser_scenario browser
     ;;
+  06)
+    run_tests --test library
+    browser_scenario web
+    npm run guide:capture --prefix web -- --check library
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
