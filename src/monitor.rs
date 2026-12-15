@@ -82,11 +82,15 @@ pub(crate) async fn metrics(app: App) -> Result<impl IntoResponse> {
          ) FROM sizes")
         .fetch_one(&mut *connection).await?;
     drop(connection);
+    let (cache_hits, cache_misses, cache_bytes, cache_entries) = app.blobs.stats();
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({
-            "database":storage,"pool":{"max":app.config.pool_size,"connections":app.pool.size(),
-            "idle":app.pool.num_idle(),"acquire_us":wait_us}
+            "database":storage,
+            "pool":{"max":app.config.pool_size,"connections":app.pool.size(),
+                "idle":app.pool.num_idle(),"acquire_us":wait_us},
+            "blob_cache":{"hits":cache_hits,"misses":cache_misses,
+                "bytes":cache_bytes,"entries":cache_entries}
         })),
     ))
 }

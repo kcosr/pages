@@ -115,6 +115,7 @@ struct Host {
     origin: String,
     content: String,
     http: Client,
+    blobs: std::sync::Arc<pages::viewer::BlobCache>,
     listeners: [JoinHandle<()>; 2],
 }
 // Only this disposable harness exposes Server-Timing. Resource Timing in
@@ -154,6 +155,7 @@ impl Host {
         cfg.validate().unwrap();
         let (origin, content) = (cfg.management_origin.clone(), cfg.content_origin.clone());
         let app = App::test_config(pg.runtime.clone(), cfg);
+        let blobs = app.blobs.clone();
         let private = server::management(app.clone()).layer(axum::middleware::from_fn(timed));
         let public = server::content(app);
         let control = control.tap_io(move |stream| {
@@ -175,6 +177,7 @@ impl Host {
             origin,
             content,
             http,
+            blobs,
             listeners,
         }
     }
@@ -689,11 +692,21 @@ async fn pages_http_performance() {
     let host = Host::start(&pg).await;
     let reader = host.session(&pg, 2).await;
     reset(&mut admin).await;
+    let (h0, m0, _, _) = host.blobs.stats();
     let cold = package.view(&reader, large).await;
+    let (h1, m1, b1, e1) = host.blobs.stats();
     report("first index", &[cold.0]);
     report("first view", &[cold.1]);
+    eprintln!(
+        "CACHE first view: hits={} misses={} bytes={} entries={}",
+        h1 - h0,
+        m1 - m0,
+        b1,
+        e1
+    );
     metrics(&mut admin, "first view").await;
     reset(&mut admin).await;
+    let (h1, m1, _, _) = host.blobs.stats();
     let times = observe(&pg.runtime, async {
         let mut times = Vec::new();
         for _ in 0..N {
@@ -702,8 +715,16 @@ async fn pages_http_performance() {
         times
     })
     .await;
+    let (h2, m2, b2, e2) = host.blobs.stats();
     report("warm index", &times.iter().map(|t| t.0).collect::<Vec<_>>());
     report("warm views", &times.iter().map(|t| t.1).collect::<Vec<_>>());
+    eprintln!(
+        "CACHE warm views: hits={} misses={} bytes={} entries={}",
+        h2 - h1,
+        m2 - m1,
+        b2,
+        e2
+    );
     metrics(&mut admin, "warm views").await;
     reset(&mut admin).await;
     let ticket = reader.post("/views", json!({"page_id":large})).await;

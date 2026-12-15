@@ -1,5 +1,7 @@
 //! Frame tickets are capabilities for one immutable target. Every asset read
-//! checks the originating authority in the same database snapshot as the bytes.
+//! checks the originating authority live in one database snapshot first, then
+//! serves immutable SHA-256-verified bytes from the bounded digest cache on a
+//! hit or fetches them by primary key on a miss.
 use crate::{Actor, App, Error, Result, auth, digest, parse, publishing, secret};
 use axum::{
     body::{Body, Bytes},
@@ -31,6 +33,15 @@ struct LruState {
     order: VecDeque<([u8; 32], u64)>,
     bytes: usize,
     generation: u64,
+}
+
+impl LruState {
+    fn compact(&mut self) {
+        if self.order.len() > self.entries.len().saturating_mul(4).saturating_add(64) {
+            let Self { entries, order, .. } = self;
+            order.retain(|(k, g)| entries.get(k).is_some_and(|(_, cur)| cur == g));
+        }
+    }
 }
 
 /// Bounded in-memory cache for immutable, SHA-256-keyed asset bytes.
@@ -84,10 +95,7 @@ impl BlobCache {
         if let Some(bytes) = found {
             state.generation = next_gen;
             state.order.push_back((*digest, next_gen));
-            if state.order.len() > state.entries.len().saturating_mul(4).saturating_add(64) {
-                let LruState { entries, order, .. } = &mut *state;
-                order.retain(|(k, g)| entries.get(k).is_some_and(|(_, cur)| cur == g));
-            }
+            state.compact();
             self.hits.fetch_add(1, Ordering::Relaxed);
             Some(bytes)
         } else {
@@ -102,11 +110,7 @@ impl BlobCache {
             return;
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let next_gen = state.generation.wrapping_add(1);
-        if let Some((_, slot_gen)) = state.entries.get_mut(&digest) {
-            *slot_gen = next_gen;
-            state.generation = next_gen;
-            state.order.push_back((digest, next_gen));
+        if state.entries.contains_key(&digest) {
             return;
         }
         while state.bytes.saturating_add(len) > self.max_bytes
@@ -124,20 +128,31 @@ impl BlobCache {
                 state.bytes = state.bytes.saturating_sub(evicted.len());
             }
         }
+        let next_gen = state.generation.wrapping_add(1);
         state.generation = next_gen;
         state.bytes = state.bytes.saturating_add(len);
         state.entries.insert(digest, (bytes, next_gen));
         state.order.push_back((digest, next_gen));
+        state.compact();
         self.entry_count
             .store(state.entries.len(), Ordering::Relaxed);
     }
 
-    pub fn stats(&self) -> (u64, u64, usize) {
-        let bytes = self.state.lock().unwrap_or_else(|e| e.into_inner()).bytes;
+    pub fn clear(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.entries.clear();
+        state.order.clear();
+        state.bytes = 0;
+        self.entry_count.store(0, Ordering::Relaxed);
+    }
+
+    pub fn stats(&self) -> (u64, u64, usize, usize) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (
             self.hits.load(Ordering::Relaxed),
             self.misses.load(Ordering::Relaxed),
-            bytes,
+            state.bytes,
+            state.entries.len(),
         )
     }
 }
@@ -668,7 +683,27 @@ mod tests {
         assert_eq!(cache.get(&k(2)), None);
         assert_eq!(cache.get(&k(1)), Some(Bytes::from_static(b"aaaa")));
         assert_eq!(cache.get(&k(3)), Some(Bytes::from_static(b"cccc")));
-        let (hits, misses, bytes) = cache.stats();
-        assert_eq!((hits, misses, bytes), (3, 2, 8));
+        let (hits, misses, bytes, entries) = cache.stats();
+        assert_eq!((hits, misses, bytes, entries), (3, 2, 8, 2));
+
+        // Repeated duplicate inserts do not grow LRU queue metadata.
+        for _ in 0..1000 {
+            cache.insert(k(1), Bytes::from_static(b"aaaa"));
+        }
+        assert!(cache.state.lock().unwrap().order.len() <= 64);
+
+        // Entry-count limit evicts independently of the byte limit.
+        let by_count = BlobCache::with_limits(1024, 1024, 2);
+        by_count.insert(k(1), Bytes::from_static(b"a"));
+        by_count.insert(k(2), Bytes::from_static(b"b"));
+        assert_eq!(by_count.get(&k(1)), Some(Bytes::from_static(b"a")));
+        by_count.insert(k(3), Bytes::from_static(b"c"));
+        assert_eq!(by_count.stats().3, 2);
+        assert_eq!(by_count.get(&k(2)), None);
+        assert_eq!(by_count.get(&k(1)), Some(Bytes::from_static(b"a")));
+        assert_eq!(by_count.get(&k(3)), Some(Bytes::from_static(b"c")));
+
+        by_count.clear();
+        assert_eq!((by_count.stats().2, by_count.stats().3), (0, 0));
     }
 }

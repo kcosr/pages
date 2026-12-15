@@ -468,10 +468,13 @@ async fn cleanup(app: &App) -> Result<()> {
     sqlx::query("SELECT expire_purge_confirmations(200)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT collect_blobs(64)")
-        .execute(&mut *tx)
+    let collected: i64 = sqlx::query_scalar("SELECT collect_blobs(64)")
+        .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
+    if collected > 0 {
+        app.blobs.clear();
+    }
     Ok(())
 }
 

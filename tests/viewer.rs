@@ -636,8 +636,8 @@ async fn blob_cache_serves_warm_ranges_and_still_enforces_live_withdrawal_and_db
         to_bytes(first.into_body(), 1024).await.unwrap(),
         "<title>Atlas</title>"
     );
-    let (hits, misses, bytes) = app.blobs.stats();
-    assert_eq!((hits, misses, bytes), (0, 1, 20));
+    let (hits, misses, bytes, entries) = app.blobs.stats();
+    assert_eq!((hits, misses, bytes, entries), (0, 1, 20, 1));
     // Warm GET, 206 range, 416 range, and HEAD all hit the digest cache after live auth.
     let second = content
         .clone()
@@ -672,7 +672,7 @@ async fn blob_cache_serves_warm_ranges_and_still_enforces_live_withdrawal_and_db
     assert_eq!(head.status(), 200);
     assert_eq!(head.headers()[header::CONTENT_LENGTH], "20");
     assert!(to_bytes(head.into_body(), 1024).await.unwrap().is_empty());
-    assert_eq!(app.blobs.stats(), (4, 1, 20));
+    assert_eq!(app.blobs.stats(), (4, 1, 20, 1));
     // Withdrawing the package immediately denies reads even while bytes remain cached.
     sqlx::query("INSERT INTO withdrawals(package_id,withdrawn_by,reason) VALUES($1,$2,'cache')")
         .bind(id(11))

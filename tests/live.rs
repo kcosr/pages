@@ -179,6 +179,9 @@ async fn isolated_installation() {
     assert_eq!(measures["database"]["retained_blob_bytes"], 0);
     assert_eq!(measures["database"]["orphan_blob_bytes"], 0);
     assert!(measures["pool"]["connections"].is_number());
+    assert_eq!(measures["blob_cache"]["hits"], 0);
+    assert_eq!(measures["blob_cache"]["misses"], 0);
+    assert_eq!(measures["blob_cache"]["bytes"], 0);
     let mut defaults = reqwest::header::HeaderMap::new();
     let base = if tls {
         defaults.insert(
