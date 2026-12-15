@@ -1,0 +1,17 @@
+/executor/
+/work/
+/worktrees/
+/target/
+**/node_modules/
+**/dist/
+**/playwright-report/
+**/test-results/
+**/.cache/
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.log
+/pages.toml
+/.local/
+/coverage/

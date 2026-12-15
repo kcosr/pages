@@ -1,0 +1,155 @@
+# Pages implementation contracts
+
+[Full plan](../PLAN.md) · [Product](../DESIGN.md) · [Agent operations](publishing.md#operations) · [Authorization](access.md) · [Database model](storage.md)
+
+These are proposed end-state contracts for the implementation stream. They describe the software to build. The SQL prototype and browser experiments do not expose a running API.
+
+## Deployment boundary
+
+Use one `pages` executable and one authoritative configuration. The service account has the runtime database role. Run migration commands separately with the owner role. The CLI client needs the management origin and an agent credential or Broker profile. No GUI user or agent needs filesystem access on the server.
+
+| Source | Fields and responsibility |
+| --- | --- |
+| Deployment configuration | Management and content origins, bind addresses, trusted proxy and Broker listener identity, TLS key references, connection limits, asset and upload size ceilings, allowed tenant endpoints and log redaction policy |
+| Protected environment or files | `DATABASE_URL` for runtime, separate owner connection for migrations, flow encryption keys and key IDs, client certificate and private key, cursor signing key. Support rotation and restrictive file permissions. |
+| Site settings in PostgreSQL | Operator-controlled `multi_user`, review on creation or update, allow public links, allow direct agents, enable text indexing and Empty Trash, tenant ID, client ID, membership source and setting versions |
+| Account state | Administrator flag, account status, enabled local login or verified Microsoft identity, groups, credential selection and project grants |
+| CLI profile | Management base URL, optional default project ID, credential reference, transport selection and approved Broker service/action mapping. Never put raw tokens in command arguments or source control. |
+
+Serve API and UI on the management origin. Resolve the content listener only to `GET` or `HEAD /v/{ticket}/{path}`. Optionally restrict agent ingress with a separate authenticated Broker listener. Refuse management cookies on agent endpoints. Never trust a client-supplied Host or forwarded header to choose a tenant, callback, origin or privileged identity.
+
+**Operational commands.** Provide `pages config check`, `pages db migrate`, `pages db verify`, `pages admin bootstrap`, `pages admin recovery`, `pages serve` and `pages search rebuild`. Restrict the database and bootstrap commands to operators. Expose process-only liveness and dependency-aware readiness on a private listener. Return build identity, migration version and dependency state to administrators without connection details or secrets.
+
+**Installation mode.** Use [single-user mode](access.md#single-user-mode) by default. All instances read `site.multi_user` from the same database. Restrict these actions to the operator channel.
+
+- `pages admin bootstrap` creates the local owner and library once. In single-user mode `pages admin reset-owner-password` resets only that owner's password via protected input, revokes existing sessions and tokens, and audits the reset. It cannot create a user or change ownership.
+- `pages admin enable-multi-user` requires an initialized installation and explicit confirmation. Under the site lock, enable local administration, advance `access_version` and audit once. Repeating the command reports the current state. Keep Microsoft integration off and preserve all data, shares and token bindings. Offer no reverse toggle that would silently strand existing users.
+
+## UI routes and state
+
+| Management URL | Expected behavior |
+| --- | --- |
+| `/` | Start in My pages. Offer Recent, Drafts and Trash. Add the project switcher and Shared with me only in multi-user mode. |
+| `/projects/{id}`, `/folders/{id}` | Main-pane listing, accessible breadcrumbs, restored selection and compatible sidebar selection |
+| `/p/{page_id}` | Resolve and pin the current publication. Keep UI panels outside the iframe. |
+| `/p/{page_id}/history/{revision}` | Authorized historical preview, comparison and restore. Never implicitly publish on navigation. |
+| `/search` | Query, scope, kind and optional body matching. Avoid putting private query text in analytics or access logs. |
+| `/drafts`, `/review/{submission_id}` | Pending or closed work, source comparison, audience, preview and conditional publish or reject |
+| `/new`, `/p/{page_id}/edit` | Package editor, saved-draft resume and explicit preview. No publication by autosave. |
+| `/s#<secret>` | Redeem link fragment. Remove it promptly. Keep the reader separate from ordinary library navigation. |
+| `/account`, `/admin` | Token controls, project administration, directory setup, policy settings, activity and diagnostics with action-specific permissions |
+| `/help`, `/help/{article_id}` | Bundled illustrated guide, task index, keyword search and accessible figure enlargement. Contextual links open the relevant article while preserving the current view or editor. |
+
+Use the URL for resource selection. Keep pinning and display preferences in the shell. Put pending file edits in an isolated editor state associated with one actor and page. Key the viewer by the selected ticket target, independent of tree visibility or focus. Do not remount it on a toolbar or search change. Clear private caches on account change. Provide accessible names, keyboard equivalents, visible focus, dialog focus return, reduced motion and mobile touch navigation.
+
+## API envelope
+
+Use the [HTTP and MCP operation map](publishing.md#operations) for content operations. The following routes supplement it. All paths below are relative to `/api/v1` except the OIDC browser redirects. Return an explicit JSON schema for each success and a common error shape. Use HTTPS, UTF-8, UUID identifiers, UTC RFC 3339 timestamps and cursor pagination.
+
+- Mutating operations accept a caller-generated `operation_id`. Idempotency covers business mutations, including decisions, moves and access changes. Login, one-use authentication callbacks, transient ticket issuance and read-only previews use their own security lifecycle. Chunk PUT uses its upload and index. Repeating a successful secret-issuing operation returns only metadata. Rotate a credential if the original response was lost.
+- Use the current item `version` for metadata, `expected_revision` for content, and the relevant project or site versions for authority-sensitive operations. Preview responses include exact affected IDs or a server-side selection reference, counts, owner, destination, grant changes, affected links and version preconditions. A commit supplies the same target and versions. Repeat all authorization and validation in the transaction.
+- Normalize API errors to `{error:{code,message,request_id,retryable}}`. Add a safe `current_revision` or `current_version` only for authorized conflicts. Use specific codes such as `revision_conflict`, `review_stale`, `title_unavailable`, `operation_mismatch`, `upload_expired` and `microsoft_sign_in_required`. Unknown write outcome requires a status query. Never echo raw SQL, provider tokens, file contents or hidden item paths.
+
+### Account and administration
+
+Return `multi_user` and the permitted actions in an authenticated session. In single-user mode show only personal account controls and applicable settings. Preselect the owner's sole project for tokens. Hide the Share action unless public links are enabled, then offer only **Anyone with the link**. Reject team-only operations at the service boundary, including direct API requests, cross-project moves and restricted link creation. Return `404` for unavailable routes. Reject attempts to set `multi_user` through the settings API. Keep project listing scoped to **My pages** across HTTP, CLI and MCP.
+
+| Operations | Authorization and contract |
+| --- | --- |
+| `POST /session`, `GET /session`, `DELETE /session` | Local login, current identity and allowed actions, logout. Rotate the secure session cookie and CSRF value at sign-in. |
+| `POST /account/password` | Local account holder's session and current password. Replace the verifier, revoke sessions and tokens, audit and require a new sign-in. |
+| `GET /auth/microsoft/start` and `GET /auth/microsoft/callback` on the management origin | Browser-only redirects, one-time state, PKCE and safe local return per the [Entra flow](access.md#sign-in) |
+| `GET /account/tokens`, `POST /account/tokens`, `POST /account/tokens/{id}/revoke` | Session owner. Create with name, ingress, project IDs, scope list and expiry. Return secret once. Recheck user rights at issuance and use. |
+| `GET /principals` | Permission-filtered search of eligible people and groups. No wholesale directory enumeration. |
+| `GET /admin/users`, `POST /admin/users`, `PATCH /admin/users/{id}` | Administrator. Local or invited Microsoft account, immutable external ID, enablement, reset, administrator assignment and last-recovery-admin protection |
+| `GET /admin/groups`, `POST /admin/groups`, `PATCH /admin/groups/{id}`, `PUT /admin/groups/{id}/members` | Administrator. Versioned complete local member set, impact preview and audit. Reject manual members for external groups. |
+| `GET /admin/directory`, `PUT /admin/directory`, `POST /admin/directory/test`, `POST /admin/directory/refresh` | Administrator. Versioned [Microsoft settings](access.md#microsoft-settings), mapping management, diagnostics and Graph-only manual refresh |
+| `GET /admin/publishing-policy`, `PUT /admin/publishing-policy` | Administrator. Versioned `review_new` and `review_updates`. Display effective outcomes without releasing queued drafts. |
+| `GET /admin/settings`, `PUT /admin/settings`, `GET /admin/audit` | Administrator. Public link, direct agent, indexing and purge switches, plus sanitized operational events. Restrict content detail to authorized project owners. |
+
+**Directory contract.** `GET /admin/directory` returns the [Microsoft settings](access.md#microsoft-settings), tenant and client IDs, configuration version and effective source. `PUT` requires the current version and one complete settings object. Validate both switches, credentials and all timer bounds before writing. Reject unknown fields, including `membership_renewal`. Keep secrets outside the response. A timing-only change updates scheduling and applicable deadlines without resetting existing observations. A source change invalidates the previous generation. Test discovery and callback setup without Graph permissions when Graph is off. Refuse manual directory refresh in that mode.
+
+Show users whether membership came from sign-in or Graph. If an authorized operation requires expired sign-in groups, return `microsoft_sign_in_required` with a safe management link. Agent tools give that link to the person. After sign-in recheck current permission on the original operation. Preserve 404 for inaccessible targets without revealing which grant would open them.
+
+### Library and recovery
+
+| Operations | Authorization and contract |
+| --- | --- |
+| `POST /projects`, `PATCH /projects/{id}`, `POST /projects/{id}/transfer-owner` | Administrator creates a team project with a named owner. Owner renames or transfers after current checks. |
+| `GET` and `PUT /projects/{id}/members` or `/items/{id}/grants` | Owner. Request specifies expected access version and direct principal and role pairs. Show inherited sources independently. Project members apply to shared projects only. |
+| `GET /items/{id}/access`, `GET /recent`, `GET /trash` | Return caller actions and permitted access reasons. Only owners can inspect other users' effective grants and project Trash. |
+| `PATCH /items/{id}`, `POST /items/{id}/move-preview` and `/move` | Title or parent change. Supply expected item version, destination and preview versions. A project change selects stricter transfer checks in the same operation. |
+| `POST /items/{id}/trash-preview` and `/trash`, `POST /trash/{batch}/restore-preview` and `/restore` | Owner-confirmed batch. Resolve conflicts at the destination, preserve nested deletions and revoke existing link secrets. |
+| `POST /trash/empty-preview` and `/trash/empty` | Only when enabled. Freshly authenticated Owner, exact project and batch set, single-use confirmation and operation UUID. |
+| `GET /pages/{id}/links`, `POST /pages/{id}/links`, `POST /links/{id}/revoke` | Owner. Audience, named principal IDs where applicable, optional snapshot number, expiry and version preconditions. Return raw secret once. |
+| `POST /links/redeem`, `POST /views`, `POST /views/renew` | Explicit link or current session. Return only the selected target, short-lived frame URL and expiry. Renew only a still-authorized ticket without changing its target. |
+| `GET /drafts`, `GET /submissions/{id}/review`, `GET /submissions/{id}/files` | Authorized reviewer or submitting author with continuing rights. Return bounded diffs or file ranges for that immutable proposal. |
+| `POST /submissions/{id}/publish` and `/reject` | Reviewer session. Require the exact submission, manifest, expected live base, item, project and policy versions. Include a note on rejection. |
+| `POST /pages/{id}/revisions/{n}/withdraw` | Owner and current impact preview. Withdraw the package across all its same-page publication numbers. |
+
+### Editor operations
+
+- `POST /editor/drafts` accepts the package contract and either a new destination or existing page ID with expected live revision. Create a private `working` submission. A new save may replace only the same session user's working submission with that exact page and base. Preserve the original immutable package for audit. No bearer can supply `replaces_submission_id` on a publishing route.
+- `GET /editor/drafts/{id}` and `GET /editor/drafts/{id}/files` require the author's session and continuing rights. `POST /views` can issue a working preview only to that same session user. Hide unfinished work from reviewers, links, indexes and agent tools. `POST /editor/drafts/{id}/discard` closes only the author's selected working copy.
+- `POST /editor/drafts/{id}/submit` requires the author, a current base and the exact saved digest. Promote working to pending. A distinct optional `supersedes_pending_id` can close a pending proposal only by this author, with the same page and base. No simultaneous self-publication. Invalidate working preview tickets at submission. Every approval operation requires pending state.
+- Derive browser and MCP schemas from the shared registry with explicit credential-class allowlists. Use the common package, authorization and transaction logic for editor operations. No endpoint accepts raw SQL, executable build commands, arbitrary URLs or trusted actor fields.
+
+### Owner recovery
+
+Project reassignment and conversion require multi-user mode. A single owner who loses their password uses the [operator reset](#deployment-boundary) and keeps the same account.
+
+A recovery administrator can request reassignment of an ownerless shared project or conversion of a disabled person's personal root via `POST /admin/recoveries`. Require fresh authentication, reason, project, original owner, proposed new owner, operation kind and owner and project versions. Return an expiring reference and impact summary, without granting read access. No ordinary administrator endpoint can execute a conversion.
+
+A distinct authorized operator runs `pages admin recovery inspect ID`, then `pages admin recovery apply ID` or `pages admin recovery reject ID` through a separately protected operator channel. Require an authenticated, independently bound operator identity. Refuse the requester and proposed recipient as approver. A personal conversion additionally requires explicit recorded organizational authorization. Recheck the disabled state, intended recipient, expiry and versions. Cancel a recovery if the original block has cleared. If a team has no independent operator, keep the project suspended until its owner is re-enabled. Owner reactivation restores personal access through an audited recovery action with revoked links remaining off.
+
+Record request, decision, old and new IDs, actor and time. Apply changes and revoke old access in one transaction. Never grant the approving operator content access. Test stale requests, requester self-approval, an unbound operator, an unblocked owner, refused conversion and approved shared reassignment.
+
+## CLI contract
+
+| Command | Operation |
+| --- | --- |
+| `pages projects`, `pages list`, `pages search` | List authorized destinations or results, with explicit project, folder, query, kind, text and cursor options |
+| `pages get`, `pages files`, `pages history` | Read a stable page, authorized files or publication history. Select one revision for all file reads. |
+| `pages publish PATH --name TITLE --project ID --folder PATH` | Create from a document or directory. Resolve an explicit destination within the selected project. Default to the authorized personal root when no other destination was requested. |
+| `pages publish PATH --page ID --expected-revision N` | Submit a complete replacement. Require an explicit null base for a never-published proposal. Never resolve updates by title. |
+| `pages restore --page ID --revision N --expected-revision M` | Submit a proposal from a same-page historical publication, following update policy |
+| `pages status --submission ID`, `pages receipt --operation ID` | Current state or original operation receipt with current authorization |
+| `pages folder create` | Optional nested organization when authorized. Move, delete and sharing continue to require the browser confirmation workflows. |
+
+Support `--draft-only`, `--message`, `--operation-id`, `--json` and `--via direct` or `--via broker` on the applicable commands. Use exit 0 for a durable accepted result, including a pending draft, with an explicit status in the receipt. Use separate exit codes for usage, authentication or denial, conflict, unavailable service and uncertain outcomes. Keep diagnostics separate from JSON output. Do not report a pending draft as published.
+
+### Example create request
+
+```json
+{
+  "operation_id": "315bb5d5-d222-4690-8984-11d6af8fdc96",
+  "project_id": "20167dd1-f509-4ce3-8eba-ff88a6a82be6",
+  "parent_id": null,
+  "title": "Build planner",
+  "files": [{"path":"index.html","text":"<!doctype html><title>Build planner</title><h1>Build planner</h1>"}],
+  "draft_only": false,
+  "message": "Initial planner"
+}
+```
+
+A false `draft_only` asks the server to apply policy. It cannot override review. The [response example](publishing.md#receipt-and-errors) shows the result on an existing page awaiting a decision. CLI and MCP do not expose a bypass for human review.
+
+## Production schema details
+
+The [validated SQL](schema.sql) models the main relationships. Implement the following additions directly in the initial production migrations described in [the plan](../PLAN.md). They extend the design beyond the PostgreSQL prototype. Keep a single schema definition in the application.
+
+| Area | Concrete implementation |
+| --- | --- |
+| Deployment settings | Add `site.index_text boolean`, `site.index_generation bigint` and `site.allow_empty_trash boolean`, initially false, 1 and false. Record explicit policy and configuration changes in the same transaction as their audit event. |
+| Concurrency | Give principals and groups an expected version for administrator edits. Keep role, tree and link mutation counters transactionally consistent. Bind editor replacements with nullable `submissions.replaces_submission_id` and a same-page foreign key. A unique non-null replacement target and locked supersession prevent two saves from replacing the same proposal. |
+| Working draft states | Add `working` to `decision` and `editor` to review reasons. Keep decision fields null for working and pending. Replace the prototype transition trigger with explicit working → pending or superseded, and pending → published, rejected or superseded. Restrict initiation to the editor service for working rows. Publication foreign keys still require published state. Index working rows by author and page. Serialize transitions against the selected immutable ID and check the expected row count. |
+| Refresh and activity | Use the indexed `next_refresh_at`, observation source, last successful check, attempt time and error code on `entra_users`. Keep these fields free of Microsoft user tokens. Keep observed evidence expiration separate from retry scheduling. Maintain session authentication time for step-up requirements and `credentials.revocation_reason` to distinguish sign-out, routine rotation and security incidents. |
+| Ownership suspension | Add `projects.suspended_at` and `suspension_reason` plus `recovery_requests` with requester, target project, old and new owner, reason, expected versions, expiry, independent decision identity and terminal state. Check them on every access path. A block immediately prevents content and link access. Recovery requires a specific authorized action. |
+| Transfers | Make same-project tree and batch references deferrable for the admitted subtree transaction. Keep upload target binding explicit for updates with `uploads.target_page_id` and a matching project constraint. Refuse open uploads and working or pending submissions. Delete consumed and expired-but-unswept upload rows targeting moved items before switching project keys. Coordinate new upload reservations with the same project lock. Preserve original project in audit. Rebind current receipt project and previously restored trash-batch references via composite `ON UPDATE CASCADE` when an item changes project. Reauthorize on the new target. |
+| Purge control | Add `purge_confirmations` with hashed random handle, session, owner, project, expected tree version, expiry, batch set digest and consumed time. Single-use conditional claim, exact set re-evaluation and fresh authentication are mandatory. Keep the feature switch off on a fresh installation. |
+| Storage reclamation | Add `blobs.created_at`. In Submit lock reused digests in sorted order with `FOR KEY SHARE`, retry insertion from the verified staged bytes if the row vanished, then link the file in that transaction. Provide a narrow, fixed-search-path locking function for this operation so runtime callers need no general blob update privilege. A conflicting insert alone does not pin the existing row. A narrowly granted maintenance routine selects aged candidates `FOR UPDATE SKIP LOCKED`, then checks again for manifest and staging references in a fresh statement before deletion. Use a grace period longer than the maximum upload lifetime. The runtime has no unrestricted blob delete privilege. |
+| Idempotency after purge | Keep the operation UUID, initiating user, request hash and generic removed status. Null item and submission references and remove identifying result fields inside the approved purge routine. Replaying an old key cannot recreate the page. |
+
+**Permanent removal transaction.** Use a dedicated non-login function owner with only required table permissions. Apply a trusted fixed search path, fully qualified objects and explicit execution grants to every privileged routine. Revoke public execution. Allow the runtime to execute a single fixed routine guarded by the installation switch and the confirmed project and identity. Lock project and selected batches. Recheck that every affected node is trashed. In the creation migrations declare the circular item and batch, page and head, publication and submission (including base, restore and replacement), package and entry-file references `DEFERRABLE`. Defer those checks until commit during the controlled operation. Revoke and remove link and ticket records, then remove recents, derived text, access grants, consumed uploads and any other delivery state. Replace affected receipts with tombstones. Remove withdrawal markers, publications, submissions, manifest entries, packages, heads, items and batch rows in dependency order. Retain sanitized audit evidence. Any failure rolls back the whole operation. Blob collection is independent and must be safe to repeat.
+
+**Foreign-key review before migration freeze.** Run a combined test at migration step 02 for transfer after a prior restore, active and leftover consumed and expired uploads, repeated draft replacement, rejection, withdrawal, purge and a second project's retained blob. Compete orphan collection against concurrent submission and verify successful file linking or a bounded retry. Repeat end-to-end at 15. Verify initially deferred constraints at commit, failed-operation rollback, and negative privileges with the actual service role. No permanent-removal operation was run during design work.
