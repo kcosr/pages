@@ -89,44 +89,87 @@ impl Prepared {
         })
     }
     pub(super) async fn pin(&self, db: &mut PgConnection) -> Result<()> {
-        let mut unique = BTreeMap::new();
+        const INSERT_BATCH_BYTES: usize = 2 * 1024 * 1024;
+        let mut unique: BTreeMap<Vec<u8>, &[u8]> = BTreeMap::new();
         let mut offset = 0;
         for file in &self.manifest.entries {
-            unique.insert(&file.sha256, &self.bytes[offset..offset + file.size]);
+            let hash = hex::decode(&file.sha256).map_err(|_| Error::internal())?;
+            unique.insert(hash, &self.bytes[offset..offset + file.size]);
             offset += file.size;
         }
-        for (hex_hash, bytes) in unique {
-            let hash = hex::decode(hex_hash).map_err(|_| Error::internal())?;
-            // A concurrent collector may have deleted an old orphan. The
-            // INSERT conflict case is always followed by a fresh key-share lock.
-            let mut pinned = false;
-            for _ in 0..3 {
-                if sqlx::query_scalar::<_, bool>("SELECT pin_blob($1)")
-                    .bind(&hash)
-                    .fetch_one(&mut *db)
-                    .await?
-                {
-                    pinned = true;
-                    break;
+        // Keep digests in ascending bytea order to match collect_blobs' lock order.
+        let mut remaining: Vec<Vec<u8>> = unique.keys().cloned().collect();
+        for _ in 0..3 {
+            if remaining.is_empty() {
+                return Ok(());
+            }
+            let pinned: Vec<(Vec<u8>, bool)> = sqlx::query_as(
+                "WITH ordered AS (
+                     SELECT digest FROM unnest($1::bytea[]) WITH ORDINALITY AS t(digest, ord)
+                     ORDER BY ord OFFSET 0
+                 )
+                 SELECT digest::bytea, pin_blob(digest) FROM ordered",
+            )
+            .bind(&remaining)
+            .fetch_all(&mut *db)
+            .await?;
+            let missing: Vec<Vec<u8>> = pinned
+                .into_iter()
+                .filter_map(|(digest, ok)| (!ok).then_some(digest))
+                .collect();
+            if missing.is_empty() {
+                return Ok(());
+            }
+            // Insert missing blobs in bounded batches while preserving digest order.
+            // Any row that hits ON CONFLICT DO NOTHING (raced with another uploader)
+            // remains for the next attempt to take a fresh key-share lock via pin_blob.
+            let mut conflicts = Vec::new();
+            let mut idx = 0;
+            while idx < missing.len() {
+                let mut batch_digests = Vec::new();
+                let mut batch_bytes = Vec::new();
+                let mut batch_size = 0usize;
+                while idx < missing.len() {
+                    let digest = &missing[idx];
+                    let bytes = unique[digest];
+                    if !batch_digests.is_empty()
+                        && batch_size.saturating_add(bytes.len()) > INSERT_BATCH_BYTES
+                    {
+                        break;
+                    }
+                    batch_digests.push(digest.clone());
+                    batch_bytes.push(bytes);
+                    batch_size = batch_size.saturating_add(bytes.len());
+                    idx += 1;
                 }
-                let n = sqlx::query(
-                    "INSERT INTO blobs(digest,bytes) VALUES($1,$2) ON CONFLICT DO NOTHING",
+                let inserted: Vec<Vec<u8>> = sqlx::query_scalar(
+                    "INSERT INTO blobs(digest,bytes)
+                     SELECT d, b
+                     FROM unnest($1::bytea[], $2::bytea[]) AS t(d, b)
+                     ON CONFLICT DO NOTHING
+                     RETURNING digest::bytea",
                 )
-                .bind(&hash)
-                .bind(bytes)
-                .execute(&mut *db)
-                .await?
-                .rows_affected();
-                if n == 1 {
-                    pinned = true;
-                    break;
+                .bind(&batch_digests)
+                .bind(&batch_bytes)
+                .fetch_all(&mut *db)
+                .await?;
+                if inserted.len() != batch_digests.len() {
+                    let inserted_set: std::collections::HashSet<&[u8]> =
+                        inserted.iter().map(Vec::as_slice).collect();
+                    for digest in batch_digests {
+                        if !inserted_set.contains(digest.as_slice()) {
+                            conflicts.push(digest);
+                        }
+                    }
                 }
             }
-            if !pinned {
-                return Err(Error::unavailable());
-            }
+            remaining = conflicts;
         }
-        Ok(())
+        if remaining.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::unavailable())
+        }
     }
 }
 

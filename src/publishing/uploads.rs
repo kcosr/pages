@@ -67,23 +67,94 @@ impl Staged {
         write: bool,
     ) -> Result<Self> {
         require_scope(actor, "submit")?;
-        let row = Self::fetch(db, actor, id, false).await?;
-        if write {
-            lock_project(db, row.project_id, false).await?;
+        if !write {
+            let row = Self::fetch(db, actor, id, false).await?;
+            required_role(
+                db,
+                actor,
+                row.project_id,
+                row.parent_id.or(row.target_page_id),
+                Role::Contributor,
+            )
+            .await?;
+            return Ok(row);
         }
-        required_role(
-            db,
-            actor,
-            row.project_id,
-            row.parent_id.or(row.target_page_id),
-            Role::Contributor,
+        // Preserve exact lock order (projects FOR SHARE before uploads FOR UPDATE)
+        // and error precedence (actor scope, upload expiry/consumption, suspended
+        // project, then contributor role) in two queries instead of four.
+        let (project_id, expired, consumed, active_project): (Uuid, bool, bool, bool) =
+            sqlx::query_as(
+                "SELECT u.project_id, u.expires_at<=clock_timestamp(), u.consumed_by IS NOT NULL,
+                        p.suspended_at IS NULL
+                 FROM uploads u
+                 JOIN projects p ON p.id=u.project_id
+                 WHERE u.id=$1 AND u.credential_id=$2 AND u.user_id=$3
+                 FOR SHARE OF p",
+            )
+            .bind(id)
+            .bind(actor.credential_id)
+            .bind(actor.user_id)
+            .fetch_one(&mut *db)
+            .await?;
+        if !actor.allows(project_id) {
+            return Err(Error::missing());
+        }
+        if expired {
+            return Err(Error::conflict(
+                "upload_expired",
+                "The upload expired. Start a new upload.",
+            ));
+        }
+        if consumed {
+            return Err(Error::conflict(
+                "upload_consumed",
+                "This upload was already submitted. Check the original operation.",
+            ));
+        }
+        if !active_project {
+            return Err(Error::missing());
+        }
+        #[derive(sqlx::FromRow)]
+        struct Locked {
+            #[sqlx(flatten)]
+            staged: Staged,
+            rank: i32,
+        }
+        let locked: Locked = sqlx::query_as(
+            "SELECT id,project_id,target_page_id,parent_id,total_bytes,manifest_hash::bytea AS manifest_hash,
+                    expires_at, expires_at<=clock_timestamp() AS expired,
+                    sealed_at IS NOT NULL AS sealed, consumed_by IS NOT NULL AS consumed,
+                    item_role($3,project_id,coalesce(parent_id,target_page_id)) AS rank
+             FROM uploads WHERE id=$1 AND credential_id=$2 AND user_id=$3 FOR UPDATE",
         )
+        .bind(id)
+        .bind(actor.credential_id)
+        .bind(actor.user_id)
+        .fetch_one(&mut *db)
         .await?;
-        if write {
-            Self::fetch(db, actor, id, true).await
-        } else {
-            Ok(row)
+        let role = match locked.rank {
+            1 => Role::Viewer,
+            2 => Role::Contributor,
+            3 => Role::Manager,
+            4 => Role::Owner,
+            _ => return Err(Error::missing()),
+        };
+        if role < Role::Contributor {
+            return Err(Error::forbidden());
         }
+        if locked.staged.expired {
+            return Err(Error::conflict(
+                "upload_expired",
+                "The upload expired. Start a new upload.",
+            ));
+        }
+        if locked.staged.consumed {
+            return Err(Error::conflict(
+                "upload_consumed",
+                "This upload was already submitted. Check the original operation.",
+            ));
+        }
+        Ok(locked.staged)
     }
 
     async fn status(&self, db: &mut PgConnection, actor: &Actor) -> Result<Value> {
