@@ -90,6 +90,7 @@ pub struct Scenario {
     pub challenge: String,
     pub claims: Value,
     pub graph_groups: Vec<Uuid>,
+    pub graph_name: &'static str,
     pub memberships: HashMap<Uuid, Vec<Uuid>>,
     pub parents: HashMap<Uuid, Uuid>,
     pub disabled: Option<Uuid>,
@@ -311,7 +312,7 @@ async fn serve(State(peer): State<Peer>, request: Request) -> Response {
         )
             .into_response();
     }
-    Json(json!({"id":item,"accountEnabled":mock.active && mock.disabled!=Some(oid),"displayName":"From Graph"})).into_response()
+    Json(json!({"id":item,"accountEnabled":mock.active && mock.disabled!=Some(oid),"displayName":mock.graph_name})).into_response()
 }
 
 pub async fn fixture() -> (Registration, Provider, Mock) {
@@ -319,6 +320,10 @@ pub async fn fixture() -> (Registration, Provider, Mock) {
         tenant: Uuid::new_v4(),
         client: Uuid::new_v4(),
     };
+    fixture_for(reg).await
+}
+
+pub async fn fixture_for(reg: Registration) -> (Registration, Provider, Mock) {
     let mut provider = configured_provider(vec![rand::random()]);
     let control = Arc::new(Mutex::new(Scenario {
         object: Uuid::new_v4(),
@@ -326,6 +331,7 @@ pub async fn fixture() -> (Registration, Provider, Mock) {
         challenge: B64.encode(crate::digest(b"verifier")),
         claims: json!({}),
         graph_groups: vec![],
+        graph_name: "From Graph",
         memberships: HashMap::new(),
         parents: HashMap::new(),
         disabled: None,

@@ -493,3 +493,140 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
             .all(|g| matches!(g.as_str(), "client_credentials" | "authorization_code"))
     );
 }
+
+// Local-only reverse proxy for the browser walkthrough. The provider already
+// verifies PKCE and signs the authorization response. Return that code to
+// Pages here so Chromium never navigates to the external authorization URL.
+async fn guide_proxy(
+    axum::extract::State((reg, mock)): axum::extract::State<(super::Registration, Mock)>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{StatusCode, header};
+    let headers = request.headers_mut();
+    let host = headers[header::HOST].to_str().unwrap();
+    assert!(
+        host.strip_prefix("localhost:")
+            .is_some_and(|s| s.parse::<u16>().is_ok())
+    );
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        assert_eq!(origin, &format!("http://{host}"));
+        headers.insert(
+            header::ORIGIN,
+            "https://pages.example.test".parse().unwrap(),
+        );
+    }
+    headers.insert(header::HOST, "pages.example.test".parse().unwrap());
+    let start = request.uri().path() == "/auth/microsoft/start";
+    if request.method() == Method::POST && request.uri().path() == "/api/v1/admin/directory/refresh"
+    {
+        // Only the next directory observation encounters upstream throttling.
+        // The last good observation and the retry time must both stay visible.
+        mock.lock().unwrap().fail_user = 429;
+    }
+    let mut response = next.run(request).await;
+    if start && response.status() == StatusCode::SEE_OTHER {
+        let location = response.headers()[header::LOCATION].to_str().unwrap();
+        assert!(location.starts_with(&(reg.authorize() + "?")));
+        let url = url::Url::parse(location).unwrap();
+        let args: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(args["scope"], "openid profile");
+        assert_eq!(args["code_challenge_method"], "S256");
+        let mut peer = mock.lock().unwrap();
+        peer.challenge = args["code_challenge"].clone();
+        peer.nonce = args["nonce"].clone();
+        let callback = format!(
+            "/auth/microsoft/callback?state={}&code=fixture",
+            args["state"]
+        );
+        response
+            .headers_mut()
+            .insert(header::LOCATION, callback.parse().unwrap());
+    }
+    response
+}
+
+// Run with npm run guide:capture -- microsoft from web/. This launches the
+// actual embedded application with a private database and signed local peer.
+#[tokio::test]
+async fn microsoft_guide() {
+    if std::env::var("PAGES_UI_SCENARIO").as_deref() != Ok("guide-team")
+        || std::env::var("PAGES_GUIDE_FILTER").as_deref() != Ok("microsoft")
+    {
+        return;
+    }
+    let pg = super::fixture::Postgres::new().await;
+    let (reg, provider, mock) = super::peer::fixture_for(super::Registration {
+        tenant: uuid::uuid!("11111111-1111-4111-8111-111111111111"),
+        client: uuid::uuid!("22222222-2222-4222-8222-222222222222"),
+    })
+    .await;
+    let group = uuid::uuid!("33333333-3333-4333-8333-333333333333");
+    {
+        let mut s = mock.lock().unwrap();
+        s.object = uuid::uuid!("44444444-4444-4444-8444-444444444444");
+        s.claims = json!({"name":"Mira Chen","groups":[group]});
+        s.graph_name = "Mira Chen";
+        s.graph_groups = vec![group];
+    }
+    let mut app = App::test(pg.runtime.clone());
+    let config = Arc::make_mut(&mut app.config);
+    config.management_origin = "https://pages.example.test".into();
+    config.content_origin = "https://content.example.test".into();
+    app.microsoft = Arc::new(Microsoft {
+        provider: Some(provider),
+        ..Default::default()
+    });
+    let password = crate::secret();
+    let verifier = auth::hash_password(&password).await.unwrap();
+    auth::create_user(
+        &mut pg.runtime.acquire().await.unwrap(),
+        "ada",
+        "Ada",
+        &verifier,
+        true,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE site SET multi_user=true")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    let worker = microsoft::start_worker(app.clone());
+    let router = server::management(app).layer(axum::middleware::from_fn_with_state(
+        (reg, mock.clone()),
+        guide_proxy,
+    ));
+    let site = Endpoint::run(router, "pages.example.test").await;
+    let status = timeout(
+        Duration::from_secs(90),
+        tokio::process::Command::new("node")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .arg("tests/guide/microsoft.mjs")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", std::env::var_os("HOME").unwrap())
+            .env(
+                "PAGES_GUIDE_ORIGIN",
+                site.base.replace("127.0.0.1", "localhost"),
+            )
+            .env("PAGES_FIXTURE_PASSWORD", password)
+            .env(
+                "PAGES_CAPTURE",
+                std::env::var_os("PAGES_CAPTURE").unwrap_or_default(),
+            )
+            .env("PAGES_FIXTURE_TENANT", reg.tenant.to_string())
+            .env("PAGES_FIXTURE_CLIENT", reg.client.to_string())
+            .env("PAGES_FIXTURE_GROUP", group.to_string())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    worker.abort();
+    assert!(status.success());
+    let state = mock.lock().unwrap();
+    assert_eq!(state.exchanges, 2);
+    assert!(state.graph_batches > 0);
+}

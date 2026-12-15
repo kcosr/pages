@@ -87,6 +87,8 @@ Read the directory again with GET after a change to obtain the full updated list
 
 The local signed-provider tests run with `PAGES_TEST_PG_BIN=/path/to/postgresql/bin cargo test --locked --lib microsoft`. They exercise code exchange, token validation, state consumption and Graph changes without tenant credentials. Repeat the pilot checks against your actual registration and Conditional Access policies before rollout.
 
+To exercise the [Microsoft walkthrough](../guide/microsoft.md) in Chromium, build the web app, install the web project's Playwright Chromium and keep service database settings out of the shell. From the repository root, run `PAGES_TEST_PG_BIN=/path/to/postgresql/bin npm --prefix web run guide:capture -- --check microsoft`. The test uses a private PostgreSQL instance and a local signed identity provider. It signs in twice, changes membership sources and verifies that a throttled Graph request leaves the previous observation visible. This check leaves the guide files untouched. Times shown for observations and scheduled checks can change between runs.
+
 ## Run the isolated tenant acceptance
 
 The deterministic test above starts ephemeral management, content and managed MCP listeners backed by PostgreSQL. It uses a local signed Microsoft simulator, two synthetic people, a nested group and a restricted link. **A passing simulator test does not establish live tenant acceptance.** Record tenant observations separately.

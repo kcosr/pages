@@ -65,5 +65,10 @@ case "${1:-}" in
     browser_scenario team
     npm run guide:capture --prefix web -- --check sharing
     ;;
+  11)
+    run_tests --lib microsoft
+    node tests/microsoft/tenant.mjs --check
+    npm run guide:capture --prefix web -- --check microsoft
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
