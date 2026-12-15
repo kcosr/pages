@@ -82,6 +82,10 @@ class RouteBoundary extends Component<{ resetKey: string; children: ReactNode },
     return { error }
   }
 
+  componentDidCatch(error: unknown) {
+    console.error(error)
+  }
+
   componentDidUpdate(previous: { resetKey: string }) {
     if (previous.resetKey !== this.props.resetKey && this.state.error) {
       resetFailedRoutes()
@@ -321,6 +325,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
   const liveRoute = Boolean(
     pagePath ||
     listingPath ||
+    route.type === 'search' ||
     route.type === 'shared' ||
     route.type === 'recent' ||
     route.type === 'trash' ||

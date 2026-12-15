@@ -713,3 +713,65 @@ test('revocation clears stale sidebar items and focus refreshes library routes',
   await expect(sidebar.getByText('Comet log')).toBeVisible()
   data.verify()
 })
+
+test('focus refreshes standalone search results and sidebar after revocation', async ({ page }) => {
+  const data = await install(page)
+  let revoked = false
+  await page.route('**/api/v1/search?*', (route) =>
+    route.fulfill({
+      json: {
+        items: revoked
+          ? []
+          : [
+              {
+                id: 'guide',
+                kind: 'page',
+                title: 'Through Webb’s eyes',
+                project_id: 'project',
+                parent_id: 'folder',
+                path: [{ id: 'project', kind: 'project', title: 'My pages' }],
+                live_no: 3,
+                role: 'viewer',
+                changed_at: '2026-12-15T09:42:00Z',
+                allowed_actions: ['view'],
+              },
+            ],
+        next_cursor: null,
+      },
+    }),
+  )
+  await page.route('**/api/v1/items*', (route) => {
+    const params = new URL(route.request().url()).searchParams
+    if (revoked && params.get('project_id') === 'project') {
+      return route.fulfill({
+        json: {
+          items: [],
+          next_cursor: null,
+          project: {
+            id: 'project',
+            kind: 'personal',
+            name: 'My pages',
+            role: 'owner',
+            allowed_actions: ['browse', 'create_folder', 'create_page'],
+          },
+          folder: null,
+          path: [{ id: 'project', kind: 'project', title: 'My pages' }],
+        },
+      })
+    }
+    return route.fallback()
+  })
+  await page.goto(origin + '/')
+  const sidebar = page.getByRole('complementary')
+  await expect(sidebar.getByText('Field guides')).toBeVisible()
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(page).toHaveURL(origin + '/search')
+  const main = page.getByRole('main')
+  await main.getByRole('searchbox').fill('Webb')
+  await expect(main.getByText('Through Webb’s eyes')).toBeVisible()
+  revoked = true
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(main.getByText('Through Webb’s eyes')).toHaveCount(0)
+  await expect(sidebar.getByText('Field guides')).toHaveCount(0)
+  data.verify()
+})
