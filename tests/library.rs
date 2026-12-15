@@ -1176,25 +1176,30 @@ async fn folder_listing_scopes_withdrawal_check_to_selected_candidates() {
         .fetch_one(&pg.runtime)
         .await
         .unwrap();
-    fn check_withdrawals(node: &Value) {
+    fn check_withdrawals(node: &Value, found: &mut bool) {
         if node["Relation Name"].as_str() == Some("withdrawals") {
+            *found = true;
             assert_ne!(
                 node["Node Type"].as_str(),
                 Some("Seq Scan"),
                 "children.sql must not scan all withdrawals: {node}"
             );
+            let loops = node["Actual Loops"].as_u64().unwrap_or(0);
+            let rows = node["Actual Rows"].as_u64().unwrap_or(0);
             assert!(
-                node["Actual Rows"].as_u64().unwrap_or(0) <= 2,
+                loops <= 2 && rows * loops <= 2,
                 "withdrawal lookup must scale with candidate page size: {node}"
             );
         }
         if let Some(children) = node["Plans"].as_array() {
             for child in children {
-                check_withdrawals(child);
+                check_withdrawals(child, found);
             }
         }
     }
-    check_withdrawals(&plan[0]["Plan"]);
+    let mut found = false;
+    check_withdrawals(&plan[0]["Plan"], &mut found);
+    assert!(found, "expected a scoped withdrawals lookup in plan");
     // Visible page Atlas is still listed; withdrawing Atlas hides it immediately.
     let listed = call(&app, &sam, "list_items", json!({"parent_id":id(8)})).await;
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
@@ -1207,4 +1212,108 @@ async fn folder_listing_scopes_withdrawal_check_to_selected_candidates() {
         .unwrap();
     let hidden = call(&app, &sam, "list_items", json!({"parent_id":id(8)})).await;
     assert_eq!(hidden["items"], json!([]));
+}
+
+#[tokio::test]
+async fn prefix_search_paginates_duplicate_exact_matches_and_excludes_withdrawn() {
+    let (pg, app) = setup().await;
+    let ada = person(1);
+    let sam = person(2);
+    let f1 = call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"parent_id":id(8),"title":"One"}),
+    )
+    .await;
+    let f2 = call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"parent_id":id(8),"title":"Two"}),
+    )
+    .await;
+    let e1 = call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"parent_id":f1["id"],"title":"Re"}),
+    )
+    .await;
+    let e2 = call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"parent_id":f2["id"],"title":"RE"}),
+    )
+    .await;
+    let p1 = call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"parent_id":id(8),"title":"Read"}),
+    )
+    .await;
+    // Also create a hidden sibling outside Guides that matches "re".
+    call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"project_id":id(6),"title":"Remote Secret"}),
+    )
+    .await;
+    // Paginate one result at a time across both exact matches ("re") and the prefix match ("read").
+    let mut cursor = Value::Null;
+    let mut seen = Vec::new();
+    loop {
+        let mut req = json!({"q":"re","limit":1});
+        if !cursor.is_null() {
+            req["cursor"] = cursor;
+        }
+        let res = call(&app, &sam, "search_pages", req).await;
+        for row in res["items"].as_array().unwrap() {
+            seen.push((
+                row["id"].as_str().unwrap().to_owned(),
+                row["match_reason"].as_str().unwrap().to_owned(),
+            ));
+        }
+        cursor = res["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    let mut exact_ids = [
+        e1["id"].as_str().unwrap().to_owned(),
+        e2["id"].as_str().unwrap().to_owned(),
+    ];
+    exact_ids.sort();
+    assert_eq!(
+        seen,
+        vec![
+            (exact_ids[0].clone(), "exact".into()),
+            (exact_ids[1].clone(), "exact".into()),
+            (p1["id"].as_str().unwrap().to_owned(), "prefix".into()),
+        ]
+    );
+    // Folder scope restricts prefix search to descendants of f1 only.
+    let scoped = call(
+        &app,
+        &sam,
+        "search_pages",
+        json!({"q":"re","scope":"folder","folder_id":f1["id"]}),
+    )
+    .await;
+    assert_eq!(scoped["items"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped["items"][0]["id"], e1["id"]);
+    // Withdrawing Atlas hides it from short prefix search ("at").
+    let before = call(&app, &sam, "search_pages", json!({"q":"at"})).await;
+    assert_eq!(before["items"].as_array().unwrap().len(), 1);
+    sqlx::query("INSERT INTO withdrawals(package_id,withdrawn_by,reason) VALUES($1,$2,'test')")
+        .bind(id(11))
+        .bind(id(1))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let after = call(&app, &sam, "search_pages", json!({"q":"at"})).await;
+    assert_eq!(after["items"], json!([]));
 }

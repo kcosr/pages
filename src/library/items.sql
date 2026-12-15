@@ -2,6 +2,12 @@
 -- constant. No request fields are interpolated. A candidate is not a result.
 WITH RECURSIVE
 subjects AS MATERIALIZED (SELECT id FROM effective_principals($1)),
+direct AS MATERIALIZED (
+    SELECT item_id, max(CASE role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END) AS rank
+    FROM item_grants JOIN subjects ON principal_id=subjects.id
+    WHERE (SELECT multi_user FROM site)
+    GROUP BY item_id
+),
 roots AS MATERIALIZED (
     SELECT p.id, p.name,
            CASE WHEN p.owner_id=$1 THEN 4 ELSE coalesce(m.rank,0) END AS rank
@@ -14,29 +20,27 @@ roots AS MATERIALIZED (
     WHERE p.suspended_at IS NULL AND (cfg.multi_user OR (NOT p.shared AND p.owner_id=$1))
       AND ($2::uuid[] IS NULL OR p.id=ANY($2))
       AND EXISTS (SELECT FROM subjects WHERE id=$1)
-),
-direct AS MATERIALIZED (
-    SELECT item_id, max(CASE role WHEN 'manager' THEN 3 WHEN 'contributor' THEN 2 ELSE 1 END) AS rank
-    FROM item_grants JOIN subjects ON principal_id=subjects.id
-    WHERE (SELECT multi_user FROM site)
-    GROUP BY item_id
+      AND (p.owner_id=$1 OR coalesce(m.rank,0)>0 OR EXISTS (SELECT 1 FROM direct))
 ),
 candidates(id,tier,at) AS (
     /* source */
 ),
 live AS MATERIALIZED (
     SELECT i.id, i.project_id, i.parent_id, i.title_key, c.tier, c.at, h.live_no, r.rank AS base,
-           w.page_id IS NOT NULL AS withdrawn
+           w.withdrawn
     FROM candidates c JOIN items i ON i.id=c.id JOIN roots r ON r.id=i.project_id
     LEFT JOIN page_heads h ON h.page_id=i.id
-    LEFT JOIN (
-          SELECT n.page_id,n.revision_no FROM publications n JOIN submissions s ON s.id=n.submission_id
-          JOIN withdrawals blocked ON blocked.package_id=s.package_id
-    ) w ON w.page_id=i.id AND w.revision_no=h.live_no
+    CROSS JOIN LATERAL (
+        SELECT (i.kind='page' AND h.live_no IS NOT NULL AND EXISTS (
+            SELECT 1 FROM publications n
+            JOIN submissions s ON s.id=n.submission_id
+            JOIN withdrawals blocked ON blocked.package_id=s.package_id
+            WHERE n.page_id=i.id AND n.revision_no=h.live_no
+        )) AS withdrawn
+    ) w
     WHERE i.listed AND i.trash_id IS NULL
-      AND (r.rank>0 OR EXISTS(SELECT FROM direct))
       AND (i.kind='folder' OR h.live_no IS NOT NULL)
-      AND (w.page_id IS NULL OR /* browser history */ false)
+      AND (NOT w.withdrawn OR /* browser history */ false)
 ),
 -- Siblings have the same inherited grants. Walk each distinct parent only
 -- once, rejecting broken, trashed and cyclic paths. UNION terminates a cycle.
@@ -76,8 +80,8 @@ selected AS MATERIALIZED (
     SELECT * FROM scored
     WHERE $9::uuid IS NULL
        OR (at IS NOT NULL AND (at,id)<($10::timestamptz,$9))
-       OR (at IS NULL AND (tier,score,title_key,id)>($6::int,$7::int,$8::text,$9))
-    ORDER BY at DESC, CASE WHEN at IS NOT NULL THEN id END DESC, tier, score, title_key, id
+       OR (at IS NULL AND (tier,score,title_key COLLATE "C",id)>($6::int,$7::int,$8::text COLLATE "C",$9))
+    ORDER BY at DESC, CASE WHEN at IS NOT NULL THEN id END DESC, tier, score, title_key COLLATE "C", id
     LIMIT $5
 ),
 -- Build and redact the path and optional excerpt only for this result page.
@@ -96,7 +100,8 @@ allowed_paths AS (
             'id',r.id,'title',r.name,'kind','project')) ELSE '[]'::jsonb END || p.path AS path
     FROM paths p JOIN selected s ON s.id=p.target
     JOIN roots r ON r.id=s.project_id
-    WHERE (s.base>0 AND p.parent_id IS NULL) OR EXISTS(SELECT FROM direct WHERE item_id=p.id)
+    LEFT JOIN direct d ON d.item_id=p.id
+    WHERE (s.base>0 AND p.parent_id IS NULL) OR d.item_id IS NOT NULL
     ORDER BY p.target,jsonb_array_length(p.path) DESC
 )
 SELECT s.id, s.tier, s.score, s.title_key, s.at, s.rank, s.parent_rank,
@@ -115,4 +120,4 @@ SELECT s.id, s.tier, s.score, s.title_key, s.at, s.rank, s.parent_rank,
 FROM selected s JOIN items i ON i.id=s.id JOIN allowed_paths ap ON ap.target=s.id
 LEFT JOIN page_text t ON s.tier=6 AND t.page_id=s.id AND t.revision_no=s.live_no
 CROSS JOIN LATERAL (SELECT strpos(t.folded,split_part($3,' ',1)) AS position) hit
-ORDER BY s.at DESC, CASE WHEN s.at IS NOT NULL THEN s.id END DESC, s.tier, s.score, s.title_key, s.id
+ORDER BY s.at DESC, CASE WHEN s.at IS NOT NULL THEN s.id END DESC, s.tier, s.score, s.title_key COLLATE "C", s.id
