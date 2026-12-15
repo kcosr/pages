@@ -32,7 +32,7 @@ The release test runs the management and content HTTP routers on separate local 
 6. Restart PostgreSQL, reconnect and measure the first view and 20 subsequent fresh views. Each starts with a ticket and HTML request, then downloads all 50 CSS files with up to six requests at once. The client checks every byte. Operating-system file caches stay warm. The first view is cold at the database and connection level only.
 7. Stop the private cluster, encrypt a physical backup, restore into an empty directory, invalidate restored access and verify package hashes, file counts and active versions.
 
-**Functional check on 15 December 2026.** The versioned workload passed on an isolated PostgreSQL 16.16 cluster with the unoptimized test build. All three uploads, 20 second-version activations, HTTP reads, file comparisons, encrypted backup and restore checks passed. That run omitted Chromium. Use the optimized command above to collect release timings.
+**Release measurements.** The [integrated run](acceptance.md#measurements) at `57330f12a763` exercised the full workload on PostgreSQL 16.16. Browser p95 was 59.40 ms for folders, 52.20 ms for selective search and 56.60 ms for broad search. The browser search clock starts after debounce. The report includes HTTP results, cache counters, database plans, encrypted backup and restore timings. Repeat this test on the destination host before sizing it.
 
 ### Prefix search with folder grants in the 50,000-page project
 

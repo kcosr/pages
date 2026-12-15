@@ -29,8 +29,10 @@ For a focused check after the initial build, use `scripts/check 02` for PostgreS
 
 ### Full acceptance
 
+Each concurrent database test starts its own PostgreSQL cluster. If PostgreSQL reports that it cannot resize a shared memory segment, check free space with `df -h /dev/shm` and lower `RUST_TEST_THREADS`. This changes how many tests run at once. It preserves the concurrent clients and processes inside each test.
+
 ```sh
-export RUST_TEST_THREADS=4
+export RUST_TEST_THREADS=2
 set -o pipefail
 scripts/verify --release 2>&1 | tee ../pages-acceptance.log
 git status --short
