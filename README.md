@@ -46,4 +46,4 @@ Open the returned `viewer_url`. If your policy requires review, open **Drafts** 
 
 - **Users** can [organize pages](docs/guide/library.md), [share with people or by link](docs/guide/sharing.md) and [recover deleted work](docs/guide/recovery.md).
 - **Operators** can [enable teams](docs/operators/installation.md), configure [Microsoft Entra and optional Graph](docs/operators/entra.md), connect [Agent Access Broker](docs/operators/broker.md) or [restore a backup](docs/operators/postgres.md).
-- **Developers** can read the [package and API reference](docs/reference/packages.md), [design](DESIGN.md), [plan](PLAN.md) and [verification record](IMPLEMENTATION.md).
+- **Developers** can explore the [package format](docs/reference/packages.md), [design](DESIGN.md) and [plan](PLAN.md), [repeat the checks](docs/reference/verification.md) or inspect the [results](IMPLEMENTATION.md) and [performance measurements](docs/reference/performance.md).

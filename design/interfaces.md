@@ -2,7 +2,7 @@
 
 [Full plan](../PLAN.md) · [Product](../DESIGN.md) · [Agent operations](publishing.md#operations) · [Authorization](access.md) · [Database model](storage.md)
 
-These are proposed end-state contracts for the implementation stream. They describe the software to build. The SQL prototype and browser experiments do not expose a running API.
+These contracts describe the implementation stream. Consult the [operation catalog](../tests/mcp-fixtures/agent-contracts.json) and [installation guide](../docs/operators/installation.md) for the executable's precise inputs.
 
 ## Deployment boundary
 
@@ -10,13 +10,15 @@ Use one `pages` executable and one authoritative configuration. The service acco
 
 | Source | Fields and responsibility |
 | --- | --- |
-| Deployment configuration | Management and content origins, bind addresses, trusted proxy and Broker listener identity, TLS key references, connection limits, asset and upload size ceilings, allowed tenant endpoints and log redaction policy |
+| Pages TOML | Management and content origins, listener addresses, optional Broker origin and bind address, pool size, file and package size limits |
+| HTTPS proxy | Terminate TLS separately for each origin. Configure certificate and TLS key references at the proxy. Overwrite the private proxy header and trusted client address. Exclude sensitive URLs, headers and bodies from proxy logs. |
+| Fixed service policy | Allow only the Microsoft public cloud discovery, authorization, token, signing key and Graph hosts for the configured tenant. Pages logs identifiers, operation names, timings, counts and result codes. There is no endpoint override or switch to log credentials or content. |
 | Protected environment or files | `DATABASE_URL` for runtime, separate owner connection for migrations, flow encryption keys and key IDs, client certificate and private key, cursor signing key. Support rotation and restrictive file permissions. |
 | Site settings in PostgreSQL | Operator-controlled `multi_user`, review on creation or update, allow public links, allow direct agents, enable text indexing and Empty Trash, tenant ID, client ID, membership source and setting versions |
 | Account state | Administrator flag, account status, enabled local login or verified Microsoft identity, groups, credential selection and project grants |
 | CLI profile | Management base URL, optional default project ID, credential reference, transport selection and approved Broker service/action mapping. Never put raw tokens in command arguments or source control. |
 
-Serve API and UI on the management origin. Resolve the content listener only to `GET` or `HEAD /v/{ticket}/{path}`. Optionally restrict agent ingress with a separate authenticated Broker listener. Refuse management cookies on agent endpoints. Never trust a client-supplied Host or forwarded header to choose a tenant, callback, origin or privileged identity.
+Serve API and UI on the management origin. Resolve the content listener only to `GET` or `HEAD /v/{ticket}/{path}`. Optionally restrict agent ingress with a separate authenticated Broker listener. Refuse management cookies on agent endpoints. Never trust a client-supplied Host or forwarded header to choose a tenant, callback, origin or privileged identity. For HTTPS, provision separate `PAGES_PROXY_KEY` and `PAGES_BROKER_PROXY_KEY` values for the enabled public and managed listeners. The [proxy configuration](../docs/operators/installation.md#https-and-the-reverse-proxy) and [Microsoft registration](../docs/operators/entra.md) explain where each key belongs.
 
 **Operational commands.** Provide `pages config check`, `pages db migrate`, `pages db verify`, `pages admin bootstrap`, `pages admin recovery`, `pages serve` and `pages admin rebuild-search`. Restrict the database and bootstrap commands to operators. Expose process-only liveness and dependency-aware readiness on a private listener. Return build identity, migration version and dependency state to administrators without connection details or secrets.
 

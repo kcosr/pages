@@ -151,6 +151,112 @@ async fn item_grants_cut_off_private_ancestors_and_follow_revocation() {
 }
 
 #[tokio::test]
+async fn search_cursor_rechecks_group_roles_and_skips_revoked_excerpts() {
+    let (pg, app) = setup().await;
+    let ada = person(1);
+    let sam = person(2);
+    for title in ["Asterism 1", "Asterism 2"] {
+        call(
+            &app,
+            &ada,
+            "create_folder",
+            json!({"parent_id":id(8),"title":title}),
+        )
+        .await;
+    }
+    // Two title hits are followed by two content hits. Only the last
+    // page is available independently of the group grant on Guides.
+    sqlx::query(
+        "UPDATE page_text SET body='Group asterism observations',
+                 folded='group asterism observations' WHERE page_id=$1",
+    )
+    .bind(id(9))
+    .execute(&pg.runtime)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO page_text(page_id,revision_no,body,folded)
+                 VALUES($1,1,'Direct asterism notes','direct asterism notes')",
+    )
+    .bind(id(10))
+    .execute(&pg.runtime)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO item_grants(item_id,principal_id,role) VALUES($1,$2,'viewer')")
+        .bind(id(10))
+        .bind(sam.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let query =
+        |cursor: &Value| json!({"q":"asterism","include_text":true,"limit":1,"cursor":cursor});
+    let first = call(&app, &sam, "search_pages", query(&Value::Null)).await;
+    let row = &first["items"][0];
+    assert_eq!(row["title"], "Asterism 1");
+    assert_eq!(row["role"], "manager");
+    assert!(
+        row["allowed_actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("move"))
+    );
+    assert!(first["next_cursor"].is_string());
+
+    sqlx::query("UPDATE item_grants SET role='viewer' WHERE item_id=$1 AND principal_id=$2")
+        .bind(id(8))
+        .bind(id(3))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let second = call(&app, &sam, "search_pages", query(&first["next_cursor"])).await;
+    let row = &second["items"][0];
+    assert_eq!(row["title"], "Asterism 2");
+    assert_eq!(row["role"], "viewer");
+    assert_eq!(row["allowed_actions"], json!(["browse"]));
+    assert!(second["next_cursor"].is_string());
+
+    // Reuse exactly the same cursor on either side of a membership change.
+    let continuation = query(&second["next_cursor"]);
+    let before = call(&app, &sam, "search_pages", continuation.clone()).await;
+    assert_eq!(before["items"][0]["id"], json!(id(9)));
+    assert_eq!(before["items"][0]["allowed_actions"], json!(["view"]));
+    assert!(
+        before["items"][0]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("Group")
+    );
+    assert!(before["next_cursor"].is_string());
+    sqlx::query("DELETE FROM local_members WHERE group_id=$1 AND user_id=$2")
+        .bind(id(3))
+        .bind(sam.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let after = call(&app, &sam, "search_pages", continuation.clone()).await;
+    assert_eq!(after["items"].as_array().unwrap().len(), 1);
+    assert_eq!(after["items"][0]["id"], json!(id(10)));
+    assert!(
+        after["items"][0]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("Direct")
+    );
+    assert!(after["next_cursor"].is_null());
+    for hidden in ["Group", "Atlas", "Guides", &id(9).to_string()] {
+        assert!(!after.to_string().contains(hidden));
+    }
+    sqlx::query("DELETE FROM item_grants WHERE item_id=$1 AND principal_id=$2")
+        .bind(id(10))
+        .bind(sam.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    let none = call(&app, &sam, "search_pages", continuation).await;
+    assert_eq!(none, json!({"items":[],"next_cursor":null}));
+}
+
+#[tokio::test]
 async fn search_tiers_cursor_filters_and_live_text() {
     let (pg, app) = setup().await;
     let ada = person(1);

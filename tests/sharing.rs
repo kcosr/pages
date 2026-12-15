@@ -72,6 +72,11 @@ async fn item_access(app: &App, actor: &Actor, n: u128) -> Role {
 async fn picker_needs_a_display_name_query_and_never_matches_private_login() {
     let (pg, app) = setup().await;
     let sam = person(2, true);
+    let ada = person(1, true);
+    let owner = Actor {
+        admin: false,
+        ..person(1, true)
+    };
     for invalid in [
         json!({}),
         json!({"q":"  "}),
@@ -79,19 +84,58 @@ async fn picker_needs_a_display_name_query_and_never_matches_private_login() {
         json!({"q":"ab\n"}),
         json!({"q":"a".repeat(201)}),
     ] {
-        assert!(run(&app, &sam, "principals", invalid).await.is_err());
+        assert!(run(&app, &ada, "principals", invalid).await.is_err());
     }
+    for input in [
+        json!({"q":"ada"}),
+        json!({"q":"ada","item_id":id(9)}),
+        json!({"q":"ada","project_id":id(7)}),
+    ] {
+        assert!(run(&app, &sam, "principals", input).await.is_err());
+    }
+    assert!(
+        run(
+            &app,
+            &ada,
+            "principals",
+            json!({"q":"ada","project_id":id(7),"item_id":id(9)})
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        run(
+            &app,
+            &owner,
+            "principals",
+            json!({"q":"ada","project_id":id(6)})
+        )
+        .await
+        .is_err()
+    );
     sqlx::query("UPDATE principals SET display_name='Stargazer' WHERE id=$1")
         .bind(id(1))
         .execute(&pg.runtime)
         .await
         .unwrap();
     assert_eq!(
-        call(&app, &sam, "principals", json!({"q":"ada"})).await["items"],
+        call(
+            &app,
+            &owner,
+            "principals",
+            json!({"q":"ada","project_id":id(7)})
+        )
+        .await["items"],
         json!([])
     );
     assert_eq!(
-        call(&app, &sam, "principals", json!({"q":"  GaZ  "})).await["items"],
+        call(
+            &app,
+            &owner,
+            "principals",
+            json!({"q":"  GaZ  ","item_id":id(9)})
+        )
+        .await["items"],
         json!([{"id":id(1),"display_name":"Stargazer","kind":"user"}])
     );
 }

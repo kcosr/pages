@@ -137,9 +137,10 @@ pub async fn run(action: Admin) -> Result<()> {
                     ));
                 }
             };
-            let id:Uuid=sqlx::query_scalar("UPDATE users SET password_hash=$1 WHERE ever_administrator AND local_login IS NOT NULL AND ($2::text IS NULL OR local_login=$2) RETURNING id")
+            let (id,login):(Uuid,String)=sqlx::query_as("UPDATE users SET password_hash=$1 WHERE ever_administrator AND local_login IS NOT NULL AND ($2::text IS NULL OR local_login=$2) RETURNING id,local_login")
                 .bind(password).bind(login).fetch_one(&mut *tx).await?;
             auth::invalidate(&mut tx, id, "security").await?;
+            auth::clear_login_window(&mut tx, &login).await?;
             ("reset_password", json!({"user_id":id}))
         }
         _ => unreachable!(),

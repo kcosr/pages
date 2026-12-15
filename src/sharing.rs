@@ -15,6 +15,8 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 struct Picker {
     q: String,
+    item_id: Option<Uuid>,
+    project_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -225,10 +227,26 @@ impl Target {
     }
 }
 
-async fn principals(db: &mut PgConnection, request: Picker) -> Result<Value> {
+async fn principals(db: &mut PgConnection, actor: &Actor, request: Picker) -> Result<Value> {
     let search = request.q.trim();
     if !(2..=200).contains(&search.chars().count()) || request.q.chars().any(char::is_control) {
         return Err(Error::bad("Enter 2 to 200 characters of a display name."));
+    }
+    // All users own a personal project. Checking for ownership of *any*
+    // project would effectively expose the picker to the entire directory.
+    // Only a site administrator managing users can search without a target.
+    match (request.item_id, request.project_id) {
+        (Some(item), None) => Target::Item(item)
+            .authorize(db, actor, None)
+            .await
+            .map(drop)?,
+        (None, Some(project)) => Target::Project(project)
+            .authorize(db, actor, None)
+            .await
+            .map(drop)?,
+        (None, None) if actor.admin => {}
+        (None, None) => return Err(Error::forbidden()),
+        _ => return Err(Error::bad("Choose one sharing target.")),
     }
     let hits: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',p.id,'kind',p.kind,'display_name',p.display_name)
@@ -237,7 +255,7 @@ async fn principals(db: &mut PgConnection, request: Picker) -> Result<Value> {
              strpos(lower(p.display_name),lower($1))>0
            AND (g.group_id IS NULL OR (s.microsoft_enabled AND s.tenant_id=g.tenant_id))
            AND (p.kind='group' OR EXISTS(SELECT FROM effective_principals(p.id) e WHERE e.id=p.id))
-         ORDER BY lower(p.display_name),p.id LIMIT 50",
+         ORDER BY lower(p.display_name),p.id LIMIT 12",
     )
     .bind(search)
     .fetch_all(db)
@@ -664,7 +682,7 @@ pub async fn run(
         false
     };
     match op {
-        "principals" => principals(db, parse(input)?).await,
+        "principals" => principals(db, actor, parse(input)?).await,
         "create_project" => create_project(db, actor, parse(input)?).await,
         "rename_project" => rename(db, actor, parse(input)?).await,
         "transfer_owner" | "transfer_preview" => {

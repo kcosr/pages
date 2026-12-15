@@ -18,6 +18,22 @@ async fn status(req: RequestBuilder, expected: u16) {
     );
 }
 
+async fn saturate_login(pg: &Postgres, login: &str) {
+    for _ in 0..10 {
+        pages::auth::throttle(&pg.runtime, "login", login, 10, 300)
+            .await
+            .unwrap();
+    }
+}
+
+async fn login_attempts(pg: &Postgres, login: &str) -> Option<i32> {
+    sqlx::query_scalar("SELECT attempts FROM rate_windows WHERE bucket=$1")
+        .bind(pages::digest(format!("pages/login/{login}").as_bytes()))
+        .fetch_optional(&pg.runtime)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn listener_and_credential_boundaries() {
     let s = Site::new().await;
@@ -290,11 +306,14 @@ async fn recover_credentials_enable_teams_and_keep_personal_content_private() {
     status(agent(), 401).await;
     status(login("owner", &initial), 401).await;
     let second = sign_in(login("owner", &changed)).await;
+    saturate_login(&pg, "owner").await;
     assert!(!reset(
         &["reset-admin-password", "--login", "owner"],
         &initial
     ));
+    assert_eq!(login_attempts(&pg, "owner").await, Some(10));
     assert!(reset(&["reset-owner-password"], &recovered));
+    assert_eq!(login_attempts(&pg, "owner").await, None);
     status(current(&second), 401).await;
     status(login("owner", &changed), 401).await;
     let owner = sign_in(login("owner", &recovered)).await;
@@ -332,10 +351,14 @@ async fn recover_credentials_enable_teams_and_keep_personal_content_private() {
     )
     .await;
     assert!(!reset(&["reset-owner-password"], &initial));
+    saturate_login(&pg, "owner").await;
+    saturate_login(&pg, "sam").await;
     assert!(reset(
         &["reset-admin-password", "--login", "owner"],
         &initial
     ));
+    assert_eq!(login_attempts(&pg, "owner").await, None);
+    assert_eq!(login_attempts(&pg, "sam").await, Some(10));
     status(current(&owner), 401).await;
     status(agent_page(), 401).await;
     status(current(&sam), 200).await;
@@ -346,11 +369,7 @@ async fn recover_credentials_enable_teams_and_keep_personal_content_private() {
 #[tokio::test]
 async fn throttle_scopes_failures_to_a_login_across_instances() {
     let site = Site::new().await;
-    for _ in 0..10 {
-        pages::auth::throttle(&site.pg.runtime, "login", "ada", 10, 300)
-            .await
-            .unwrap();
-    }
+    saturate_login(&site.pg, "ada").await;
     let attempt = |login: &str| {
         site.client
             .post(format!("{}/api/v1/session", site.public))
@@ -364,4 +383,42 @@ async fn throttle_scopes_failures_to_a_login_across_instances() {
         .await
         .unwrap();
     status(attempt("ada"), 401).await;
+}
+
+#[tokio::test]
+async fn throttled_login_accepts_correct_password_and_keeps_ordinary_logins_independent() {
+    let site = Site::new().await;
+    let password = secret();
+    let hash = pages::auth::hash_password(&password).await.unwrap();
+    sqlx::query("UPDATE users SET password_hash=$1 WHERE local_login IN ('ada','sam')")
+        .bind(hash)
+        .execute(&site.pg.runtime)
+        .await
+        .unwrap();
+    let attempt = |login: &str, guess: &str| {
+        site.client
+            .post(format!("{}/api/v1/session", site.public))
+            .header("origin", &site.public)
+            .json(&json!({"login":login,"password":guess}))
+    };
+    saturate_login(&site.pg, "ada").await;
+    let start = std::time::Instant::now();
+    let (delayed, ordinary) = tokio::join!(
+        async {
+            status(attempt("ADA", "wrong"), 429).await;
+            start.elapsed()
+        },
+        async {
+            status(attempt("sam", &password), 200).await;
+            start.elapsed()
+        },
+    );
+    assert!(delayed >= Duration::from_secs(1));
+    eprintln!("Over-limit password check {delayed:?}, concurrent ordinary check {ordinary:?}");
+    assert_eq!(login_attempts(&site.pg, "ada").await, Some(10));
+    let success = attempt(" ADA ", &password).send().await.unwrap();
+    assert_eq!(success.status(), 200);
+    assert!(success.headers().contains_key("set-cookie"));
+    assert_eq!(success.json::<Value>().await.unwrap()["local_login"], "ada");
+    assert_eq!(login_attempts(&site.pg, "ada").await, None);
 }

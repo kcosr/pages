@@ -57,7 +57,7 @@ To remove direct access, select the × beside the person or group and choose **S
 
 Use this when someone should read the published guide without adding it to their library. The example below uses a link after removing the group’s direct grant.
 
-1. Choose **Share → Links**. Under **Who can use the link**, select **Restricted link**. Add each person or group that should be able to open it.
+1. Choose **Share → Links**. Under **Who can use the link**, select **Restricted link**. It is already selected if public links are disabled. Add each person or group that should be able to open it.
 2. Pages suggests a **Snapshot** of the current revision that expires in 30 days. Keep it to share that version, or choose **Live · latest published** if every future publication should also go to this audience.
 3. Set a future **Expiry** in local time or select **No expiry**. The example uses a live link with no expiry.
 4. Choose **Review link**.

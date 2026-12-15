@@ -1,13 +1,49 @@
 #!/usr/bin/env bash
+# Isolated local verification. Never use configured service databases or an Entra tenant.
 set -euo pipefail
-if [[ -n "${DATABASE_URL:-}${PAGES_OWNER_DATABASE_URL:-}${DATABASE_URL_FILE:-}${PAGES_OWNER_DATABASE_URL_FILE:-}" ]]; then echo "Unset database settings. Verification starts isolated databases." >&2; exit 2; fi
-cd "$(dirname "$0")"/..
+cd "$(dirname "$0")/.."
+if [[ -v DATABASE_URL || -v PAGES_OWNER_DATABASE_URL || -v DATABASE_URL_FILE || -v PAGES_OWNER_DATABASE_URL_FILE ]]; then
+  echo 'Unset database settings. Verification starts isolated databases.' >&2
+  exit 2
+fi
+if (( $# > 1 )) || [[ $# == 1 && "$1" != --release ]]; then
+  echo 'Usage: scripts/verify [--release]' >&2
+  exit 2
+fi
+export RUST_TEST_THREADS=${RUST_TEST_THREADS:-4}
+unset PAGES_UI_SCENARIO PAGES_GUIDE_FILTER PAGES_CAPTURE PAGES_TEST_RELEASE
+profile=()
+if (( $# )); then
+  for tool in agent-access agent-access-broker; do
+    if [[ ! -v PAGES_TEST_BROKER_BIN || ! -x "$PAGES_TEST_BROKER_BIN/$tool" ]]; then
+      echo "Set PAGES_TEST_BROKER_BIN to the directory containing $tool." >&2
+      exit 2
+    fi
+  done
+  export PAGES_TEST_RELEASE=1 PAGES_BROWSER_ENGINES=chromium,firefox,webkit
+  profile=(--release)
+fi
 npm ci --prefix web
+npm run format:check --prefix web
 npm run build --prefix web
 npm test --prefix web
 npm run test:browser --prefix web
-node tests/guide/check.mjs
+npm run guide:check --prefix web
+node tests/microsoft/tenant.mjs --check
 cargo fmt --all --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo build --locked
+cargo clippy --locked "${profile[@]}" --all-targets -- -D warnings
+cargo build --locked "${profile[@]}"
+cargo test --locked "${profile[@]}"
+for scenario in web team browser reader; do
+  echo "Live UI test $scenario"
+  PAGES_UI_SCENARIO=$scenario cargo test --locked "${profile[@]}" --test live -- --nocapture
+done
+if (( $# )); then
+  PAGES_TEST_BROKER_BENCH=1 cargo test --release --locked --test broker_live -- --ignored --nocapture
+  # Includes the CLI, SDK and browser journey, in addition to every annotated walk-through.
+  npm run guide:capture --prefix web -- --check
+  PAGES_PERF_BROWSER=1 PAGES_PERF_EXPLAIN=1 cargo test --locked --release --test performance -- --ignored --nocapture
+  scripts/build-info
+else
+  npm run guide:capture --prefix web -- --check journey
+fi

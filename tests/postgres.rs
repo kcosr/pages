@@ -653,7 +653,8 @@ async fn orphan_collection_respects_claims_and_reinsertion() {
 
 #[tokio::test]
 async fn committed_receipt_survives_missing_reply() {
-    use sqlx::Connection;
+    use pages::{App, auth, execute};
+    use serde_json::json;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -663,6 +664,41 @@ async fn committed_receipt_survives_missing_reply() {
 
     let pg = Postgres::new().await;
     seed(&pg).await;
+    let app = App::test(pg.runtime.clone());
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("cookie", "__Host-pages=browser".parse().unwrap());
+    let actor = auth::authenticate(&app, &headers, false, false)
+        .await
+        .unwrap();
+    let operation = Uuid::new_v4();
+    let input = json!({"operation_id":operation,"title":"Observed once","project_id":id(6)});
+    let version = || {
+        sqlx::query_scalar::<_, i64>("SELECT tree_version FROM projects WHERE id=$1")
+            .bind(id(6))
+            .fetch_one(&pg.runtime)
+    };
+    let before = version().await.unwrap();
+
+    // Only this disposable database has the deferred trigger. It runs after
+    // execute has written the folder, receipt and audit, inside COMMIT itself.
+    // The second connection controls exactly when the commit can finish.
+    sqlx::raw_sql(
+        "CREATE FUNCTION pages.hold_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(52738,1);
+            RETURN NULL;
+        END $$;
+        CREATE CONSTRAINT TRIGGER hold_commit AFTER INSERT ON audit_events
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pages.hold_commit()",
+    )
+    .execute(&pg.owner)
+    .await
+    .unwrap();
+    let mut gate = pg.owner.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(52738,1)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     // A private TCP relay forwards opaque TLS records. Drop the first reply to
     // COMMIT after PostgreSQL sends it, without disturbing transport setup.
     let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -698,35 +734,83 @@ async fn committed_receipt_survives_missing_reply() {
             }
         }
     });
-    let mut connection =
-        sqlx::PgConnection::connect_with(&postgres::options(target.as_str()).unwrap())
-            .await
-            .unwrap();
-    let mut tx = connection.begin().await.unwrap();
-    let operation = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO receipts(user_id,credential_id,operation_id,request_hash,action,result)
-        VALUES ($1,$2,$3,sha256('apply'::bytea),'change','{\"status\":\"applied\"}')",
+    let mut unreliable = app.clone();
+    unreliable.pool = postgres::connect_with_limit(target.as_str(), 1)
+        .await
+        .unwrap();
+    let waiter: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&unreliable.pool)
+        .await
+        .unwrap();
+    let interrupt = async {
+        wait_for_blocked(&pg.runtime, waiter).await;
+        let statement: String =
+            sqlx::query_scalar("SELECT query FROM pg_stat_activity WHERE pid=$1")
+                .bind(waiter)
+                .fetch_one(&pg.runtime)
+                .await
+                .unwrap();
+        assert_eq!(statement.trim_end_matches(';'), "COMMIT");
+        drop_reply.store(true, Ordering::Release);
+        gate.commit().await.unwrap();
+    };
+    let (first, ()) = tokio::join!(
+        execute(&unreliable, &actor, "create_folder", input.clone()),
+        interrupt
+    );
+    relay_task.await.unwrap();
+    let error = first.unwrap_err();
+    assert_eq!(error.code, "commit_unknown");
+    assert_eq!(error.status.as_u16(), 503);
+    assert!(error.retryable);
+    sqlx::raw_sql("DROP TRIGGER hold_commit ON audit_events; DROP FUNCTION pages.hold_commit()")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    postgres::verify(&pg.runtime).await.unwrap();
+
+    // Observe the durable result through a separate connection before retrying.
+    // Otherwise a first successful write during retry could mask a rollback.
+    let stored = execute(
+        &app,
+        &actor,
+        "get_operation",
+        json!({"operation_id":operation}),
     )
-    .bind(id(1))
-    .bind(id(4))
-    .bind(operation)
-    .execute(&mut *tx)
     .await
     .unwrap();
-    drop_reply.store(true, Ordering::Release);
-    assert!(tx.commit().await.is_err());
-    relay_task.await.unwrap();
-    let result: String = sqlx::query_scalar(
-        "SELECT result->>'status' FROM receipts
-        WHERE user_id=$1 AND operation_id=$2",
+    assert_eq!(stored["title"], input["title"]);
+    let replay = execute(&app, &actor, "create_folder", input.clone())
+        .await
+        .unwrap();
+    assert_eq!(replay, stored);
+    let mut changed = input;
+    changed["title"] = json!("Different request");
+    let mismatch = execute(&app, &actor, "create_folder", changed)
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code, "operation_mismatch");
+    assert_eq!(version().await.unwrap(), before + 1);
+    let folder: Uuid = serde_json::from_value(stored["item_id"].clone()).unwrap();
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM items WHERE project_id=$1 AND kind='folder' AND title='Observed once'),
+        (SELECT count(*) FROM receipts WHERE operation_id=$2),
+        (SELECT count(*) FROM audit_events WHERE operation_id=$2)
+        FROM receipts r JOIN audit_events a USING(operation_id,item_id)
+        JOIN items i ON i.id=r.item_id AND i.project_id=r.project_id
+        WHERE r.project_id=$1 AND r.operation_id=$2 AND r.item_id=$3
+            AND a.actor_id=$4 AND r.user_id=a.actor_id AND a.event=r.action
+            AND a.event='create_folder' AND i.title='Observed once'",
     )
-    .bind(id(1))
+    .bind(id(6))
     .bind(operation)
+    .bind(folder)
+    .bind(actor.user_id)
     .fetch_one(&pg.runtime)
     .await
     .unwrap();
-    assert_eq!(result, "applied");
+    assert_eq!(counts, (1, 1, 1));
 }
 
 #[tokio::test]

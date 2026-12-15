@@ -56,8 +56,10 @@ const tls = { key: readFileSync(key), cert: readFileSync(cert) }
 const listeners = []
 const issues = []
 let probeCount = 0
-let mediaRequests = 0,
-  mediaRanges = 0
+// Synthetic VP8. Encode 16 canvas JPEGs of each solid red, green and blue
+// (64 × 48) at 8 fps with FFmpeg -c:v libvpx -threads 1 -g 8 -pix_fmt yuv420p -bitexact.
+const video = readFileSync(new URL('./seek.webm', import.meta.url))
+const media = new Map()
 async function listen(port, handler) {
   const server = createServer(tls, handler)
   listeners.push(server)
@@ -88,11 +90,12 @@ async function serve(address, destination) {
         headers: { ...req.headers, 'x-pages-proxy-key': proxyKey },
       },
       (response) => {
-        if (address === content && req.url.endsWith('sound.wav')) {
-          mediaRequests++
-          if (req.headers.range && response.statusCode === 206 && response.headers['content-range']) mediaRanges++
+        const stats = address === content && media.get(req.url.split('/').at(-1))
+        if (stats) {
+          stats.requests++
+          if (req.headers.range && response.statusCode === 206 && response.headers['content-range']) stats.ranges++
         }
-        if (address === content && response.statusCode === 200) {
+        if (address === content && [200, 206].includes(response.statusCode)) {
           const headers = response.headers
           if (
             headers['access-control-allow-origin'] !== '*' ||
@@ -147,6 +150,8 @@ function packageFiles(remote) {
       <form id="save"><label>Observation<input></label><button>Save locally</button></form>
       <output>Loading</output>
       <audio preload="auto" src="nested/sound.wav"></audio><button id="play">Seek and play</button>
+      <video width="64" height="48" crossorigin="anonymous" muted playsinline preload="auto" src="nested/seek.webm"></video>
+      <button id="video">Play video</button>
       <form method="post" action="${remote}/form"><button>Network submit</button></form>
       <p><a href="nested/next.html">Details</a> <a target="_blank" href="${remote}/tab">Open tab</a>
         <a target="_top" href="${remote}/top">Replace parent</a> <a href="${remote}/frame">Leave package</a></p>
@@ -159,6 +164,7 @@ function packageFiles(remote) {
           await audio.play()
           audio.dataset.playing='yes'
         }
+        document.getElementById('video').onclick=()=>document.querySelector('video').play()
         const blocked=new Set()
         document.addEventListener('securitypolicyviolation',e=>blocked.add(e.effectiveDirective))
         fetch('${remote}/data').catch(()=>{})
@@ -168,6 +174,7 @@ function packageFiles(remote) {
       <script type="module" src="nested/script.mjs"></script>`,
     },
     { path: 'nested/sound.wav', data_base64: audioFile() },
+    { path: 'nested/seek.webm', data_base64: video.toString('base64') },
     {
       path: 'nested/script.mjs',
       text: `import {format} from './format.mjs'
@@ -236,10 +243,63 @@ async function dimensions(page) {
   assert.equal(metrics.shellHeight, metrics.height)
   assert(metrics.top < 70)
 }
+async function checkRange(name, file, element, bytes) {
+  // Some media engines buffer the full clip. Count their native requests
+  // separately from the sandboxed fetch that always exercises a byte range.
+  const stats = media.get(file)
+  assert(stats.requests > 0)
+  console.log(name, file, 'native requests', stats.requests, 'served ranges', stats.ranges)
+  const native = stats.ranges
+  const slice = await element.evaluate(async (el) => {
+    const response = await fetch(el.src, { headers: { Range: 'bytes=4-23' } })
+    return {
+      status: response.status,
+      bytes: Array.from(new Uint8Array(await response.arrayBuffer())),
+      range: response.headers.get('content-range'),
+    }
+  })
+  assert.deepEqual(slice, { status: 206, bytes: [...bytes.subarray(4, 24)], range: 'bytes 4-23/' + bytes.length })
+  assert(stats.ranges > native)
+}
+
+async function playback(frame, name) {
+  step(name + ' WebM seek and playback')
+  const clip = frame.locator('video')
+  await expect.poll(() => clip.evaluate((el) => el.readyState)).toBeGreaterThanOrEqual(2)
+  const info = await clip.evaluate((el) => [el.videoWidth, el.videoHeight, el.duration])
+  assert.deepEqual(info, [64, 48, 6])
+  // A timestamp alone can advance while the decoder is stalled. Sample the
+  // actual frame at the start, after a forward seek and after a backward seek.
+  for (const [time, color] of [
+    [0, 0],
+    [4.25, 2],
+    [2.25, 1],
+  ]) {
+    if (time)
+      await clip.evaluate((el, t) => {
+        el.currentTime = t
+      }, time)
+    await expect
+      .poll(() =>
+        clip.evaluate((el) => {
+          if (el.seeking || el.readyState < 2) return null
+          const ctx = document.createElement('canvas').getContext('2d')
+          ctx.drawImage(el, 0, 0, 1, 1)
+          const rgb = ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)
+          return rgb.findIndex((channel) => channel > 200)
+        }),
+      )
+      .toBe(color)
+  }
+  await button(frame, 'Play video').click()
+  await expect.poll(() => clip.evaluate((el) => el.currentTime)).toBeGreaterThan(2.45)
+  await clip.evaluate((el) => el.pause())
+  await checkRange(name, 'seek.webm', clip, video)
+}
+
 async function exercise(name, remote) {
   step(name + ' protected HTTPS origins')
-  mediaRequests = 0
-  mediaRanges = 0
+  for (const file of ['sound.wav', 'seek.webm']) media.set(file, { requests: 0, ranges: 0 })
   const browser = await engines[name].launch({
     executablePath: name === 'webkit' ? process.env.PAGES_WEBKIT_EXECUTABLE : undefined,
     env: { HOME: process.env.HOME, PATH: process.env.PATH },
@@ -294,19 +354,8 @@ async function exercise(name, remote) {
     await button(frame, 'Seek and play').click()
     await expect(audio).toHaveAttribute('data-playing', 'yes')
     await expect.poll(() => audio.evaluate((el) => el.currentTime)).toBeGreaterThan(1.2)
-    assert(mediaRequests > 0)
-    console.log(name, 'media requests', mediaRequests, 'served ranges', mediaRanges)
-    // WebKit can seek in this short WAV from a full response. Also exercise
-    // an explicit range from the browser's sandboxed networking context.
-    const slice = await audio.evaluate(async (el) => {
-      const response = await fetch(el.src, { headers: { Range: 'bytes=4-23' } })
-      return {
-        status: response.status,
-        length: (await response.arrayBuffer()).byteLength,
-        range: response.headers.get('content-range'),
-      }
-    })
-    assert.deepEqual(slice, { status: 206, length: 20, range: 'bytes 4-23/32044' })
+    await checkRange(name, 'sound.wav', audio, Buffer.from(audioFile(), 'base64'))
+    await playback(frame, name)
     step(name + ' local scripts, forms and blocked network requests')
     const observation = frame.getByLabel('Observation')
     await observation.fill('Orion')
@@ -443,7 +492,7 @@ try {
     .split('\n')
     .filter((line) => line.includes('browser.mjs:'))
   console.error('HTTPS viewer scenario failed', phase, error.name, trace, issues)
-  console.error('Media requests and served ranges', mediaRequests, mediaRanges)
+  console.error('Media requests and served ranges', Object.fromEntries(media))
   process.exitCode = 1
 } finally {
   for (const server of listeners) {

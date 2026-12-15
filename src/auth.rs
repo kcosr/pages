@@ -12,8 +12,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use sqlx::{PgConnection, PgPool};
-use std::sync::LazyLock;
-use tokio::sync::Semaphore;
+use std::{
+    net::IpAddr,
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 const SESSION: &str = "__Host-pages";
@@ -71,12 +75,26 @@ pub async fn hash_password(password: &str) -> Result<String> {
     .map_err(|_| Error::internal())?
 }
 pub async fn check_password(hash: Option<String>, password: String) -> Result<()> {
+    verify_password(hash, password, None).await
+}
+
+async fn verify_password(
+    hash: Option<String>,
+    password: String,
+    delayed: Option<(PendingLogin, SemaphorePermit<'static>)>,
+) -> Result<()> {
+    let invalid = if delayed.is_some() {
+        rate_limited
+    } else {
+        Error::unauthorized
+    };
     if password.len() > 1024 {
-        return Err(Error::unauthorized());
+        return Err(invalid());
     }
     let permit = HASHES.acquire().await.map_err(|_| Error::unavailable())?;
     let ok = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+        // A disconnected client cannot release capacity while Argon2 is running.
+        let _permits = (permit, delayed);
         if let Some(hash) = hash
             && let Ok(encoded) = PasswordHash::new(&hash)
         {
@@ -90,7 +108,7 @@ pub async fn check_password(hash: Option<String>, password: String) -> Result<()
     })
     .await
     .map_err(|_| Error::internal())?;
-    ok.then_some(()).ok_or_else(Error::unauthorized)
+    ok.then_some(()).ok_or_else(invalid)
 }
 
 pub async fn create_user(
@@ -155,6 +173,27 @@ struct Login {
     login: String,
     password: String,
 }
+
+fn rate_limited() -> Error {
+    Error::new(
+        429,
+        "rate_limited",
+        "Too many attempts. Wait a few minutes before trying again.",
+    )
+}
+
+fn rate_bucket(purpose: &str, key: &str) -> Vec<u8> {
+    digest(format!("pages/{purpose}/{key}").as_bytes())
+}
+
+pub(crate) async fn clear_login_window(db: &mut PgConnection, login: &str) -> Result<()> {
+    sqlx::query("DELETE FROM rate_windows WHERE bucket=$1")
+        .bind(rate_bucket("login", login))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Count attempts atomically across replicas. Keys are purpose-separated and
 /// hashed before storage. Never keep login or link values in rate history.
 pub async fn throttle(
@@ -164,7 +203,7 @@ pub async fn throttle(
     max: i32,
     seconds: i32,
 ) -> Result<Vec<u8>> {
-    let bucket = digest(format!("pages/{purpose}/{key}").as_bytes());
+    let bucket = rate_bucket(purpose, key);
     let accepted=sqlx::query("INSERT INTO rate_windows AS w(bucket,opens_at,attempts)
         VALUES ($1,statement_timestamp()+$3::int*interval '1 second',1)
         ON CONFLICT(bucket) DO UPDATE SET
@@ -173,13 +212,56 @@ pub async fn throttle(
         WHERE w.opens_at<=statement_timestamp() OR w.attempts<$2")
         .bind(&bucket).bind(max).bind(seconds).execute(pool).await?.rows_affected();
     if accepted == 0 {
-        return Err(Error::new(
-            429,
-            "rate_limited",
-            "Too many attempts. Wait a few minutes before trying again.",
-        ));
+        return Err(rate_limited());
     }
     Ok(bucket)
+}
+
+// A saturated login receives a slower password check, so a stream of failures
+// cannot keep the owner out just by filling the shared five-minute window.
+// Bound the work separately on each process. Never wait with a database
+// connection or a general password-hashing permit held.
+static DELAYED_CHECK: Semaphore = Semaphore::const_new(1);
+static PENDING_LOGINS: Mutex<Vec<Option<IpAddr>>> = Mutex::new(Vec::new());
+struct PendingLogin(Option<IpAddr>);
+
+impl PendingLogin {
+    async fn enter(headers: &HeaderMap) -> Result<(Self, SemaphorePermit<'static>)> {
+        // The listener rejects this header unless the proxy authenticated it,
+        // and applies its separate source limit before reaching sign_in.
+        let source = headers
+            .get("x-pages-client-ip")
+            .map(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(Error::forbidden)
+            })
+            .transpose()?;
+        {
+            let mut pending = PENDING_LOGINS.lock().map_err(|_| Error::internal())?;
+            if pending.len() >= 4 || (source.is_some() && pending.contains(&source)) {
+                return Err(rate_limited());
+            }
+            pending.push(source);
+        }
+        let ticket = Self(source);
+        let active = DELAYED_CHECK
+            .acquire()
+            .await
+            .map_err(|_| Error::unavailable())?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        Ok((ticket, active))
+    }
+}
+impl Drop for PendingLogin {
+    fn drop(&mut self) {
+        let mut pending = PENDING_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = pending.iter().position(|source| *source == self.0) {
+            pending.swap_remove(i);
+        }
+    }
 }
 
 pub async fn sign_in(app: &App, headers: &HeaderMap, data: &Value) -> Result<(String, Value)> {
@@ -189,14 +271,18 @@ pub async fn sign_in(app: &App, headers: &HeaderMap, data: &Value) -> Result<(St
     }
     let Login { login, password } = crate::parse(data)?;
     let login = login.trim().to_lowercase();
-    let bucket = throttle(&app.pool, "login", &login, 10, 300).await?;
+    let delayed = match throttle(&app.pool, "login", &login, 10, 300).await {
+        Ok(_) => None,
+        Err(e) if e.code == "rate_limited" => Some(PendingLogin::enter(headers).await?),
+        Err(e) => return Err(e),
+    };
     let row = sqlx::query_as::<_, (Uuid, Option<String>)>(
         "SELECT id,password_hash FROM users WHERE local_login=$1",
     )
-    .bind(login)
+    .bind(&login)
     .fetch_optional(&app.pool)
     .await?;
-    check_password(row.as_ref().and_then(|r| r.1.clone()), password).await?;
+    verify_password(row.as_ref().and_then(|r| r.1.clone()), password, delayed).await?;
     let (user, hash) = row.ok_or_else(Error::unauthorized)?;
     let mut tx = app.pool.begin().await?;
     sqlx::query("SELECT singleton FROM site FOR SHARE")
@@ -214,10 +300,7 @@ pub async fn sign_in(app: &App, headers: &HeaderMap, data: &Value) -> Result<(St
         sqlx::query("UPDATE credentials SET revoked_at=now(),revocation_reason='sign_out' WHERE kind='session' AND secret_hash=$1 AND revoked_at IS NULL")
           .bind(digest(old.as_bytes())).execute(&mut *tx).await?;
     }
-    sqlx::query("DELETE FROM rate_windows WHERE bucket=$1")
-        .bind(bucket)
-        .execute(&mut *tx)
-        .await?;
+    clear_login_window(&mut tx, &login).await?;
     let cookie = issue_session(&mut tx, user).await?;
     let raw = cookie.split_once('=').unwrap().1.split(';').next().unwrap();
     let result = session_info(&mut tx, user, raw).await?;
@@ -420,4 +503,75 @@ pub async fn logout(pool: &PgPool, actor: &Actor) -> Result<()> {
     audit(&mut tx, Some(actor), None, "sign_out", &json!({})).await?;
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn trusted_source_budget_and_bounded_queue_are_independent_of_success() {
+        let pg = crate::postgres::fixture::Postgres::new().await;
+        let key = secret();
+        let password = secret();
+        let hash = hash_password(&password).await.unwrap();
+        create_user(
+            &mut pg.runtime.acquire().await.unwrap(),
+            "ada",
+            "Ada",
+            &hash,
+            true,
+        )
+        .await
+        .unwrap();
+        let mut cfg = crate::Config::test();
+        cfg.proxy_hash = Some(digest(key.as_bytes()));
+        let router = crate::server::management(App::test_config(pg.runtime.clone(), cfg));
+        let attempt = |source: &str| {
+            router.clone().oneshot(
+                Request::post("/api/v1/session")
+                    .header("host", "localhost:3000")
+                    .header("origin", "http://localhost:3000")
+                    .header("content-type", "application/json")
+                    .header("x-pages-proxy-key", &key)
+                    .header("x-pages-client-ip", source)
+                    .body(Body::from(
+                        json!({"login":"ada","password":password}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+        };
+        let source = "192.0.2.1";
+        let bucket = rate_bucket("login-source", source);
+        sqlx::query("INSERT INTO rate_windows VALUES ($1,now()+interval '1 minute',59)")
+            .bind(&bucket)
+            .execute(&pg.runtime)
+            .await
+            .unwrap();
+        assert_eq!(attempt(source).await.unwrap().status(), 200);
+        assert_eq!(attempt(source).await.unwrap().status(), 429);
+
+        // Hold all delayed slots without wall-clock sleeps. Duplicate trusted
+        // sources and a fifth request cannot occupy another slot.
+        let mut queued = Vec::new();
+        for addr in ["192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"] {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-pages-client-ip", addr.parse().unwrap());
+            let mut waiting = Box::pin(async move { PendingLogin::enter(&headers).await });
+            assert!(futures_util::poll!(&mut waiting).is_pending());
+            queued.push(waiting);
+            if queued.len() == 1 {
+                let mut duplicate = HeaderMap::new();
+                duplicate.insert("x-pages-client-ip", addr.parse().unwrap());
+                assert!(matches!(PendingLogin::enter(&duplicate).await,Err(e) if e.status==429));
+            }
+        }
+        assert!(matches!(PendingLogin::enter(&HeaderMap::new()).await,Err(e) if e.status==429));
+        // An ordinary login still succeeds even with every delayed slot occupied.
+        assert_eq!(attempt("192.0.2.6").await.unwrap().status(), 200);
+        drop(queued);
+        assert!(PENDING_LOGINS.lock().unwrap().is_empty());
+    }
 }

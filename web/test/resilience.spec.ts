@@ -76,6 +76,74 @@ test('scope selection never sends a scope name in place of an ID', async ({ page
   data.verify()
 })
 
+test('a late search response cannot replace results from the next debounced query', async ({ page }) => {
+  const data = await install(page)
+  // Let the old transport finish even after cancellation. This exercises the
+  // stale-result guard independently of the browser's ability to stop a fetch.
+  await page.addInitScript(() => {
+    const request = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      if (typeof input !== 'string' || new URL(input, location.origin).searchParams.get('q') !== 'lunar')
+        return request(input, init)
+      const response = await request(input, { ...init, signal: undefined })
+      const parse = response.json.bind(response)
+      response.json = async () => {
+        const result = await parse()
+        document.documentElement.dataset.lateSearch = init?.signal?.aborted ? 'cancelled' : 'active'
+        return result
+      }
+      return response
+    }
+  })
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const queries: string[] = []
+  await page.route('**/api/v1/search?*', async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const q = params.get('q')!
+    queries.push(q)
+    expect(params.get('include_text')).toBe('true')
+    if (q === 'lunar') await held
+    const item = {
+      id: q,
+      kind: 'page',
+      path: [],
+      live_no: 1,
+      role: 'viewer',
+      allowed_actions: ['view'],
+      title: q === 'lunar' ? 'Moon log' : 'Sun log',
+      match_reason: 'body',
+      excerpt: q + ' observations',
+      changed_at: '2026-12-15T09:42:00Z',
+    }
+    await route.fulfill({ json: { items: [item], next_cursor: q === 'lunar' ? 'obsolete' : null } })
+  })
+  await page.goto(origin + '/search')
+  const main = page.getByRole('main')
+  const field = main.getByRole('searchbox')
+  const rows = main.locator('.item-link')
+  await main.getByLabel('Include page text').check()
+  await field.fill('lunar')
+  // Both requests must actually cross the debounce boundary.
+  await expect.poll(() => queries).toEqual(['lunar'])
+  await field.fill('solar')
+  await expect(rows).toContainText(['solar observations'])
+  expect(queries).toEqual(['lunar', 'solar'])
+  release()
+  await expect(page.locator('html')).toHaveAttribute('data-late-search', 'cancelled')
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  )
+  await expect(field).toHaveValue('solar')
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('Sun log')
+  await expect(rows).toContainText('solar observations')
+  await expect(main.getByRole('button', { name: 'Show more' })).toHaveCount(0)
+  data.verify()
+})
+
 test('review shows signed lines and explicitly loads full inert source only on demand', async ({ page }) => {
   const data = await install(page)
   const source = '<script>document.title="Unexpected"</script>\n' + 'x'.repeat(8300) + '\nEnd of proposal'

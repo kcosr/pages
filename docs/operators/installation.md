@@ -97,6 +97,12 @@ location / {
 
 For the content host use its own literal Host and port 3001, forwarding only GET and HEAD under `/v/`. Keep the proxy key on that upstream too. Pass Range, Origin, CSP, Referrer-Policy, CORS and cache headers through unchanged. Disable caching and logging of paths, queries, request bodies, headers and upstream error URLs at all layers, including load balancers and tracing. Access logs alone do not cover error logs. Do not inject user identity or trust browser-supplied routing headers. If an upstream load balancer is present, use an authenticated, allowlisted source of client addresses. The proxy-provided client IP is used only to rate-limit sign-in, Microsoft redirects and link redemption. Never accept it from the public request. Configure proxy timeouts and per-source admission limits as well. Keep the health listener private. If you use managed agents, [set up the separate private listener](broker.md).
 
+## Local sign-in limits
+
+Each local login has a shared five-minute window for ten ordinary attempts. Once it fills, Pages queues up to four attempts per process and checks one password at a time after a one-second delay. A successful check or an operator password reset clears the affected login’s window. Other accounts keep their ordinary verification capacity. No database connection is held during that delay.
+
+Behind the HTTPS proxy, Pages allows at most one pending delayed attempt per trusted client address. The separate source limit still applies. A full queue, a failed delayed attempt or an exhausted source budget can return HTTP 429. If many people see that response together, verify that the proxy overwrites the client IP field correctly.
+
 ## Enable teams and Microsoft sign-in
 
 Single-user mode has no team management or directory processing. To switch permanently, verify a backup, then run the following once against that installation.

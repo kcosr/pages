@@ -27,7 +27,9 @@ case "${1:-}" in
     run_tests --test instances
     ;;
   03)
+    run_tests --lib auth::login_tests
     run_tests --test identity --test live
+    npm run guide:capture --prefix web -- --check accounts
     ;;
   04)
     run_tests --test cli
@@ -62,6 +64,7 @@ case "${1:-}" in
     ;;
   10)
     run_tests --test sharing
+    browser_scenario web
     browser_scenario team
     npm run guide:capture --prefix web -- --check sharing
     ;;
@@ -88,6 +91,9 @@ case "${1:-}" in
   15)
     run_tests --test recovery --test postgres
     npm run guide:capture --prefix web -- --check recovery
+    ;;
+  16)
+    exec scripts/verify --release
     ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac

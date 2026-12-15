@@ -60,11 +60,15 @@ type Grants = { access_version: number; grants: Grant[]; inherited: Inherited[] 
 
 export function Picker({
   pick,
+  itemId,
+  projectId,
   usersOnly,
   except = [],
   label = 'Add a person or group',
 }: {
   pick: (principal: Principal) => void
+  itemId?: string
+  projectId?: string
   usersOnly?: boolean
   except?: string[]
   label?: string
@@ -72,7 +76,9 @@ export function Picker({
   const [input, set] = useState('')
   const q = useDebounce(input.trim())
   const ready = Array.from(q).length >= 2
-  const list = useRead<{ items: Principal[] }>(ready ? query('/principals', { q }) : null)
+  const list = useRead<{ items: Principal[] }>(
+    ready ? query('/principals', { q, item_id: itemId, project_id: projectId }) : null,
+  )
   const items = list.data?.items.filter((p) => (!usersOnly || p.kind === 'user') && !except.includes(p.id))
   return (
     <div className="stack compact">
@@ -118,7 +124,17 @@ export function Picker({
   )
 }
 
-function Roles({ path, initial, item }: { path: string; initial: Grants; item?: Item }) {
+function Roles({
+  path,
+  initial,
+  item,
+  project,
+}: {
+  path: string
+  initial: Grants
+  item?: Item
+  project?: Project
+}) {
   const { refresh, open } = useApp()
   const [entries, set] = useState(initial.grants)
   const [inspect, show] = useState<Principal>()
@@ -132,6 +148,8 @@ function Roles({ path, initial, item }: { path: string; initial: Grants; item?: 
           : 'Project roles apply to all folders and pages. Members may have additional direct access.'}
       </small>
       <Picker
+        itemId={item?.id}
+        projectId={project?.id}
         pick={(p) =>
           set([
             ...entries,
@@ -204,7 +222,7 @@ function Roles({ path, initial, item }: { path: string; initial: Grants; item?: 
       {item && (
         <details>
           <summary>Why can they see this?</summary>
-          <Picker label="Check a person's current access" pick={show} usersOnly />
+          <Picker itemId={item.id} label="Check a person's current access" pick={show} usersOnly />
           {inspect && (
             <div className="block stack compact">
               <b>{inspect.display_name}</b>
@@ -419,7 +437,7 @@ function ShareLinks({ item }: { item: Item }) {
         </label>
         {restricted ? (
           <>
-            <Picker pick={(p) => set([...recipients, p])} except={recipients.map((p) => p.id)} />
+            <Picker itemId={item.id} pick={(p) => set([...recipients, p])} except={recipients.map((p) => p.id)} />
             {recipients.map((p) => (
               <div className="row" key={p.id}>
                 <span className="grow">
@@ -640,7 +658,7 @@ function ProjectSettings({ project }: { project: Project }) {
         Rename project
       </button>
       <h3>Transfer ownership</h3>
-      <Picker usersOnly pick={setOwner} label="New owner" except={[project.owner_id]} />
+      <Picker projectId={project.id} usersOnly pick={setOwner} label="New owner" except={[project.owner_id]} />
       <small>Sign in again if your last sign-in was more than five minutes ago.</small>
       {owner && (
         <div className="stack compact">
@@ -699,7 +717,8 @@ export function Sharing({ item, project }: { item?: Item; project?: Project }) {
         ) : tab === 'project' && project ? (
           <ProjectSettings project={project} />
         ) : (
-          (roles.status ?? (roles.data && <Roles path={path} initial={roles.data} item={item} />))
+          (roles.status ??
+          (roles.data && <Roles path={path} initial={roles.data} item={item} project={project} />))
         )}
         {project?.role === 'owner' && tab === 'access' && (
           <details onToggle={(e) => setActivity(e.currentTarget.open)}>

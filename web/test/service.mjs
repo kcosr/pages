@@ -29,8 +29,9 @@ function step(action) {
   console.log('Checking ' + action)
 }
 
-async function tab() {
-  const page = await browser.newPage({ viewport: { width: 1420, height: 1040 } })
+const viewport = { width: 1420, height: 1040 }
+async function tab(context) {
+  const page = context ? await context.newPage() : await browser.newPage({ viewport })
   page.setDefaultTimeout(6500)
   page.on('pageerror', (e) => pageErrors.push(e.name))
   page.on('dialog', (d) => d.accept())
@@ -107,6 +108,69 @@ async function publish(page) {
   await click(page, 'Publish')
   await click(page, 'Publish revision')
   await expect(page.locator('iframe')).toBeVisible()
+}
+
+function checkAddress(address, secret) {
+  const url = new URL(address)
+  assert(!url.href.includes(secret))
+  for (const [key, value] of url.searchParams) assert(!key.includes(secret) && !value.includes(secret))
+}
+
+async function useAndRevokeLink(page, memberPassword) {
+  const url = await page.getByLabel('Sharing link').inputValue()
+  const secret = new URL(url).hash.slice(1)
+  assert(secret && url === origin + '/s#' + secret)
+  const context = await browser.newContext({ viewport })
+  const guest = await tab(context)
+  const requests = []
+  context.on('request', (request) => requests.push(request))
+  await guest.goto(url)
+  if (memberPassword) await login(guest, 'sam', memberPassword)
+  await testFrame(guest)
+  assert(guest.url() === origin + '/s')
+  const src = await guest.locator('iframe').getAttribute('src')
+  assert(src.startsWith(contentOrigin + '/v/'))
+  if (memberPassword) {
+    // Check discoverability while the link is still active and the shared
+    // page remains open in the original tab.
+    const library = await tab(context)
+    await library.goto(origin + '/shared')
+    await expect(main(library).getByText('No shared folders or pages')).toBeVisible()
+    await library.getByLabel('Select project').selectOption({ label: 'Fieldwork' })
+    await expect(button(main(library), 'New page')).toBeVisible()
+  }
+  const files = [src, new URL('guide.json', src).href]
+  async function status(file) {
+    // Bypass the browser cache and send the exact captured ticket to the
+    // running content listener. Never follow a redirect to a sign-in page.
+    const response = await guest.request.get(file, { maxRedirects: 0 })
+    const code = response.status()
+    await response.dispose()
+    return code
+  }
+  for (const file of files) assert.equal(await status(file), 200)
+  await click(page, 'Done')
+  await click(page, 'Revoke')
+  await expect(page.getByText('Link revoked')).toBeVisible()
+  for (const file of files) assert([401, 403, 404].includes(await status(file)))
+  await click(page, 'Close dialog')
+  // Include the first navigation, the restricted sign-in round trip and
+  // iframe subresources. The redemption body is the sole secret transport.
+  assert(requests.some((request) => request.url() === origin + '/s'))
+  for (const file of files) assert(requests.some((request) => request.url() === file))
+  let redemptions = 0
+  for (const request of requests) {
+    checkAddress(request.url(), secret)
+    const referrer = await request.headerValue('referer')
+    if (referrer) checkAddress(referrer, secret)
+    if (request.url().startsWith(contentOrigin + '/')) assert(!referrer)
+    if (request.url() === origin + '/api/v1/links/redeem') {
+      assert(request.method() === 'POST' && request.postDataJSON()?.secret === secret)
+      redemptions++
+    } else assert(!request.postData()?.includes(secret))
+  }
+  assert(redemptions >= (memberPassword ? 2 : 1))
+  await context.close()
 }
 
 async function prepareCompetingDraft(pageUrl) {
@@ -249,17 +313,7 @@ try {
   await page.getByLabel('Who can use the link').selectOption('public')
   await click(page, 'Review link')
   await click(page, 'Create link')
-  const url = await page.getByLabel('Sharing link').inputValue()
-  assert(url.startsWith(origin + '/s#'))
-  const guest = await tab()
-  await guest.goto(url)
-  await testFrame(guest)
-  assert(guest.url() === origin + '/s')
-  await guest.close()
-  await click(page, 'Done')
-  await click(page, 'Revoke')
-  await expect(page.getByText('Link revoked')).toBeVisible()
-  await click(page, 'Close dialog')
+  await useAndRevokeLink(page)
   step('trash and restore')
   await click(page, 'Page actions')
   await click(page, 'Move to Trash')
@@ -276,13 +330,13 @@ try {
   assert.deepEqual(failures, [])
 } catch (e) {
   // The Playwright call log may include ticket URLs and passwords. Never emit it.
-  const lines = String(e.stack).split('\n')
+  const lines = String(e.stack).match(/service\.mjs:\d+:\d+/g)
   console.error(
     'Browser scenario failed',
     e.name,
-    lines.filter((l) => l.includes('service.mjs:')),
+    lines,
     last,
-    failures,
+    failures.map(([, status, code]) => [status, code]),
     pageErrors,
   )
   process.exitCode = 1
@@ -323,17 +377,8 @@ async function teamScenario(page, pageUrl) {
   await click(page, 'Links')
   await page.getByLabel('Add a person or group').fill('Editors')
   await click(page, /^Editors/)
+  await page.getByRole('combobox', { name: /Content/ }).selectOption('live')
   await click(page, 'Review link')
   await click(page, 'Create link')
-  const url = await page.getByLabel('Sharing link').inputValue()
-  const guest = await tab()
-  await guest.goto(url)
-  await login(guest, 'sam', memberPassword)
-  await testFrame(guest)
-  assert(guest.url() === origin + '/s')
-  await guest.goto(origin + '/shared')
-  await expect(main(guest).getByText('No shared folders or pages')).toBeVisible()
-  await guest.getByLabel('Select project').selectOption({ label: 'Fieldwork' })
-  await expect(button(main(guest), 'New page')).toBeVisible()
-  await guest.close()
+  await useAndRevokeLink(page, memberPassword)
 }

@@ -113,7 +113,7 @@ pub fn operations() -> &'static [Operation] {
             Directory TeamAdmin Global invite POST "/admin/directory/invite" "administrator";
             Directory TeamAdmin Transient directory_test POST "/admin/directory/test" "administrator";
             Directory TeamAdmin Mutation refresh POST "/admin/directory/refresh" "administrator";
-            Sharing Team Read principals GET "/principals" "user";
+            Sharing Team Read principals GET "/principals" "target owner or administrator";
             Sharing TeamAdmin Mutation create_project POST "/projects" "administrator";
             Sharing Team Mutation rename_project PATCH "/projects/{project_id}" "owner";
             Sharing Team Read transfer_preview POST "/projects/{project_id}/transfer-owner-preview" "owner";

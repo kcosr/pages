@@ -3,10 +3,11 @@
 #[path = "support/postgres.rs"]
 mod fixture;
 use fixture::Postgres;
-use pages::secret;
+use pages::{digest, secret};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::{Read, Seek},
     net::TcpListener,
     path::Path,
     process::{Child, Command},
@@ -44,6 +45,40 @@ async fn ready(host: &mut Host, url: &str) {
         tokio::time::sleep(Duration::from_millis(80)).await
     }
     panic!("Pages did not become ready")
+}
+
+async fn check_link_logs(pg: &Postgres, mut capture: fs::File, expected: usize) {
+    // The database keeps digests after revocation. Match against every
+    // possible token in the logs without exporting raw secrets from the
+    // browser, printing the captured logs or putting either into an error.
+    let hashes: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT secret_hash::bytea FROM share_links WHERE revoked_at IS NOT NULL",
+    )
+    .fetch_all(&pg.runtime)
+    .await
+    .unwrap();
+    assert_eq!(hashes.len(), expected);
+    capture.rewind().unwrap();
+    let mut logs = String::new();
+    capture.read_to_string(&mut logs).unwrap();
+    for event in ["create_link", "revoke_link"] {
+        assert_eq!(
+            logs.matches(&format!("\"operation\":\"{event}\"")).count(),
+            expected
+        );
+    }
+    let width = secret().len();
+    for word in logs
+        .as_bytes()
+        .split(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'-' | b'_'))
+    {
+        for candidate in word.windows(width) {
+            assert!(
+                !hashes.contains(&digest(candidate)),
+                "A sharing secret appeared in server logs"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -84,7 +119,7 @@ async fn isolated_installation() {
     });
     assert_ne!(a, b, "exactly one owner should be created");
     let profile = std::env::var("PAGES_UI_SCENARIO").unwrap_or_default();
-    if profile == "team" || profile == "guide-team" {
+    if matches!(profile.as_str(), "team" | "guide-team" | "reader") {
         assert!(
             pages(dir, &pg)
                 .args(["admin", "enable-multi-user", "--confirm"])
@@ -122,8 +157,16 @@ async fn isolated_installation() {
         fs::write(path, text).unwrap();
     }
     drop(listeners);
+    let mut serve = pages(dir, &pg);
+    let capture = matches!(profile.as_str(), "web" | "team").then(|| {
+        let log = tempfile::tempfile_in(dir).unwrap();
+        serve
+            .stdout(log.try_clone().unwrap())
+            .stderr(log.try_clone().unwrap());
+        log
+    });
     let mut host = Host(
-        pages(dir, &pg)
+        serve
             .env_remove("PAGES_OWNER_DATABASE_URL")
             .env("DATABASE_URL", &pg.runtime_url)
             .env("PAGES_CURSOR_KEY", secret())
@@ -239,6 +282,7 @@ async fn isolated_installation() {
         let script = match profile.as_str() {
             "guide" | "guide-team" => "tests/guide/capture.mjs",
             "web" | "team" => "web/test/service.mjs",
+            "reader" => "web/test/reader.mjs",
             "browser" => "web/test/browser.mjs",
             "journey" => "tests/guide/journey.mjs",
             _ => panic!("Unknown browser scenario"),
@@ -305,4 +349,8 @@ async fn isolated_installation() {
             .status(),
         401
     );
+    if let Some(log) = capture {
+        drop(host);
+        check_link_logs(&pg, log, if profile == "team" { 2 } else { 1 }).await;
+    }
 }

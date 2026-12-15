@@ -16,7 +16,7 @@ If the sidebar has more matches than it can display, select **Show all results**
 
 ## Search one folder or the whole library
 
-Open **Field guides** in the main pane and select **Search**. When you start from an open page, search appears in a dialog over the page. Close the dialog or press Escape to resume reading without resetting the page.
+Open **Field guides** in the main pane. Once the folder title appears, select **Search**. When you start from an open page, search appears in a dialog over the page. Close the dialog or press Escape to resume reading without resetting the page.
 
 1. Type `Webb` in **Search the library**. Results update as you type.
 2. Set **Search in** to **This folder and subfolders** and **Type** to **Pages**. Choose **Entire library** to include all visible projects and individual shares, or select a project by name. Use **Folders** to skip pages.

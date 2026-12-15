@@ -1,22 +1,69 @@
-# Implementation and review record
+# Pages implementation and verification
 
-Base commit `550f0cec4e94` records the approved design. Each milestone is identified by its Git branch. For its exact revision run `git rev-parse pages/01-foundation` with the applicable branch name. Each branch starts at the preceding tip. Work on independent modules is concurrent in one checkout, with one shared contract. Integration checks are retained for the final build.
+[Repeat the checks](docs/reference/verification.md) · [Install](docs/operators/installation.md) · [User guide](docs/guide/start.md) · [Performance](docs/reference/performance.md)
 
-| Step | Scope and local evidence | Additional checks |
-| --- | --- | --- |
-| 01 | Locked Rust dependencies and CLI, strict configuration, React shell, generated operation schema, annotated browser sign-in and guide checks | Repeat embedded help and guide checks on the live service |
-| 02 | 001–006 migrations, runtime and owner privileges, SCRAM and verified TLS, PostgreSQL 16.16. `cargo test --locked --test postgres` passed initial schema, editor, transfer and purge cases. | Retain concurrency, backup and restore checks. |
+## Delivery structure
 
-## Foundation review
+The design baseline is `550f0cec4e94ec548f45dee1772c6e812fb628cf` on `main`. The implementation is the cumulative branch `pages/16-acceptance`. Review that branch against the baseline to see the whole application.
 
-`npm run build --prefix web`, `cargo test --lib --test mcp_contract --locked`, `cargo build --locked` and `pages --help` passed. Chromium captured three sign-in targets in the compiled shell with an isolated API fixture. `node tests/guide/check.mjs` passed. Neon requested CLI configuration and secret handling checks, fixture data, browser gates, registry bounds and visible renewal errors. Added `tests/config.rs`, the isolated cluster harness, sample libraries and two interactive fixture packages. `cargo test --locked --test config` passed. Recheck browser, operation metadata and server integration at the cumulative gate. Fable was unavailable at this review due to a usage limit.
+Parallel work on the shared Rust service, management shell, SQL, tests and guides landed together. The numbered branches mark ordered verification points. A feature can appear before its own test milestone. The initial, unpublished snapshots `95a4300` and `4bdf36d` lacked files needed to build independently. Their integrated successor `12ea2ca` and the corrective changes remain in the history. Only the clean, retested tips below were selected for the stack.
 
-## Integration and corrective reviews
+## Reproducible milestone evidence
 
-The initial local checkpoints were `95a4300` for 01 and `4bdf36d` for 02. The first shared build was `12ea2ca` on top of 02. Contributors integrated the dependent service, operations, browser, CLI and docs together in one checkout. Review and correction checkpoints follow in order. The initial two local snapshots were missing files needed for standalone verification. Do not install those snapshots. They are preserved in history. All installation migrations are 001 through 006, with synthetic 007 only in the migration test.
+Each row passed on 15 December 2026 in an independent `git clone --no-hardlinks`. The working tree was clean before and after each detached checkout. The PostgreSQL deployment target and test version here are **16.16**. The release schema is **001–006** throughout. The database rehearsal applies a synthetic 007 to populated data, checks it and restores the stopped baseline. There is no prior shipped release.
 
-- **Clean verification of 12ea2ca** passed in an independent `git clone --no-hardlinks` using `PAGES_TEST_PG_BIN=$HOME/.local/share/postgresql-16.16/bin RUST_TEST_THREADS=4 scripts/verify`. Versions were PostgreSQL 16.16 (target and test version), Node 24.18, Rust 1.99.1 and the pinned web lockfile. The opt-in Broker suite runs separately.
-- **01–04 recheck** covered both Neon and Fable. The actual watch build uses the application origins. Configuration, bounded registry schemas, mixed credentials, operator resets, privilege isolation, transaction retries, synthetic upgrade, backup, GC race and CLI operation replay were added to the suite. `cargo test --locked --test identity` passed four cases, including an outstanding write blocked by concurrent disable.
-- **05–10 review** identified frame loss on transient failures, media seeks, owner cleanup of unpublished pages, review truncation, stale decision checks, disabled grantees, directory privacy, link and ownership confirmations, audit detail and MCP interoperability. Corrections are tested again in the final run.
-- **11 scope agreed with Kevin, 15 December 2026**. No Microsoft tenant is available. Use signed tokens, a controlled Graph service and real Pages listeners here. The deployment agent on the other machine owns consent and real tenant verification for steps 11 and 16. Exercise both group sources with two users, a nested group, removal, account disable, a restricted link, an unattended agent and local recovery. Follow [Entra setup and verification](docs/operators/entra.md) and the guarded [tenant exercise](tests/microsoft/tenant.mjs). No live directory or deployment is part of this handoff.
-- **12**. Real Agent Access Broker at `5bd3d1b2247358531639fbce150072ddc7235ec0` was built separately. `PAGES_TEST_BROKER_BIN=/path/to/broker/binaries PAGES_TEST_BROKER_BENCH=1 cargo test --locked --test broker_live -- --ignored --nocapture` passed. The [Broker runbook](docs/operators/broker.md) records package timings and the actual two-person setup.
+| Branch | Base | Checked tip | Finish UTC | Passed scope |
+| --- | --- | --- | --- | --- |
+| `pages/01-foundation` | `550f0cec4e94` | `90508cb3e7a0` | 07:36:50 | Contracts, protected configuration, shell, 20 browser checks, bundled Help and start capture |
+| `pages/02-postgres` | `90508cb3e7a0` | `131f8e374ba2` | 07:38:12 | Schema, real PostgreSQL, lost replies, upgrade and rollback, two processes, two database names |
+| `pages/03-identity` | `131f8e374ba2` | `cb869a183cf5` | 07:38:38 | Credential and session boundaries, operator reset and concurrent account disable |
+| `pages/04-publishing` | `cb869a183cf5` | `db95eaff7c40` | 07:39:16 | Single and multi-file packages, durable receipts, CLI replay after rotation and publication walkthrough |
+| `pages/05-viewer` | `db95eaff7c40` | `6e9cf56a3ec2` | 07:39:55 | Three-engine HTTPS viewer, four viewport sizes, media and lifecycle |
+| `pages/06-library` | `6e9cf56a3ec2` | `1cdaeea428c3` | 07:40:54 | Search, folder navigation, authorization, move, Trash, restore and browser workflow |
+| `pages/07-review` | `1cdaeea428c3` | `879d51c59efc` | 07:41:56 | Publication policy, competing reviews, revision and withdrawal |
+| `pages/08-mcp` | `879d51c59efc` | `9e2f53b04535` | 07:42:40 | Direct MCP, official client through human review and original receipt retrieval |
+| `pages/09-projects` | `9e2f53b04535` | `65832f2c808b` | 07:43:15 | Teams, membership, project roles, group audit and illustrated tasks |
+| `pages/10-links` | `65832f2c808b` | `983035fab9ea` | 07:44:19 | Link creation, restrictions, public settings and revocation |
+| `pages/11-entra` | `983035fab9ea` | `b9f3606f27dd` | 07:44:56 | Signed Microsoft flows, two membership sources, live-check script in offline mode and annotated sign-in |
+| `pages/12-broker` | `b9f3606f27dd` | `422c98b43d4b` | 07:45:56 | Managed ingress, dispatch failures, actual Broker and three transfer sizes |
+| `pages/13-content-search` | `422c98b43d4b` | `71ce9647a0fc` | 07:46:53 | Authorized 50,000-title and content plans, Unicode extraction, retry and search walkthrough |
+| `pages/14-editor` | `71ce9647a0fc` | `69e086ed9c0d` | 07:47:31 | Private editing, stale working copies, two competing sessions, restart and preview |
+| `pages/15-lifecycle` | `69e086ed9c0d` | `547feec0295e` | 07:48:06 | Transfer, rollback, recovery CLI, two-person control, purge and collection |
+
+For each tip, run `scripts/check NN` using the two-digit number above. [The script](scripts/check) lists the exact commands at each revision. The initial checkout ran `npm ci --prefix web`. The first gate includes the web and Rust builds. Before each subsequent gate the runner executed `npm run build --prefix web` and `cargo build --locked`. The SDK update at 08 also reinstalled the locked web dependencies. Set `PAGES_TEST_PG_BIN`, `PAGES_TEST_BROKER_BIN` and `RUST_TEST_THREADS=4` as described in [verification](docs/reference/verification.md). The Chromium, Firefox and WebKit distributions came from Playwright. On this Linux host WebKit used a wrapper supplying its shared libraries. Safari on Apple devices remains untested.
+
+## What changed during review
+
+Neon and Claude Fable reviewed each scope, then revisited the corrections with the clean-run evidence. The implementer ran the tests. The reviewers assessed code and results independently.
+
+- **01–04.** Added missing checkout inputs and registry entries, rejected insecure configuration, verified bounded agent schemas, locked credential changes and recorded ingress. The server rechecks passwords under lock and an incorrect current password leaves the session open. CLI replay checks the operation before restaging a large package after token rotation. The pre-implementation [navigation](design/baselines/page-library.png) and [long article](design/baselines/page-library-scroll.png) views are retained beside the [current reader](docs/reader.png).
+- **05–07.** Preserve a running page through navigation and transient errors. Shut it down after authorization loss. Serve byte ranges. Fix title and scope filtering, disabled grants, closed unpublished items, comparisons past the excerpt boundary and unrelated changes invalidating reviews.
+- **08–10.** Verify a real MCP client, record access changes, restrict directory search, show inherited roles and require impact confirmation for transfers and both link types. Owners explicitly choose an expiry or no expiry. The UI suggests a 30-day snapshot. Switching off public links revokes outstanding tickets.
+- **11–12.** Fence Graph observations, coordinate access versions, preserve independent grants on claims expiry and return a reauthentication link when appropriate. Validate real Broker actions, client error handling, secret isolation, two personal credentials, grant removal, drift quarantine, service outage and refusal of direct REST and MCP when disabled.
+- **13–15.** Fold Unicode consistently for body search and retain original excerpts. Coordinate indexing across replicas, surface failed pages and retry. The editor compares the base, working copy and latest files before replacing an old draft, with explicit choices for changed files. Recovery shows impact and expiry. Operator enrollment, rotation and disablement are audited.
+
+**Managed verification.** Agent Access Broker revision `5bd3d1b2247358531639fbce150072ddc7235ec0` supplied both test executables. `PAGES_TEST_BROKER_BENCH=1 cargo test --locked --test broker_live -- --ignored --nocapture` passed at 12. The three debug trials in that run took 0.16 s for 14 bytes, 0.75 s for 196,138 bytes over four chunks and 21.00 s for 26,214,399 bytes over 534 chunks. The [Broker runbook](docs/operators/broker.md) describes the setup.
+
+## Acceptance and deployment boundary
+
+**Microsoft tenant decision, 15 December 2026.** Kevin confirmed that no live test tenant is available. The deployment agent on the destination machine owns consent, Conditional Access and both live membership modes for 11 and 16. Verify two real users, a nested group, removal, account disable, a restricted link, an unattended agent and local administrator recovery with [the Entra procedure](docs/operators/entra.md) and [the guarded tenant exercise](tests/microsoft/tenant.mjs). The local tests use signed OIDC and controlled Graph responses.
+
+The implementation and pilot runs use loopback services and fresh databases. The destination host's proxy, tenant, capacity, managed failover and backup service require separate operational checks. The [measurement report](docs/reference/performance.md) includes the observed browser latency variation and fixes tested on this shared host.
+
+## Dependency review
+
+`npm audit --prefix web` reported zero advisories after updating the test client to `@modelcontextprotocol/sdk` 1.32.2. `cargo audit` reported two version findings and a maintenance warning on 15 December. These are retained for dependency monitoring.
+
+- [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459) concerns the bundled SQLite engine. `libsqlite3-sys` appears in the lockfile through optional SQLx support. `cargo tree --locked -i libsqlite3-sys` found no enabled dependency. Pages uses PostgreSQL.
+- [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071) concerns private key operations. `rsa` 0.9.10 enters the enabled graph through `openidconnect` 4.1.0. [The Microsoft provider](src/microsoft/provider.rs) uses that library for verification with public keys. Its private client assertions are signed by `ring`. Recheck before any change to signing or decryption.
+- [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) identifies `chrono` as unmaintained. Several upstream APIs use it for timestamps. Track upstream support and retest expiry and clock-boundary behavior during upgrades.
+
+## Cumulative corrections at 16
+
+The later audits requested explicit regression evidence. The following additions extend the earlier scopes. The release verifier repeats them from one checkout.
+
+- **Identity and durability.** The current `scripts/check 03` includes the accounts capture, source limits, independent sign-ins under pressure and correct-password recovery from a full login window. Both operator reset commands clear the affected counter. `cargo test --locked --test postgres committed_receipt_survives_missing_reply` now drops the real commit response through the fixture TLS relay. The service returns a retryable unknown outcome. A fresh receipt lookup and exact replay find one folder and one audit event. This check and the revised 03 command passed locally.
+- **Directory and links.** The picker requires ownership of a specific item or shared project. Only administrators can query without such a target. The live personal and team browser tests inspected request URLs, queries, referrers and sanitized server output for link secrets. An issued document and its JSON asset loaded before revocation and were denied afterward. Both tests passed. The independent UI reader also exercised the same published address with a second account, including revoked access and mobile recovery.
+- **Playback.** Chromium, Firefox and Linux WebKit verified PCM audio and a synthetic VP8 WebM. The test inspected decoded frames across seeks. WebKit buffered these small files with status 200, while Chromium and Firefox issued ranges during native playback. Explicit range reads returned 206 with the expected bytes and Content-Range in all three.
+- **Search and identity freshness.** Added out-of-order browser response delivery and changes to group membership while paging. The signed Microsoft worker fixture starts in single-user mode with its provider supplied by the harness, then observes team and Graph enablement and refreshes the account. In an installation, restart replicas with their protected Microsoft files before enabling Microsoft sign-in.
+- **Visual review.** The implementation team recaptured the 12 release articles in Chromium with `PAGES_TEST_RELEASE=1 npm run guide:capture --prefix web` and the document check passed. Two review agents visually inspected all 100 figures and 244 markers in groups of 48 and 52. They found no exposed credentials or clipped controls. The implementation lead also checked the flagged revoked-links image, the search and sign-in controls, the reader and both original baselines. The revoke markers surround the intended snapshot and live rows. Synthetic dates and IDs vary. We clarified the restore-conflict caption, selected audience and folder-search timing. These were automated and agent visual checks. No human usability study was conducted.

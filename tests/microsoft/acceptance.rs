@@ -187,16 +187,11 @@ async fn synced(app: &App, id: &Value, after: i64) -> i64 {
     .expect("expected worker to persist a directory observation")
 }
 
-#[tokio::test]
-async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
-    let (pg, mut app, reg, mock) = database().await;
-    let config = Arc::make_mut(&mut app.config);
-    config.content_origin = "https://content.example.test".into();
-    config.broker_origin = Some("https://managed.example.test".into());
+async fn local_owner<'a>(app: &App, public: &'a Endpoint) -> (Browser<'a>, String) {
     let password = crate::secret();
     let verifier = auth::hash_password(&password).await.unwrap();
     auth::create_user(
-        &mut pg.runtime.acquire().await.unwrap(),
+        &mut app.pool.acquire().await.unwrap(),
         "owner",
         "Owner",
         &verifier,
@@ -204,25 +199,132 @@ async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
     )
     .await
     .unwrap();
-    let public = Endpoint::run(server::management(app.clone()), "pages.example.test").await;
-    let managed = Endpoint::run(server::broker(app.clone()), "managed.example.test").await;
-    let content = Endpoint::run(server::content(app.clone()), "content.example.test").await;
-    let local = || {
+    let sign_in = send(
         public
             .api(Method::POST, "/session")
-            .json(&json!({"login":"owner","password":password}))
-    };
-    let sign_in = send(local(), 200).await;
+            .json(&json!({"login":"owner","password":password})),
+        200,
+    )
+    .await;
     let owner = Browser {
-        site: &public,
+        site: public,
         cookie: cookie(&sign_in),
         info: sign_in.json().await.unwrap(),
     };
+    (owner, password)
+}
+
+#[tokio::test]
+async fn worker_started_in_single_user_mode_refreshes_after_teams_and_graph_are_enabled() {
+    // The fixture injects a signed local provider at boot. A normal single-user
+    // binary skips key loading and needs a restart to install credentials.
+    let (pg, app, reg, mock) = database().await;
+    let public = Endpoint::run(server::management(app.clone()), "pages.example.test").await;
+    let (owner, _) = local_owner(&app, &public).await;
+    assert_eq!(owner.info["multi_user"], false);
+
+    // Queue the worker's first site read behind this lock before changing the
+    // mode. This tests an already started worker without relying on a sleep.
+    let mut held = pg.owner.begin().await.unwrap();
+    let (multi, pid): (bool, i32) =
+        sqlx::query_as("SELECT multi_user,pg_backend_pid() FROM site FOR UPDATE")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+    assert!(!multi);
+    let worker = microsoft::start_worker(app.clone());
+    timeout(Duration::from_secs(6), async {
+        loop {
+            assert!(!worker.is_finished(), "worker stopped before team setup");
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+                AND $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&pg.runtime)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("worker must inspect the disabled site at startup");
+    held.commit().await.unwrap();
+    sqlx::query("UPDATE site SET multi_user=true, access_version=access_version+1")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    assert_eq!(owner.get("/session").await["multi_user"], true);
+    assert_eq!(mock.lock().unwrap().graph_calls, 0);
+
+    let group = Uuid::new_v4();
+    let object = Uuid::new_v4();
+    let initial = owner.get("/admin/directory").await;
+    let mut config = json!({"version":initial["version"],"settings":initial["settings"],
+        "client_id":reg.client,"tenant_id":reg.tenant,"groups":[{"object_id":group,
+        "display_name":"Readers","allow_sign_in":false,"enabled":true}]});
+    config["settings"]["enabled"] = json!(true);
+    config["version"] = owner
+        .write(Method::PUT, "/admin/directory", config.clone())
+        .await["version"]
+        .clone();
+    let person = owner
+        .write(
+            Method::POST,
+            "/admin/directory/invite",
+            json!({"display_name":"Reader","object_id":object}),
+        )
+        .await;
+    let reader = public.sign_in(&mock, object, vec![]).await;
+    assert_eq!(reader.info["user_id"], person["user_id"]);
+    assert_eq!(reader.info["microsoft"]["source"], "claims");
+    assert_eq!(
+        owner.get("/admin/groups").await["items"][0]["member_ids"],
+        json!([])
+    );
+    let before: i64 = sqlx::query_scalar("SELECT applied_seq FROM entra_users WHERE object_id=$1")
+        .bind(object)
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+
+    // Change only what Graph reports. The original signed-in browser never
+    // reauthenticates and nobody queues a manual refresh.
+    mock.lock().unwrap().memberships.insert(object, vec![group]);
+    config["settings"]["directory_enabled"] = json!(true);
+    owner.write(Method::PUT, "/admin/directory", config).await;
+    synced(&app, &person["user_id"], before).await;
+    let person_status = &owner.get("/admin/directory").await["users"][0];
+    assert_eq!(person_status["source"], "graph");
+    assert!(person_status["observed_at"].is_string());
+    assert!(person_status["next_refresh_at"].is_string());
+    assert_eq!(person_status["last_error_code"], Value::Null);
+    assert_eq!(
+        owner.get("/admin/groups").await["items"][0]["member_ids"],
+        json!([person["user_id"]])
+    );
+    assert_eq!(reader.get("/session").await["microsoft"]["source"], "graph");
+    assert!(!worker.is_finished());
+    worker.abort();
+    let peer = mock.lock().unwrap();
+    assert_eq!(peer.exchanges, 1);
+    assert!(peer.graph_batches > 0);
+}
+
+#[tokio::test]
+async fn two_people_restricted_link_and_unattended_agents_in_both_modes() {
+    let (pg, mut app, reg, mock) = database().await;
+    let config = Arc::make_mut(&mut app.config);
+    config.content_origin = "https://content.example.test".into();
+    config.broker_origin = Some("https://managed.example.test".into());
+    let public = Endpoint::run(server::management(app.clone()), "pages.example.test").await;
+    let managed = Endpoint::run(server::broker(app.clone()), "managed.example.test").await;
+    let content = Endpoint::run(server::content(app.clone()), "content.example.test").await;
+    let (owner, password) = local_owner(&app, &public).await;
     assert_eq!(owner.get("/auth/options").await["microsoft_enabled"], false);
-    let sleeper = microsoft::start_worker(app.clone());
-    tokio::task::yield_now().await;
-    assert!(!sleeper.is_finished());
-    sleeper.abort();
     assert_eq!(mock.lock().unwrap().graph_calls, 0);
     sqlx::query("UPDATE site SET multi_user=true")
         .execute(&pg.owner)

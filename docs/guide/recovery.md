@@ -33,7 +33,7 @@ If another folder already has the same name, Pages asks you to choose a differen
 
 ![Restore from Trash with a replacement name, the project root option and Review changes.](images/recovery/rename.png)
 
-*The replacement name (1) resolves the conflict. You can also choose another location (2) before reviewing the change (3).*
+*Replace the conflicting name (1), optionally change the location (2), then select Review changes (3) to check the new name.*
 
 Open **Field guides** again. The existing **Observation notes** and the restored **Recovered observations** appear separately. Open a restored page and check its **Revision history**.
 

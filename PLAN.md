@@ -1,6 +1,6 @@
 # Pages implementation plan
 
-15 December 2026 · Proposed build sequence · **Implementation in progress**
+15 December 2026 · Implementation sequence · [Delivery and verification record](IMPLEMENTATION.md)
 
 [Product requirements](DESIGN.md) · [README and illustrated guide](design/documentation.md) · [HTTP and CLI contracts](design/interfaces.md) · [Publishing and MCP](design/publishing.md) · [Identity and access](design/access.md) · [Storage](design/storage.md) · [Reuse candidates](design/reuse.md)
 
@@ -16,11 +16,11 @@ Implement the entire project in one continuous sequence from 01 through 16. The 
 
 On 15 December Kevin confirmed that this workspace has no live Microsoft test tenant. The deployment agent on the destination machine will run the live checks for 11 and 16 in [the Entra runbook](docs/operators/entra.md). Development acceptance here uses signed OIDC, a controlled Graph service and real Pages, PostgreSQL and Broker processes. Tenant consent, real users and deployment remain separate handoff items.
 
-### Proposed branch stack
+### Branch stack
 
-Start from the repository's clean default branch and use the same working checkout for the stack. Each row after 01 starts at the tested tip of the preceding row. The dependency notes in the detailed sections identify functional prerequisites. The stack is linear, so every change contains its prerequisites.
+The team worked concurrently against a shared service and integrated the modules in a single checkout. The numbered branches identify verification points in that integrated application. Each branch after 01 descends from the tested tip of its predecessor. The table identifies the scope verified at each point. See [the implementation log](IMPLEMENTATION.md) for exact bases, revisions and checks.
 
-| Order and proposed branch | Deliverable at this tip | Check before continuing |
+| Order and branch | Scope verified at this tip | Check before continuing |
 | --- | --- | --- |
 | `pages/01-foundation` | Repository, build, operation registry, README and guide tooling | Build, config and documentation tests |
 | `pages/02-postgres` | Complete database, migrations, privileges and test harness | Schema, race and recovery tests |
@@ -32,7 +32,7 @@ Start from the repository's clean default branch and use the same working checko
 | `pages/08-mcp` | Direct authenticated MCP tools | Tool parity and denial tests |
 | `pages/09-projects` | Shared projects, groups, inherited roles and administration | Multi-principal visibility tests |
 | `pages/10-links` | Restricted and public live and snapshot links | Revocation and forwarding tests |
-| `pages/11-entra` | Single-tenant OIDC, claims, Graph and offboarding | Signed fixtures and isolated tenant checks |
+| `pages/11-entra` | Single-tenant OIDC, claims, Graph and offboarding | Signed fixtures and offline tenant procedure check |
 | `pages/12-broker` | Managed routing, real imported tools and CLI transport | Two identities, real package, denied route |
 | `pages/13-content-search` | Complete authorized title and text search | Backfill, invalidation and result isolation |
 | `pages/14-editor` | In-browser file editing, draft save, preview and publish | Multi-file edits, competing versions and reload |
@@ -103,7 +103,7 @@ Use a single Rust application package with a library of typed operations and one
 - Establish the [documentation structure](design/documentation.md), guide index, stable task IDs, help route, deterministic Playwright capture command and read-only documentation checks. Keep the README short and task-oriented. Link to the detailed guides and reference material.
 - Pin Rust and Node toolchains and lock dependencies. Build the React, TypeScript and Vite shell once and embed its hashed assets. Provide a development server using the same origin and route rules. Serve hashed UI assets with long cache lifetimes and the shell document with revalidation. Content responses always use the separate viewer policy.
 - Define IDs, roles, operation names, typed targets, input validation, paginated results and stable error codes. For each operation record method, path, credential classes, scope, minimum role, mutability, idempotency and tool name if exposed. Generate the TypeScript client and MCP schemas from reviewed typed definitions. Snapshot the generated contract and check for drift.
-- Create synthetic test fixtures for local people, a Microsoft tenant, overlapping groups, projects, a private page, a multi-file tool and a scrolling photo essay. Keep the current mockups as visual baselines. Generate a small independent HTML fixture with relative CSS, JS modules, images, JSON, local form logic and a second linked document.
+- Create synthetic test fixtures for local people, a Microsoft tenant, overlapping groups, projects, a private page, a multi-file tool and a scrolling photo essay. Keep the [navigation](design/baselines/page-library.png) and [long article](design/baselines/page-library-scroll.png) mockups as visual baselines. Generate a small independent HTML fixture with relative CSS, JS modules, images, JSON, local form logic and a second linked document.
 - Provide one verification entry point for formatting, lint, locked backend tests, web type checks, tests, build, browser tests and generated files. Start disposable dependencies on allocated ports with a private test root. Refuse to read service database configuration in tests.
 
 **Gate.** From a clean checkout, build the single executable, exercise help and config validation, start and stop isolated fixtures, and verify that unknown fields, overlapping content and management hosts, trusted headers on an untrusted listener and missing secrets are rejected. Render one annotated guide example and validate its link, text, capture targets and image in the bundled reader.
@@ -226,7 +226,7 @@ Start from the [tested relational model](design/schema.sql) and include the [pro
 5. **Graph on.** Acquire application tokens on the server, ignore token groups and check mapped security groups in bounded batches alongside enabled-user status. Implement startup, periodic and manual refresh with one worker per identity and fenced results. Retain the last confirmed membership on transient errors. Block new grants without successful evidence. Show last success, next attempt, stale status and operator-safe errors.
 6. **Lifecycle.** Implement immediate disable, directory block, lost admission, re-admission, client or key rotation, deliberately audited recovery and private project suspension. Invalidate grants, tokens and login flows as specified. Exercise sign-out during refresh and a late response after disable.
 
-**Gate.** Use signed local OIDC fixtures and Graph responses for deterministic cases, including wrong tenant, callback replay, key rotation, clock skew, consent loss, overage and incomplete results. Test with a controlled clock at both timing boundaries. With Graph off, verify zero Graph calls, loss of expired group access, preservation of independent grants and restoration through a new sign-in. With Graph on, test scheduling, removal, failed refresh, recovery and stale responses after changing sources. Inspect the authorization request and token exchange in both modes for absence of offline access and user refresh grants. Then test both modes with two real tenant users, a nested group, group removal, account disable, a restricted link and an unattended agent. Verify the local recovery administrator when Microsoft is unavailable. Record live-tenant checks separately from fixture checks.
+**Gate.** Use signed local OIDC fixtures and Graph responses for deterministic cases, including wrong tenant, callback replay, key rotation, clock skew, consent loss, overage and incomplete results. Test with a controlled clock at both timing boundaries. With Graph off, verify zero Graph calls, loss of expired group access, preservation of independent grants and restoration through a new sign-in. With Graph on, test scheduling, removal, failed refresh, recovery and stale responses after changing sources. Inspect the authorization request and token exchange in both modes for absence of offline access and user refresh grants. Verify local administrator recovery when Microsoft is unavailable. Under the [agreed verification boundary](#verification-boundary-agreed-with-kevin), the deployment agent separately exercises both modes with two real users, a nested group, removal, account disable, a restricted link and an unattended agent.
 
 ## 12 · Integrate Agent Access Broker
 
@@ -322,14 +322,14 @@ Run from an empty installation and then a populated baseline restored to an isol
 | --- | --- |
 | Single user | One local owner, no directory or team administration, password recovery, direct CLI/HTTP/MCP publication, private browsing, interactive viewing, title and content search, browser edits, review, history, Trash and restore without external identity services |
 | Enable multiple users | Begin with a populated single-user library. Enable local team administration once across both instances. Verify private content, page URLs, history, working and pending drafts, existing links and token scopes are preserved. Confirm the new account gains nothing until explicitly granted access. |
-| Team | Local groups plus real Entra users with both sign-in group claims and app-only Graph tested separately, two projects, restricted and public links, group removal, administrative policy changes, cross-project moves, offboarding and optional Empty Trash |
+| Team | Local groups plus signed Entra fixtures with sign-in group claims and app-only Graph tested separately, two projects, restricted and public links, group removal, administrative policy changes, cross-project moves, offboarding and optional Empty Trash |
 | Managed | Broker-only agent ingress, direct bearer refused, two personal credentials, complete package transfer, same human review, revocation and outage behavior |
 | Recovery | Restore database and keys independently, verify manifests, invalidate credentials and grants as prescribed, repeat the same publication and authorized viewing flow |
 
 **Completion requires all of the following**
 
 - [ ] The final application includes every user-facing workflow in 01–15. Every exposed control and tool invokes the real operation. No mock data, unimplemented screens or pending integration branches.
-- [ ] Installation, migration, clean build, database constraints, operation parity, authorization, search, browser interaction, real tenant and Broker checks pass at the same recorded revision. Any environment-limited case remains explicitly unverified.
+- [ ] Installation, migration, clean build, database constraints, operation parity, authorization, search, browser interaction, signed Microsoft and real Broker checks pass at the same recorded revision. The live tenant exercise remains with the deployment agent under the agreement above.
 - [ ] The final integrated run records configuration profiles, exact dependency versions, results, screenshots, failures and resolved defects without credentials or private user data.
 - [ ] The concise README leads to a verified quick start and focused guides. Every user-facing workflow has a walkthrough with annotated screenshots for its visual steps, text instructions, expected results and recovery guidance. The [guide acceptance checks](design/documentation.md#acceptance) pass.
 - [ ] Operators have setup, upgrade, backup, restore, key rotation, access recovery and incident instructions. The CLI, HTTP, MCP and package reference matches the shipped contracts.
