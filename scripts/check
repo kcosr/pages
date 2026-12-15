@@ -85,5 +85,9 @@ case "${1:-}" in
     run_tests --test publishing_http
     npm run guide:capture --prefix web -- --check editing
     ;;
+  15)
+    run_tests --test recovery --test postgres
+    npm run guide:capture --prefix web -- --check recovery
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
