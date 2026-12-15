@@ -29,5 +29,11 @@ case "${1:-}" in
   03)
     run_tests --test identity --test live
     ;;
+  04)
+    run_tests --test cli
+    run_tests --test publishing packages::
+    run_tests --test publishing receipts::
+    npm run guide:capture --prefix web -- --check publishing
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
