@@ -4,9 +4,9 @@
 -- exact match, and in text_pattern_ops (~<~ / C) order exact matches (tier 1)
 -- precede all strict prefix matches (tier 2). Separate project-level access
 -- (streamed per authorized project via project_title_prefix) from item-only
--- grants (expanded over up to 64 folders when sparse, streamed via
--- item_title_prefix when broad) so neither dense nor sparse users scan
--- inaccessible subtrees.
+-- grants (expanded over up to 64 folders when sparse, streamed per granted
+-- project via project_title_prefix when broad) so neither dense nor sparse
+-- users scan inaccessible subtrees.
 SELECT p.id, p.tier, NULL::timestamptz
 FROM (
     WITH RECURSIVE

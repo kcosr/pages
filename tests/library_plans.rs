@@ -224,12 +224,47 @@ async fn large_authorized_library_uses_title_and_body_indexes() {
         .await
         .unwrap();
     let plan = search_plan::search_plan(&pg.runtime, actor.user_id, "re").await;
+    fn collect_executed_item_scans(node: &Value, out: &mut Vec<(String, String, u64, u64)>) {
+        let loops = node["Actual Loops"].as_u64().unwrap_or(0);
+        if loops > 0 && node["Relation Name"].as_str() == Some("items") {
+            let kind = node["Node Type"].as_str().unwrap_or("").to_owned();
+            let index = node["Index Name"].as_str().unwrap_or("").to_owned();
+            let rows = node["Actual Rows"].as_u64().unwrap_or(0);
+            out.push((kind, index, loops, rows));
+        }
+        if let Some(children) = node["Plans"].as_array() {
+            for child in children {
+                collect_executed_item_scans(child, out);
+            }
+        }
+    }
+    let mut scans = Vec::new();
+    collect_executed_item_scans(&plan[0]["Plan"], &mut scans);
+    let project_prefix_scans: usize = scans
+        .iter()
+        .filter(|(_, idx, _, _)| idx == "project_title_prefix")
+        .count();
     assert!(
-        plan.to_string().contains("project_title_prefix"),
-        "broad item-only search must scope by project_title_prefix: {plan}"
+        project_prefix_scans >= 2,
+        "expected both project_hits and broad_item_hits to execute project_title_prefix, got {scans:?}"
+    );
+    assert!(
+        !scans
+            .iter()
+            .any(|(kind, idx, _, _)| idx == "item_title_prefix" || kind == "Seq Scan"),
+        "broad item-only search must not execute item_title_prefix or Seq Scan on items: {scans:?}"
+    );
+    let total_prefix_rows: u64 = scans
+        .iter()
+        .filter(|(_, idx, _, _)| idx == "project_title_prefix")
+        .map(|(_, _, loops, rows)| loops * rows)
+        .sum();
+    assert_eq!(
+        total_prefix_rows, 0,
+        "broad item-only search must not scan unrelated 50k project rows: {scans:?}"
     );
     eprintln!(
-        "broad item-only recipient (65 folders in other project), re SQL {} ms, temp blocks {}",
+        "broad item-only recipient (65 folders in other project), re SQL {} ms, temp blocks {}, executed item scans {scans:?}",
         plan[0]["Execution Time"], plan[0]["Plan"]["Temp Written Blocks"]
     );
     let broad_isolated = measure(&app, &actor, "search_pages", json!({"q":"re","limit":50})).await;

@@ -306,7 +306,25 @@ async fn per_user_staging_quota_is_reserved_before_transfer_across_credentials()
 #[tokio::test]
 async fn concurrent_uploads_with_overlapping_reordered_digests_pin_cleanly() {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let (_pg, app, owner, agent) = setup().await;
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+
+    let (pg, app, owner, _agent) = setup().await;
+    // Create four distinct projects so concurrent submissions do not serialize
+    // on a shared project lock before reaching Prepared::pin().
+    let mut projects = Vec::with_capacity(4);
+    for i in 0..4 {
+        let project_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,name,owner_id,shared) VALUES($1,$2,$3,true)")
+            .bind(project_id)
+            .bind(format!("Concurrent {i}"))
+            .bind(owner.user_id)
+            .execute(&pg.runtime)
+            .await
+            .unwrap();
+        projects.push(project_id);
+    }
+
     // Pre-seed two shared blobs so concurrent batches mix existing and new digests.
     let shared_a = b"<h1>Shared pre-existing index</h1>".to_vec();
     let shared_b = b"body { color: #222; }".to_vec();
@@ -321,94 +339,81 @@ async fn concurrent_uploads_with_overlapping_reordered_digests_pin_cleanly() {
     });
     call(&app, &owner, "create_page", seed).await.unwrap();
 
-    // Shared brand-new blobs submitted in four differently ordered overlapping sets.
-    let overlap: Vec<Vec<u8>> = (0..8)
-        .map(|i| format!("overlapping-blob-{i}-{}", "x".repeat(4096 + i * 137)).into_bytes())
-        .collect();
-    let publish_order = |who: Actor, name: &'static str, indices: Vec<usize>, unique: Vec<u8>| {
-        let app = app.clone();
-        let shared_a = shared_a.clone();
-        let shared_b = shared_b.clone();
-        let overlap = overlap.clone();
-        async move {
+    // Run three synchronized rounds directly against publishing::run in independent
+    // transactions with NO operations::run deadlock retry loop.
+    let orders = [
+        vec![0, 1, 2, 3, 4, 5, 6, 7],
+        vec![7, 6, 5, 4, 3, 2, 1, 0],
+        vec![3, 7, 1, 5, 0, 6, 2, 4],
+        vec![4, 2, 6, 0, 5, 1, 7, 3],
+    ];
+    let mut expected_digests = vec![digest(&shared_a), digest(&shared_b)];
+    for round in 0..3usize {
+        let overlap: Vec<Vec<u8>> = (0..8)
+            .map(|i| {
+                format!(
+                    "round-{round}-overlapping-blob-{i}-{}",
+                    "x".repeat(4096 + i * 137)
+                )
+                .into_bytes()
+            })
+            .collect();
+        for blob in &overlap {
+            expected_digests.push(digest(blob));
+        }
+        let barrier = Arc::new(Barrier::new(4));
+        let mut tasks = Vec::with_capacity(4);
+        for slot in 0..4usize {
+            let unique = format!("round-{round}-unique-{slot}").into_bytes();
+            expected_digests.push(digest(&unique));
             let mut files = vec![
                 json!({"path": "index.html", "data_base64": STANDARD.encode(&shared_a)}),
                 json!({"path": "style.css", "data_base64": STANDARD.encode(&shared_b)}),
                 json!({"path": "unique.txt", "data_base64": STANDARD.encode(&unique)}),
             ];
-            for (pos, idx) in indices.into_iter().enumerate() {
+            for (pos, &idx) in orders[slot].iter().enumerate() {
                 files.push(json!({
                     "path": format!("asset-{pos}.txt"),
                     "data_base64": STANDARD.encode(&overlap[idx]),
                 }));
             }
-            call(
-                &app,
-                &who,
-                "create_page",
-                json!({
-                    "operation_id": Uuid::new_v4(),
-                    "project_id": id(6),
-                    "title": name,
-                    "files": files,
-                }),
-            )
-            .await
+            let input = json!({
+                "operation_id": Uuid::new_v4(),
+                "project_id": projects[slot],
+                "title": format!("Round {round} Order {slot}"),
+                "files": files,
+            });
+            let app = app.clone();
+            let pool = pg.runtime.clone();
+            let who = owner.clone();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                let prepared = publishing::prepare(&app, &who, "create_page", &input)
+                    .await
+                    .expect("prepare");
+                let mut tx = pool.begin().await.expect("begin tx");
+                barrier.wait().await;
+                let res = publishing::run(&app, &mut tx, &who, "create_page", &input, prepared)
+                    .await
+                    .expect("concurrent overlapping pin must succeed without deadlock or retry");
+                tx.commit().await.expect("commit tx");
+                res
+            }));
         }
-    };
-
-    let (r1, r2, r3, r4) = tokio::join!(
-        publish_order(
-            owner.clone(),
-            "Order A",
-            vec![0, 1, 2, 3, 4, 5, 6, 7],
-            b"u1".to_vec()
-        ),
-        publish_order(
-            agent.clone(),
-            "Order B",
-            vec![7, 6, 5, 4, 3, 2, 1, 0],
-            b"u2".to_vec()
-        ),
-        publish_order(
-            owner.clone(),
-            "Order C",
-            vec![3, 7, 1, 5, 0, 6, 2, 4],
-            b"u3".to_vec()
-        ),
-        publish_order(
-            agent.clone(),
-            "Order D",
-            vec![4, 2, 6, 0, 5, 1, 7, 3],
-            b"u4".to_vec()
-        ),
-    );
-    for result in [r1, r2, r3, r4] {
-        let page = result.expect("concurrent overlapping pin must succeed without deadlock");
-        assert!(matches!(
-            page["status"].as_str(),
-            Some("published" | "pending")
-        ));
-        assert!(page["submission_id"].is_string());
-        assert!(page["manifest_hash"].is_string());
+        for task in tasks {
+            let page = task.await.expect("join task");
+            assert!(matches!(
+                page["status"].as_str(),
+                Some("published" | "pending")
+            ));
+            assert!(page["submission_id"].is_string());
+            assert!(page["manifest_hash"].is_string());
+        }
     }
     let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM blobs WHERE digest = ANY($1)")
-        .bind(
-            overlap
-                .iter()
-                .map(|b| digest(b))
-                .chain([
-                    digest(&shared_a),
-                    digest(&shared_b),
-                    digest(b"u1"),
-                    digest(b"u2"),
-                    digest(b"u3"),
-                    digest(b"u4"),
-                ])
-                .collect::<Vec<_>>(),
-        )
+        .bind(&expected_digests)
         .fetch_one(&app.pool)
         .await
         .unwrap();
-    assert_eq!(stored, 14);
+    assert_eq!(stored as usize, expected_digests.len());
 }
