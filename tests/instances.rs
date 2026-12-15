@@ -707,9 +707,9 @@ async fn overlap(pg: &Postgres, setup: &Installation, owner: &Auth, ticket: &Val
         .await
         .unwrap();
     let mut second = setup.launch("index-b");
-    second.ready().await;
     // Its first cleanup runs before backfill. A fresh connection completing
-    // ROLLBACK records the losing pg_try_advisory_xact_lock transaction.
+    // ROLLBACK records the losing pg_try_advisory_xact_lock transaction. Delay
+    // readiness probes until observed since they can reuse this connection.
     wait_for(
         &pg.runtime,
         "SELECT count(*) FROM rate_windows WHERE bucket=sha256('second')",
@@ -735,6 +735,7 @@ async fn overlap(pg: &Postgres, setup: &Installation, owner: &Auth, ticket: &Val
     // Releasing the page lock before PostgreSQL notices the broken connection
     // is safe. The crashed worker cannot issue the projection write or COMMIT.
     lock.commit().await.unwrap();
+    second.ready().await;
     wait_for_within(
         &pg.runtime,
         "SELECT count(*) FROM page_text WHERE revision_no=2 AND body='Revisedstar'",

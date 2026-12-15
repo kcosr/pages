@@ -21,5 +21,10 @@ case "${1:-}" in
     run_tests --lib registry
     npm run guide:capture --prefix web -- --check start
     ;;
+  02)
+    run_tests --test postgres
+    run_tests --lib postgres
+    run_tests --test instances
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
