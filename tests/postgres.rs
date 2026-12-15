@@ -908,7 +908,9 @@ async fn consolidated_guard_locks_all_rows_and_fences_concurrent_revocation() {
     };
     let spec = pages::registry::lookup("create_folder").unwrap();
     let op_id = Uuid::new_v4();
-    // 1. Verify guard holds row locks on site, users, and credentials simultaneously.
+    let adv_key = format!("{}/{}", actor.user_id, op_id);
+
+    // 1. Verify guard holds advisory, site, users, and credentials locks simultaneously.
     let mut held = pg.runtime.begin().await.unwrap();
     pages::operations::guard(
         &mut held,
@@ -919,6 +921,13 @@ async fn consolidated_guard_locks_all_rows_and_fences_concurrent_revocation() {
     .await
     .unwrap();
     let mut probe = pg.runtime.begin().await.unwrap();
+    let adv_free: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 30))")
+            .bind(&adv_key)
+            .fetch_one(&mut *probe)
+            .await
+            .unwrap();
+    assert!(!adv_free, "guard must hold the operation advisory lock");
     for lock_check in [
         "SELECT singleton FROM site FOR UPDATE NOWAIT",
         "SELECT id FROM users WHERE id='00000000-0000-0000-0000-000000000001' FOR UPDATE NOWAIT",
@@ -939,36 +948,114 @@ async fn consolidated_guard_locks_all_rows_and_fences_concurrent_revocation() {
     probe.rollback().await.unwrap();
     held.rollback().await.unwrap();
 
-    // 2. Verify a concurrent user invalidation blocks guard() until commit, and
-    // the fresh READ COMMITTED recheck immediately rejects the credential.
+    // 2. Prove lock acquisition sequence: advisory -> site -> users -> credentials.
+    // 2a. Holding the advisory key blocks guard() before it locks `site`.
+    let op_seq = Uuid::new_v4();
+    let adv_seq = format!("{}/{}", actor.user_id, op_seq);
+    let mut adv_holder = pg.runtime.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 30))")
+        .bind(&adv_seq)
+        .execute(&mut *adv_holder)
+        .await
+        .unwrap();
+    let mut w1_tx = pg.runtime.begin().await.unwrap();
+    let w1_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *w1_tx)
+        .await
+        .unwrap();
+    let actor1 = actor.clone();
+    let w1 = tokio::spawn(async move {
+        let res = pages::operations::guard(
+            &mut w1_tx,
+            &actor1,
+            spec,
+            &serde_json::json!({"operation_id": op_seq}),
+        )
+        .await;
+        let _ = w1_tx.rollback().await;
+        res
+    });
+    wait_for_blocked(&pg.owner, w1_pid).await;
+    let mut site_probe = pg.runtime.begin().await.unwrap();
+    sqlx::query("SELECT singleton FROM site FOR UPDATE NOWAIT")
+        .fetch_one(&mut *site_probe)
+        .await
+        .expect("site must not be locked while guard waits on advisory key");
+    site_probe.rollback().await.unwrap();
+    adv_holder.rollback().await.unwrap();
+    w1.await.unwrap().unwrap();
+
+    // 2b. Holding `site FOR UPDATE` blocks guard() before it locks `users`.
+    let mut site_holder = pg.runtime.begin().await.unwrap();
+    sqlx::query("SELECT singleton FROM site FOR UPDATE")
+        .fetch_one(&mut *site_holder)
+        .await
+        .unwrap();
+    let mut w2_tx = pg.runtime.begin().await.unwrap();
+    let w2_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *w2_tx)
+        .await
+        .unwrap();
+    let actor2 = actor.clone();
+    let w2 = tokio::spawn(async move {
+        let res = pages::operations::guard(
+            &mut w2_tx,
+            &actor2,
+            spec,
+            &serde_json::json!({"operation_id": Uuid::new_v4()}),
+        )
+        .await;
+        let _ = w2_tx.rollback().await;
+        res
+    });
+    wait_for_blocked(&pg.owner, w2_pid).await;
+    let mut user_probe = pg.runtime.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE NOWAIT")
+        .bind(id(1))
+        .fetch_one(&mut *user_probe)
+        .await
+        .expect("users must not be locked while guard waits on site");
+    user_probe.rollback().await.unwrap();
+    site_holder.rollback().await.unwrap();
+    w2.await.unwrap().unwrap();
+
+    // 3. Holding `users FOR UPDATE` blocks guard() before `credentials`, and a
+    // concurrent invalidation + commit causes the fresh READ COMMITTED recheck
+    // to reject the credential with 401.
     let mut revoker = pg.runtime.begin().await.unwrap();
     sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
         .bind(id(1))
         .fetch_one(&mut *revoker)
         .await
         .unwrap();
-    let pool = pg.runtime.clone();
-    let waiter = tokio::spawn(async move {
-        let mut tx = pool.begin().await.unwrap();
+    let mut w3_tx = pg.runtime.begin().await.unwrap();
+    let w3_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *w3_tx)
+        .await
+        .unwrap();
+    let w3 = tokio::spawn(async move {
         let res = pages::operations::guard(
-            &mut tx,
+            &mut w3_tx,
             &actor,
             spec,
             &serde_json::json!({"operation_id": Uuid::new_v4()}),
         )
         .await;
-        let _ = tx.rollback().await;
+        let _ = w3_tx.rollback().await;
         res
     });
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    assert!(
-        !waiter.is_finished(),
-        "guard must block on users FOR UPDATE"
-    );
+    wait_for_blocked(&pg.owner, w3_pid).await;
+    let mut cred_probe = pg.runtime.begin().await.unwrap();
+    sqlx::query("SELECT id FROM credentials WHERE id=$1 FOR UPDATE NOWAIT")
+        .bind(id(4))
+        .fetch_one(&mut *cred_probe)
+        .await
+        .expect("credentials must not be locked while guard waits on users");
+    cred_probe.rollback().await.unwrap();
     pages::auth::invalidate(&mut revoker, id(1), "test_revoke")
         .await
         .unwrap();
     revoker.commit().await.unwrap();
-    let err = waiter.await.unwrap().unwrap_err();
+    let err = w3.await.unwrap().unwrap_err();
     assert_eq!(err.status.as_u16(), 401);
 }

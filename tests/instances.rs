@@ -656,6 +656,10 @@ async fn outage(
 
 async fn graceful_drain(pg: &Postgres, a: &mut Node, b: &Node, owner: &Auth, project: &str) {
     let mut lock = pg.owner.begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
     sqlx::query("SELECT singleton FROM site FOR UPDATE")
         .execute(&mut *lock)
         .await
@@ -666,8 +670,10 @@ async fn graceful_drain(pg: &Postgres, a: &mut Node, b: &Node, owner: &Auth, pro
     ));
     wait_for(
         &pg.runtime,
-        "SELECT count(*) FROM pg_stat_activity WHERE usename='pages_runtime'
-        AND wait_event_type='Lock' AND query LIKE 'SELECT singleton FROM site FOR SHARE%'",
+        &format!(
+            "SELECT count(*) FROM pg_stat_activity WHERE usename='pages_runtime'
+            AND {blocker} = ANY(pg_blocking_pids(pid))"
+        ),
         1,
     )
     .await;

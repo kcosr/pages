@@ -38,97 +38,31 @@ pub(crate) async fn lock_guard(
     users: &[Uuid],
     creds: &[Uuid],
 ) -> Result<()> {
-    let sql = match (global, exclusive) {
-        (false, false) => {
-            "WITH
-             adv AS MATERIALIZED (
-                 SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
-             ),
-             lock_site AS MATERIALIZED (
-                 SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 FOR SHARE
-             ),
-             lock_users AS MATERIALIZED (
-                 SELECT id FROM users
-                 WHERE id = ANY($2) AND (SELECT count(*) FROM lock_site) = 1
-                 ORDER BY id FOR SHARE
-             ),
-             lock_creds AS MATERIALIZED (
-                 SELECT id FROM credentials
-                 WHERE id = ANY($3) AND (SELECT count(*) FROM lock_users) >= 0
-                 ORDER BY id FOR SHARE
-             )
-             SELECT (SELECT count(*) FROM lock_site)
-                  + (SELECT count(*) FROM lock_users)
-                  + (SELECT count(*) FROM lock_creds)"
-        }
-        (true, false) => {
-            "WITH
-             adv AS MATERIALIZED (
-                 SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
-             ),
-             lock_site AS MATERIALIZED (
-                 SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 FOR UPDATE
-             ),
-             lock_users AS MATERIALIZED (
-                 SELECT id FROM users
-                 WHERE id = ANY($2) AND (SELECT count(*) FROM lock_site) = 1
-                 ORDER BY id FOR SHARE
-             ),
-             lock_creds AS MATERIALIZED (
-                 SELECT id FROM credentials
-                 WHERE id = ANY($3) AND (SELECT count(*) FROM lock_users) >= 0
-                 ORDER BY id FOR SHARE
-             )
-             SELECT (SELECT count(*) FROM lock_site)
-                  + (SELECT count(*) FROM lock_users)
-                  + (SELECT count(*) FROM lock_creds)"
-        }
-        (false, true) => {
-            "WITH
-             adv AS MATERIALIZED (
-                 SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
-             ),
-             lock_site AS MATERIALIZED (
-                 SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 FOR SHARE
-             ),
-             lock_users AS MATERIALIZED (
-                 SELECT id FROM users
-                 WHERE id = ANY($2) AND (SELECT count(*) FROM lock_site) = 1
-                 ORDER BY id FOR UPDATE
-             ),
-             lock_creds AS MATERIALIZED (
-                 SELECT id FROM credentials
-                 WHERE id = ANY($3) AND (SELECT count(*) FROM lock_users) >= 0
-                 ORDER BY id FOR UPDATE
-             )
-             SELECT (SELECT count(*) FROM lock_site)
-                  + (SELECT count(*) FROM lock_users)
-                  + (SELECT count(*) FROM lock_creds)"
-        }
-        (true, true) => {
-            "WITH
-             adv AS MATERIALIZED (
-                 SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
-             ),
-             lock_site AS MATERIALIZED (
-                 SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 FOR UPDATE
-             ),
-             lock_users AS MATERIALIZED (
-                 SELECT id FROM users
-                 WHERE id = ANY($2) AND (SELECT count(*) FROM lock_site) = 1
-                 ORDER BY id FOR UPDATE
-             ),
-             lock_creds AS MATERIALIZED (
-                 SELECT id FROM credentials
-                 WHERE id = ANY($3) AND (SELECT count(*) FROM lock_users) >= 0
-                 ORDER BY id FOR UPDATE
-             )
-             SELECT (SELECT count(*) FROM lock_site)
-                  + (SELECT count(*) FROM lock_users)
-                  + (SELECT count(*) FROM lock_creds)"
-        }
-    };
-    sqlx::query_scalar::<_, i64>(sql)
+    let site_lock = if global { "FOR UPDATE" } else { "FOR SHARE" };
+    let actor_lock = if exclusive { "FOR UPDATE" } else { "FOR SHARE" };
+    let sql = format!(
+        "WITH
+         adv AS MATERIALIZED (
+             SELECT pg_advisory_xact_lock(hashtextextended($1, 30)) WHERE $1 IS NOT NULL
+         ),
+         lock_site AS MATERIALIZED (
+             SELECT singleton FROM site WHERE (SELECT count(*) FROM adv) >= 0 {site_lock}
+         ),
+         lock_users AS MATERIALIZED (
+             SELECT id FROM users
+             WHERE id = ANY($2) AND (SELECT count(*) FROM lock_site) = 1
+             ORDER BY id {actor_lock}
+         ),
+         lock_creds AS MATERIALIZED (
+             SELECT id FROM credentials
+             WHERE id = ANY($3) AND (SELECT count(*) FROM lock_users) >= 0
+             ORDER BY id {actor_lock}
+         )
+         SELECT (SELECT count(*) FROM lock_site)
+              + (SELECT count(*) FROM lock_users)
+              + (SELECT count(*) FROM lock_creds)"
+    );
+    sqlx::query_scalar::<_, i64>(&sql)
         .bind(advisory)
         .bind(users)
         .bind(creds)
