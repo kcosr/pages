@@ -75,5 +75,10 @@ case "${1:-}" in
     : "${PAGES_TEST_BROKER_BIN:?Provide a directory containing agent-access and agent-access-broker}"
     PAGES_TEST_BROKER_BENCH=1 run_tests --test broker_live -- --ignored --nocapture
     ;;
+  13)
+    run_tests --test library_plans
+    run_tests --test publishing indexing::
+    npm run guide:capture --prefix web -- --check search
+    ;;
   *) echo 'Supply a two-digit milestone number. Run npm ci and the web build before focused checks.' >&2; exit 2 ;;
 esac
