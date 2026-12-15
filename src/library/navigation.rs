@@ -1,13 +1,13 @@
 use super::{
     as_role,
     confirmation::{Key, Pagination},
-    containing_project, destination, require, role,
+    containing_project, require, role,
 };
 use crate::{Actor, App, Error, Result, Role};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, types::Json};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -153,19 +153,36 @@ pub(super) async fn projects(
     Ok(json!({"items":items,"next_cursor":next}))
 }
 
-async fn project(db: &mut PgConnection, actor: &Actor, id: Uuid) -> Result<Option<Value>> {
-    if !actor.allows(id) {
-        return Ok(None);
-    }
-    Ok(sqlx::query_as::<_, ProjectRow>(
-        "SELECT p.*,item_role($1,p.id,NULL) AS rank FROM projects p WHERE p.id=$2",
-    )
-    .bind(actor.user_id)
-    .bind(id)
-    .fetch_optional(db)
-    .await?
-    .filter(|p| p.rank > 0)
-    .map(|p| p.view(actor)))
+#[derive(Deserialize)]
+struct ChildItem {
+    id: Uuid,
+    kind: String,
+    title: String,
+    title_key: String,
+    version: i64,
+    changed_at: DateTime<Utc>,
+    live_no: Option<i64>,
+    rank: i32,
+}
+
+#[derive(FromRow)]
+struct ChildrenPage {
+    project_id: Uuid,
+    project_name: String,
+    project_shared: bool,
+    project_owner_id: Uuid,
+    project_tree_version: i64,
+    project_access_version: i64,
+    project_rank: i32,
+    folder_id: Option<Uuid>,
+    folder_title: Option<String>,
+    folder_version: Option<i64>,
+    folder_changed_at: Option<DateTime<Utc>>,
+    folder_parent_id: Option<Uuid>,
+    container_rank: i32,
+    folder_parent_rank: Option<i32>,
+    folder_path: Option<Value>,
+    children: Json<Vec<ChildItem>>,
 }
 
 #[derive(FromRow)]
@@ -221,7 +238,6 @@ impl ItemRow {
 pub(super) enum Source<'a> {
     One(Uuid),
     BrowserPage(Uuid),
-    Children(Uuid, Option<Uuid>),
     Shared,
     Recent,
     Search(super::search::Terms<'a>),
@@ -230,15 +246,15 @@ pub(super) enum Source<'a> {
 impl Source<'_> {
     fn sql(&self) -> &'static str {
         match self {
-            Self::One(_) | Self::BrowserPage(_) => "SELECT id,0,NULL::timestamptz FROM items WHERE id=$11",
+            Self::One(_) | Self::BrowserPage(_) => {
+                "SELECT id,0,NULL::timestamptz FROM items WHERE id=$11"
+            }
             Self::Recent => "SELECT item_id,0,opened_at FROM recent_items WHERE user_id=$1",
-            Self::Shared => "SELECT i.id, CASE WHEN i.kind='folder' THEN 0 ELSE 1 END, NULL::timestamptz
+            Self::Shared => {
+                "SELECT i.id, CASE WHEN i.kind='folder' THEN 0 ELSE 1 END, NULL::timestamptz
                 FROM direct d JOIN items i ON i.id=d.item_id JOIN roots r ON r.id=i.project_id
-                WHERE r.rank=0 AND item_role($1,i.project_id,i.parent_id)=0",
-            Self::Children(_, Some(_)) => "SELECT id,CASE WHEN kind='folder' THEN 0 ELSE 1 END,NULL::timestamptz
-                FROM items WHERE project_id=$11 AND parent_id=$12 AND trash_id IS NULL AND listed",
-            Self::Children(_, None) => "SELECT id,CASE WHEN kind='folder' THEN 0 ELSE 1 END,NULL::timestamptz
-                FROM items WHERE project_id=$11 AND parent_id IS NULL AND trash_id IS NULL AND listed",
+                WHERE r.rank=0 AND item_role($1,i.project_id,i.parent_id)=0"
+            }
             Self::Search(_) => include_str!("search.sql"),
         }
     }
@@ -274,8 +290,6 @@ async fn rows(
         .bind(start.and_then(|k| k.at));
     let query = match source {
         Source::One(id) | Source::BrowserPage(id) => query.bind(id),
-        Source::Children(project, None) => query.bind(project),
-        Source::Children(project, Some(folder)) => query.bind(project).bind(folder),
         Source::Shared | Source::Recent => query,
         Source::Search(s) => query
             .bind(s.project)
@@ -378,38 +392,122 @@ pub(super) async fn children(
         params.limit,
         params.cursor.as_deref(),
     )?;
-    let mut path = Vec::new();
-    let mut root = None;
-    let mut current = None;
-    let source = if params.shared.unwrap_or_default() {
+    if params.shared.unwrap_or_default() {
         actor.require_multi()?;
         if params.parent_id.is_some() || params.project_id.is_some() {
             return Err(Error::bad("Choose either a project or shared items."));
         }
-        Source::Shared
+        let mut response = listing(db, actor, Source::Shared, paging).await?;
+        response["path"] = Value::Array(Vec::new());
+        response["project"] = Value::Null;
+        response["folder"] = Value::Null;
+        return Ok(response);
+    }
+    if params.parent_id.is_none() && params.project_id.is_none() {
+        return Err(Error::bad("Choose a project or parent folder."));
+    }
+    if let Some(project_id) = params.project_id
+        && !actor.allows(project_id)
+    {
+        return Err(Error::missing());
+    }
+    let parent_pred = if params.parent_id.is_some() {
+        "i.parent_id = $4"
     } else {
-        let id = destination(db, actor, params.project_id, params.parent_id, Role::Viewer).await?;
-        root = project(db, actor, id).await?;
-        if let Some(parent) = params.parent_id {
-            let folder = item(db, actor, parent, Some("folder")).await?;
-            path = folder["path"].as_array().cloned().unwrap_or_default();
-            path.push(json!({"id":parent,"kind":"folder","title":folder["title"]}));
-            current = Some(folder);
-            if actor.session && paging.start.is_none() {
-                recent(db, actor.user_id, parent).await?;
-            }
-        } else if let Some(p) = &root {
-            path.push(json!({"id":id,"kind":"project","title":p["name"]}));
-        } else {
-            return Err(Error::missing());
-        }
-        Source::Children(id, params.parent_id)
+        "i.parent_id IS NULL"
     };
-    let mut response = listing(db, actor, source, paging).await?;
-    response["path"] = Value::Array(path);
-    response["project"] = json!(root);
-    response["folder"] = json!(current);
-    Ok(response)
+    let cursor_pred = if paging.start.is_some() {
+        "AND (i.kind, i.title_key, i.id) > ($6::text::item_kind, $7::text, $8::uuid)"
+    } else {
+        ""
+    };
+    let sql = include_str!("children.sql")
+        .replace("/* parent predicate */", parent_pred)
+        .replace("/* cursor predicate */", cursor_pred);
+    let mut query = sqlx::query_as::<_, ChildrenPage>(&sql)
+        .bind(actor.user_id)
+        .bind(project_scope(actor))
+        .bind(params.project_id)
+        .bind(params.parent_id)
+        .bind(paging.limit + 1);
+    if let Some(start) = paging.start.as_ref() {
+        let kind = if start.tier == 0 { "folder" } else { "page" };
+        query = query.bind(kind).bind(&start.title_key).bind(start.id);
+    }
+    let page = query
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or_else(Error::missing)?;
+    if let Some(parent) = params.parent_id
+        && actor.session
+        && paging.start.is_none()
+    {
+        recent(db, actor.user_id, parent).await?;
+    }
+    let root = (page.project_rank > 0).then(|| {
+        ProjectRow {
+            id: page.project_id,
+            name: page.project_name.clone(),
+            shared: page.project_shared,
+            owner_id: page.project_owner_id,
+            tree_version: page.project_tree_version,
+            access_version: page.project_access_version,
+            rank: page.project_rank,
+        }
+        .view(actor)
+    });
+    let visible_project = (page.project_rank > 0).then_some(page.project_id);
+    let mut path = Vec::new();
+    let current = if let Some(folder_id) = page.folder_id {
+        let title = page.folder_title.ok_or_else(Error::internal)?;
+        let version = page.folder_version.ok_or_else(Error::internal)?;
+        let changed_at = page.folder_changed_at.ok_or_else(Error::internal)?;
+        let parent_rank = page.folder_parent_rank.ok_or_else(Error::internal)?;
+        let folder_path = page.folder_path.unwrap_or_else(|| Value::Array(Vec::new()));
+        path = folder_path.as_array().cloned().unwrap_or_default();
+        path.push(json!({"id":folder_id,"kind":"folder","title":title}));
+        let role = as_role(page.container_rank);
+        let allowed = actions(actor, role, as_role(parent_rank), "folder");
+        Some(json!({
+            "id":folder_id,"title":title,"kind":"folder","version":version,
+            "project_id":visible_project,
+            "parent_id":(parent_rank > 0).then_some(page.folder_parent_id).flatten(),
+            "changed_at":changed_at,"live_no":Value::Null,"path":folder_path,
+            "role":role,"allowed_actions":allowed,
+        }))
+    } else {
+        path.push(json!({"id":page.project_id,"kind":"project","title":page.project_name}));
+        None
+    };
+    let mut rows = page.children.0;
+    let next = paging.finish(&mut rows, |r| Key {
+        tier: i32::from(r.kind != "folder"),
+        title_key: r.title_key.clone(),
+        id: r.id,
+        ..Key::default()
+    })?;
+    let child_path = Value::Array(path.clone());
+    let container_role = as_role(page.container_rank);
+    let items = rows
+        .iter()
+        .map(|row| {
+            let role = as_role(row.rank);
+            let allowed = actions(actor, role, container_role, &row.kind);
+            json!({
+                "id":row.id,"title":row.title,"kind":row.kind,"version":row.version,
+                "project_id":visible_project,"parent_id":params.parent_id,
+                "changed_at":row.changed_at,"live_no":row.live_no,"path":child_path,
+                "role":role,"allowed_actions":allowed,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "items":items,
+        "next_cursor":next,
+        "path":Value::Array(path),
+        "project":root,
+        "folder":current,
+    }))
 }
 
 pub(super) async fn recents(

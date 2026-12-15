@@ -1023,3 +1023,104 @@ async fn transfer_rechecks_destination_capacity_after_preview() {
     let stayed = call(&app, &ada, "get_page", json!({"page_id":id(9)})).await;
     assert_eq!(stayed["project_id"], json!(id(7)));
 }
+
+#[tokio::test]
+async fn folder_listing_paginates_folders_before_pages_and_rechecks_access() {
+    let (pg, app) = setup().await;
+    let ada = person(1);
+    let sam = person(2);
+    call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"parent_id":id(8),"title":"Alpha"}),
+    )
+    .await;
+    call(
+        &app,
+        &ada,
+        "create_folder",
+        json!({"parent_id":id(8),"title":"Beta"}),
+    )
+    .await;
+    let mut cursor = Value::Null;
+    let mut seen = Vec::new();
+    loop {
+        let mut req = json!({"parent_id":id(8),"limit":1});
+        if !cursor.is_null() {
+            req["cursor"] = cursor;
+        }
+        let page = call(&app, &sam, "list_items", req).await;
+        assert_eq!(page["project"], Value::Null);
+        assert_eq!(
+            page["path"],
+            json!([{"id":id(8),"kind":"folder","title":"Guides"}])
+        );
+        for row in page["items"].as_array().unwrap() {
+            assert_eq!(row["path"], page["path"]);
+            assert!(row["project_id"].is_null());
+            assert_eq!(row["parent_id"], json!(id(8)));
+            seen.push((
+                row["kind"].as_str().unwrap().to_owned(),
+                row["title"].as_str().unwrap().to_owned(),
+            ));
+        }
+        cursor = page["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![
+            ("folder".into(), "Alpha".into()),
+            ("folder".into(), "Beta".into()),
+            ("page".into(), "Atlas".into()),
+        ]
+    );
+    // Project root pagination also walks folders before pages.
+    let first = call(
+        &app,
+        &ada,
+        "list_items",
+        json!({"project_id":id(6),"limit":1}),
+    )
+    .await;
+    assert_eq!(first["items"][0]["title"], "Guides");
+    assert!(first["next_cursor"].is_string());
+    let second = call(
+        &app,
+        &ada,
+        "list_items",
+        json!({"project_id":id(6),"limit":1,"cursor":first["next_cursor"]}),
+    )
+    .await;
+    assert_eq!(second["items"][0]["title"], "Separate");
+    assert!(second["next_cursor"].is_null());
+    // Revoking Sam's group membership invalidates even a valid cursor on next read.
+    let sam_first = call(
+        &app,
+        &sam,
+        "list_items",
+        json!({"parent_id":id(8),"limit":1}),
+    )
+    .await;
+    sqlx::query("DELETE FROM local_members WHERE group_id=$1 AND user_id=$2")
+        .bind(id(3))
+        .bind(sam.user_id)
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(
+        invoke(
+            &app,
+            &sam,
+            "list_items",
+            json!({"parent_id":id(8),"limit":1,"cursor":sam_first["next_cursor"]})
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "not_found"
+    );
+}
