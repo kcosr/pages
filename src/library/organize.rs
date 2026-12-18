@@ -380,7 +380,7 @@ impl Request {
             _ => {
                 let r: Restore = parse(input)?;
                 let (id,source):(Uuid,Uuid)=sqlx::query_as(
-                    "SELECT root_id,project_id FROM trash_batches WHERE id=$1 AND restored_at IS NULL",
+                    "SELECT root_id,project_id FROM trash_batches WHERE id=$1 AND restored_at IS NULL AND NOT private_discard",
                 ).bind(r.batch_id).fetch_one(db).await?;
                 Ok(Self {
                     action: Action::Restore,
@@ -656,6 +656,38 @@ pub(super) async fn change(
     )
 }
 
+/// Called only on explicit discard, with the project and page locked. These
+/// pages never had a reader, a grant or a publication. Detach them so moving
+/// the original folder cannot reveal or transfer abandoned private work.
+pub(crate) async fn trash_private_discard(
+    db: &mut PgConnection,
+    actor: &Actor,
+    project: Uuid,
+    page: Uuid,
+) -> Result<()> {
+    let moved = sqlx::query(
+        "WITH batch AS (
+             INSERT INTO trash_batches(project_id,root_id,trashed_by,private_discard)
+             SELECT project_id,id,$3,true FROM items
+             WHERE id=$1 AND project_id=$2 AND NOT listed AND trash_id IS NULL
+               AND NOT EXISTS (SELECT FROM submissions WHERE page_id=$1
+                               AND (state <> 'discarded' OR version_no IS NOT NULL))
+             RETURNING id
+         )
+         UPDATE items SET trash_id=batch.id,parent_id=NULL,version=version+1,changed_at=now()
+         FROM batch WHERE items.id=$1",
+    )
+    .bind(page)
+    .bind(project)
+    .bind(actor.user_id)
+    .execute(&mut *db)
+    .await?;
+    if moved.rows_affected() != 0 {
+        bump(db, project, false).await?;
+    }
+    Ok(())
+}
+
 async fn send_to_trash(
     db: &mut PgConnection,
     actor: &Actor,
@@ -783,7 +815,7 @@ pub(super) async fn empty(
         "SELECT jsonb_build_object('id',b.id,'title',i.title,'root_id',i.id,'kind',i.kind,
               'count',(SELECT count(*) FROM items WHERE trash_id=b.id))
          FROM trash_batches b JOIN items i ON i.id=b.root_id AND i.trash_id=b.id
-         WHERE b.project_id=$1 AND b.restored_at IS NULL ORDER BY b.id",
+         WHERE b.project_id=$1 AND b.restored_at IS NULL AND NOT b.private_discard ORDER BY b.id",
     )
     .bind(id)
     .fetch_all(&mut *db)
@@ -800,6 +832,7 @@ pub(super) async fn empty(
     info["project_id"] = json!(id);
     info["owner_id"] = json!(project.owner_id);
     info["confirmation"] = json!(handle);
+    info["discarded_private_pages"] = json!(count - batches.len() as i64);
     info["batches"] = json!(batches);
     info["transfer"] = json!(false);
     info["audience_changed"] = json!(false);

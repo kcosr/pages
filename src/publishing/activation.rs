@@ -135,7 +135,7 @@ async fn lock_draft(
     db: &mut PgConnection,
     actor: &Actor,
     id: Uuid,
-    activating: bool,
+    changes_tree: bool,
 ) -> Result<Draft> {
     let (project, page, first): (Uuid, Uuid, bool) = sqlx::query_as(
         "SELECT i.project_id,i.id,h.active_version IS NULL FROM submissions s JOIN page_heads h ON h.page_id=s.page_id
@@ -147,7 +147,7 @@ async fn lock_draft(
     if !actor.allows(project) {
         return Err(Error::missing());
     }
-    lock_project(db, project, activating && first).await?;
+    lock_project(db, project, changes_tree && first).await?;
     lock_page(db, project, page).await?;
     sqlx::query("SELECT id FROM submissions WHERE id=$1 FOR UPDATE")
         .bind(id)
@@ -390,12 +390,15 @@ async fn discard(
     r: Discard,
     working: bool,
 ) -> Result<Value> {
-    let mut d = lock_draft(db, actor, r.submission_id, false).await?;
+    let mut d = lock_draft(db, actor, r.submission_id, working).await?;
     if working {
         if d.status != "working" || actor.user_id != d.user_id {
             return Err(Error::missing());
         }
         close_working(db, actor, d.page_id, d.submission_id).await?;
+        if d.active_version.is_none() {
+            crate::library::trash_private_discard(db, actor, d.project_id, d.page_id).await?;
+        }
     } else {
         if d.status != "saved" {
             return Err(stale());
@@ -460,9 +463,11 @@ async fn withdrawal(
     if blocked {
         return Err(withdrawn());
     }
+    // Bind the confirmation to every readable numbered copy, including ones
+    // that have never been active. Private edits must not change the preview.
     let versions: Vec<i64> = sqlx::query_scalar(
-        "SELECT p.version_no FROM publications p JOIN submissions s
-      ON p.submission_id=s.id WHERE p.page_id=$1 AND s.package_id=$2 ORDER BY p.version_no",
+        "SELECT version_no FROM submissions WHERE page_id=$1 AND package_id=$2
+         AND state IN ('saved','activated') ORDER BY version_no",
     )
     .bind(page)
     .bind(package)

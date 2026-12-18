@@ -177,6 +177,7 @@ type Impact = {
   after: Grant[]
   items: Pick<Item, 'id' | 'title' | 'kind'>[]
   batches?: { id: string; title: string; kind: string; count: number }[]
+  discarded_private_pages?: number
 }
 
 function Audience({ grants }: { grants: Grant[] }) {
@@ -206,7 +207,10 @@ function ImpactView({ impact }: { impact: Impact }) {
       <span>
         {count(impact.grant_count, 'direct grant')} · {count(impact.link_count, 'link')}
       </span>
-      {impact.batches && (
+      {!!impact.discarded_private_pages && (
+        <span>{count(impact.discarded_private_pages, 'page')} with only discarded private drafts</span>
+      )}
+      {!!impact.batches?.length && (
         <details open>
           <summary>{count(impact.batches.length, 'Trash batch', 'Trash batches')}</summary>
           <ul className="impact-list">

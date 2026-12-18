@@ -78,7 +78,7 @@ If the transfer is blocked, resolve private working drafts, activate or discard 
 **Empty Trash removes every batch in the selected project, including versions and drafts. You cannot undo this in Pages.** Restore anything you need first. The administrator controls this option under **Management menu → Settings → Site settings → Enable Empty Trash**, then **Save site settings**.
 
 1. Sign in again as project Owner. Within five minutes, open **Library → Trash**. In multi-user mode select one project. **Empty Trash** stays hidden for **All owned projects**.
-2. Choose **Empty Trash**, then **Review changes**. Read the project name, batch names and counts.
+2. Choose **Empty Trash**, then **Review changes**. Read the project name, batch names and counts. Pages with only discarded private drafts appear as a count to protect their authors’ privacy. They have no **Restore** action.
 3. Type the exact project name in the confirmation field. Select **Empty Trash** only if the entire list can go.
 
 ![Permanent Empty Trash confirmation with the exact project name, list of batches and final Empty Trash button.](images/recovery/empty.png)

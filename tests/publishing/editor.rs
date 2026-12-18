@@ -1,5 +1,222 @@
 use super::*;
 
+async fn personal_bytes(app: &App, owner: &Actor) -> u64 {
+    call(app, owner, "storage_usage", json!({})).await.unwrap()["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == json!(id(6)))
+        .unwrap()["bytes"]
+        .as_u64()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn last_private_discard_reclaims_storage_only_through_confirmed_empty_trash() {
+    let (pg, app, owner, _) = setup().await;
+    sqlx::query("UPDATE site SET allow_empty_trash=true")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    let initial = personal_bytes(&app, &owner).await;
+    let project = json!({"project_id":id(6)});
+    let first = call(&app, &owner, "editor_save", create("Private root"))
+        .await
+        .unwrap();
+    let mut replace = update(&first, None, "New content");
+    replace["replaces_submission_id"] = first["submission_id"].clone();
+    let newer = call(&app, &owner, "editor_save", replace).await.unwrap();
+    let parallel = call(
+        &app,
+        &owner,
+        "editor_save",
+        update(&first, None, "Other tab"),
+    )
+    .await
+    .unwrap();
+    call(&app, &owner, "editor_discard", discard(&newer))
+        .await
+        .unwrap();
+    call(&app, &owner, "editor_get", target(&parallel))
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&app, &owner, "empty_preview", project.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "trash_empty"
+    );
+    let retained = personal_bytes(&app, &owner).await;
+    assert!(retained > initial);
+    let last = discard(&parallel);
+    let receipt = call(&app, &owner, "editor_discard", last.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt,
+        call(&app, &owner, "editor_discard", last).await.unwrap()
+    );
+    assert_eq!(personal_bytes(&app, &owner).await, retained);
+    let preview = call(&app, &owner, "empty_preview", project.clone())
+        .await
+        .unwrap();
+    assert_eq!(preview["discarded_private_pages"], 1);
+    assert_eq!(preview["bytes"], retained - initial);
+    assert_eq!(preview["batches"], json!([]));
+    assert_eq!(personal_bytes(&app, &owner).await, retained);
+
+    // The other editor has access to a folder only. The owner can recover its
+    // quota without seeing private titles, files or draft and page identifiers.
+    let editor = secondary(&app).await;
+    let mut create_page = create("Secret field notes");
+    create_page["parent_id"] = json!(id(8));
+    let private = call(&app, &editor, "editor_save", create_page)
+        .await
+        .unwrap();
+    let request = discard(&private);
+    let receipt = call(&app, &editor, "editor_discard", request.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt,
+        call(&app, &editor, "editor_discard", request.clone())
+            .await
+            .unwrap()
+    );
+    sqlx::query("DELETE FROM item_grants WHERE item_id=$1")
+        .bind(id(8))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&app, &editor, "editor_discard", request)
+            .await
+            .unwrap_err()
+            .status,
+        404
+    );
+    let empty = |preview: &Value| json!({"operation_id":Uuid::new_v4(),"project_id":id(6),"confirmation":preview["confirmation"]});
+    assert_eq!(
+        call(&app, &owner, "empty_trash", empty(&preview))
+            .await
+            .unwrap_err()
+            .code,
+        "preview_stale"
+    );
+    let trash = call(&app, &owner, "trash_list", project.clone())
+        .await
+        .unwrap();
+    let preview = call(&app, &owner, "empty_preview", project.clone())
+        .await
+        .unwrap();
+    for result in [&trash, &preview] {
+        assert_eq!(result["discarded_private_pages"], 2);
+        assert_eq!(result["items"], json!([]));
+        for key in ["title", "page_id", "submission_id", "manifest_hash"] {
+            assert!(!result.to_string().contains(private[key].as_str().unwrap()));
+        }
+    }
+    assert_eq!(
+        call(&app, &owner, "drafts", json!({"status":"discarded"}))
+            .await
+            .unwrap()["items"],
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &app,
+            &owner,
+            "trash_preview",
+            json!({"item_id":private["page_id"],"expected_version":1})
+        )
+        .await
+        .unwrap_err()
+        .status,
+        404
+    );
+    assert!(
+        call(&app, &editor, "empty_preview", project.clone())
+            .await
+            .is_err()
+    );
+    let result = call(&app, &owner, "empty_trash", empty(&preview))
+        .await
+        .unwrap();
+    assert_eq!(result["removed"], 2);
+    assert_eq!(personal_bytes(&app, &owner).await, initial);
+    assert_eq!(
+        call(&app, &owner, "trash_list", project).await.unwrap()["discarded_private_pages"],
+        0
+    );
+    // Once the collector's grace period expires, the unreferenced blobs
+    // from the drafts can go, but the original fixture files must remain.
+    sqlx::query("UPDATE blobs SET created_at=now()-interval '2 hours'")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    let removed: i64 = sqlx::query_scalar("SELECT collect_blobs(64)")
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(removed, 4);
+    assert_eq!(personal_bytes(&app, &owner).await, initial);
+}
+
+#[tokio::test]
+async fn trash_keeps_private_discards_out_of_restorable_batches() {
+    let (pg, app, owner, _) = setup().await;
+    let draft = call(&app, &owner, "editor_save", create("Private only"))
+        .await
+        .unwrap();
+    call(&app, &owner, "editor_discard", discard(&draft))
+        .await
+        .unwrap();
+    let batch: Uuid = sqlx::query_scalar("SELECT id FROM trash_batches WHERE private_discard")
+        .fetch_one(&pg.runtime)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&app, &owner, "restore_preview", json!({"batch_id":batch}))
+            .await
+            .unwrap_err()
+            .status,
+        404
+    );
+    let target = json!({"item_id":id(9),"expected_version":1});
+    let preview = call(&app, &owner, "trash_preview", target.clone())
+        .await
+        .unwrap();
+    let mut request = target;
+    request["confirmation"] = preview["confirmation"].clone();
+    request["operation_id"] = json!(Uuid::new_v4());
+    call(&app, &owner, "trash", request).await.unwrap();
+    let trash = call(&app, &owner, "trash_list", json!({"limit":1}))
+        .await
+        .unwrap();
+    assert_eq!(trash["discarded_private_pages"], 1);
+    assert!(trash["next_cursor"].is_null());
+    assert_eq!(trash["items"][0]["id"], json!(id(9)));
+    let project = json!({"project_id":id(6)});
+    assert_eq!(
+        call(&app, &owner, "empty_preview", project.clone())
+            .await
+            .unwrap_err()
+            .status,
+        404
+    );
+    sqlx::query("UPDATE site SET allow_empty_trash=true")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    let impact = call(&app, &owner, "empty_preview", project).await.unwrap();
+    assert_eq!(impact["count"], 2);
+    assert_eq!(impact["discarded_private_pages"], 1);
+    assert_eq!(impact["batches"].as_array().unwrap().len(), 1);
+    assert_eq!(impact["batches"][0]["root_id"], json!(id(9)));
+    assert!(!impact.to_string().contains(&batch.to_string()));
+}
+
 #[tokio::test]
 async fn private_work_preserves_edits_until_save_version_and_discard_is_final() {
     let (_pg, app, owner, agent) = setup().await;

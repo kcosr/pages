@@ -159,8 +159,10 @@ These operations use the signed-in browser session. Include the session CSRF tok
 | Inspect the timeline | `GET /pages/{page_id}/activations` accepts `limit` and `cursor` and returns newest events first. Each event records `activation_no`, `version_no`, `actor`, `credential`, `agent` and `activated_at`. |
 | Discard an unused version | Its author or an Owner can use `POST /submissions/{submission_id}/discard`. Once the version has been active, it cannot be discarded. |
 
+When the last working draft of a never-numbered page is discarded, its storage remains charged until an Owner confirms Empty Trash. The Trash list and purge preview include these pages only in the `discarded_private_pages` count.
+
 ## Withdraw a sensitive package
 
 An Owner requests `POST /pages/{page_id}/versions/{version_no}/withdraw-preview` for a version that has been active. Check the affected version numbers, `affects_live` and `link_count`. To proceed send `POST /pages/{page_id}/versions/{version_no}/withdraw` with the returned `preconditions`, a reason of 1–500 characters and a fresh operation UUID. Avoid repeating sensitive information in the reason.
 
-**Withdrawal is irreversible.** It blocks the package on that page, including other versions that reuse it, and revokes affected links and tickets. If the active package was withdrawn, the page remains unavailable until a safe version becomes active. Check other packages and pages for independent copies. Previously downloaded files cannot be recalled.
+**Withdrawal is irreversible.** The preview covers every active, previous and inactive version using this package on the page. If the set changes, request a new preview after `preview_stale`. Matching private drafts stay confidential. Their authors see `withdrawn: true` and can discard them, but cannot open their files. Pages revokes affected links and tickets. If the active package was withdrawn, the page remains unavailable until a safe version becomes active. Check other packages and pages for independent copies. Previously downloaded files cannot be recalled.

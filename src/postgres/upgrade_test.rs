@@ -10,6 +10,74 @@ async fn count(pool: &PgPool, sql: &str) -> i64 {
 }
 
 #[tokio::test]
+async fn upgrade_moves_only_abandoned_private_pages_to_trash_once() {
+    let pg = Postgres::empty().await;
+    migrate_to(&pg.owner, postgres::BASELINE).await.unwrap();
+    sqlx::query("UPDATE site SET multi_user=true")
+        .execute(&pg.owner)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../tests/support/content.sql"))
+        .execute(&pg.runtime)
+        .await
+        .unwrap();
+    // A replaced draft on each page, followed by a final discard, work in
+    // progress, a numbered discard and a saved version, respectively.
+    sqlx::raw_sql("DO $$
+        DECLARE
+            project uuid := '00000000-0000-0000-0000-000000000006';
+            author uuid := '00000000-0000-0000-0000-000000000001';
+            browser uuid := '00000000-0000-0000-0000-000000000004';
+            page uuid;
+            package uuid;
+        BEGIN
+            FOR n IN 1..4 LOOP
+                INSERT INTO items(project_id,kind,title,title_key,created_by,listed)
+                  VALUES(project,'page','Draft '||n,'draft '||n,author,false) RETURNING id INTO page;
+                INSERT INTO page_heads(page_id) VALUES(page);
+                INSERT INTO packages(page_id,manifest_hash)
+                  VALUES(page,sha256('fixture'::bytea)) RETURNING id INTO package;
+                INSERT INTO package_files(package_id,path,media_type,digest)
+                  SELECT package,'index.html','text/html',digest FROM blobs LIMIT 1;
+                UPDATE packages SET sealed=true WHERE id=package;
+                INSERT INTO submissions(page_id,package_id,submitted_by,state,version_no) VALUES
+                  (page,package,browser,'discarded',NULL),
+                  (page,package,browser,
+                   CASE n WHEN 2 THEN 'working' WHEN 4 THEN 'saved' ELSE 'discarded' END::version_state,
+                   CASE WHEN n >= 3 THEN 1 END);
+            END LOOP;
+        END; $$;")
+        .execute(&pg.runtime).await.unwrap();
+    assert!(!postgres::ready(&pg.runtime).await);
+    postgres::migrate(&pg.owner).await.unwrap();
+    postgres::migrate(&pg.owner).await.unwrap();
+    postgres::verify(&pg.runtime).await.unwrap();
+    assert_eq!(
+        count(&pg.runtime, "SELECT count(*) FROM trash_batches").await,
+        1
+    );
+    assert_eq!(
+        count(
+            &pg.runtime,
+            "SELECT count(*) FROM items i
+        JOIN trash_batches b ON i.trash_id=b.id AND b.root_id=i.id
+        WHERE b.private_discard AND i.title='Draft 1'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &pg.runtime,
+            "SELECT count(*) FROM items WHERE NOT listed AND trash_id IS NULL"
+        )
+        .await,
+        3
+    );
+    assert_eq!(count(&pg.runtime, "SELECT count(*) FROM packages").await, 6);
+}
+
+#[tokio::test]
 async fn stopped_backup_and_rollback_restore_matching_state() {
     fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
         std::fs::create_dir(to).unwrap();

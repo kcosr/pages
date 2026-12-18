@@ -477,7 +477,8 @@ export function SearchResults({ initial }: { initial: SearchState }) {
 export function Trash() {
   const { open, session, projects, change } = useApp()
   const [id, setId] = useState('')
-  const list = useList<Batch>(query('/trash', { project_id: id }), change)
+  const list = useList<Batch, { discarded_private_pages: number }>(query('/trash', { project_id: id }), change)
+  const discarded = list.data?.discarded_private_pages ?? 0
   const project = projects.find((p) => p.id === (id || (!session.multi_user && session.project_id)))
   return (
     <div className="sheet stack">
@@ -495,14 +496,27 @@ export function Trash() {
               ))}
           </select>
         )}
-        {session.allow_empty_trash && project && list.items.length > 0 && (
+        {session.allow_empty_trash && project && (list.items.length > 0 || discarded > 0) && (
           <button className="border danger" onClick={() => open({ type: 'empty', project })}>
             <Trash2 />
             Empty Trash
           </button>
         )}
       </div>
-      <p className="sub">Restoring brings back content and history. Previous sharing links stay revoked.</p>
+      {discarded > 0 && (
+        <p className="notice">
+          {discarded} page{discarded === 1 ? '' : 's'} with only discarded private drafts. These drafts cannot be
+          restored.{' '}
+          {!session.allow_empty_trash
+            ? 'An administrator must enable Empty Trash before you can free this storage.'
+            : !project
+              ? 'Select one project to empty its Trash.'
+              : 'Choose Empty Trash to free this storage.'}
+        </p>
+      )}
+      {(!discarded || list.items.length > 0) && (
+        <p className="sub">Restoring brings back content and history. Previous sharing links stay revoked.</p>
+      )}
       {list.status ??
         (list.items.length ? (
           <div className="entries">
@@ -521,9 +535,9 @@ export function Trash() {
               </div>
             ))}
           </div>
-        ) : (
+        ) : !discarded ? (
           <Empty title="Trash is empty" />
-        ))}
+        ) : null)}
       {list.more}
     </div>
   )

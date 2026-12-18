@@ -6,6 +6,8 @@ mod navigation;
 mod organize;
 mod search;
 
+pub(crate) use organize::trash_private_discard;
+
 use crate::{Actor, App, Error, Result, Role, parse};
 use serde::Deserialize;
 use serde_json::Value;

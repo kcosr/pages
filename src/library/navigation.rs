@@ -558,21 +558,30 @@ pub(super) async fn trash(
         at: DateTime<Utc>,
         view: Value,
     }
-    let mut result=sqlx::query_as::<_,Batch>(
-        "SELECT b.id,b.trashed_at AS at,jsonb_build_object(
-            'batch_id',b.id,'id',r.id,'kind',r.kind,'title',r.title,'project_id',b.project_id,
-            'parent_id',r.parent_id,'trashed_at',b.trashed_at,'count',(SELECT count(*) FROM items WHERE trash_id=b.id)
-         ) AS view
-         FROM trash_batches b JOIN items r ON r.id=b.root_id AND r.trash_id=b.id
+    // Private discards participate in the same purge, but only their total
+    // is visible. Keep them out of item metadata and pagination cursors.
+    let scope = "FROM trash_batches b JOIN items r ON r.id=b.root_id AND r.trash_id=b.id
          JOIN projects p ON p.id=b.project_id
          JOIN project_owners o ON o.project_id=b.project_id AND o.user_id=$1
          CROSS JOIN site cfg
          WHERE b.restored_at IS NULL AND p.suspended_at IS NULL AND (cfg.multi_user OR NOT p.shared)
           AND ($2::uuid IS NULL OR b.project_id=$2)
+          AND EXISTS (SELECT FROM effective_principals($1) WHERE id=$1)";
+    let discarded: i64 =
+        sqlx::query_scalar(&format!("SELECT count(*) {scope} AND b.private_discard"))
+            .bind(actor.user_id)
+            .bind(params.project_id)
+            .fetch_one(&mut *db)
+            .await?;
+    let mut result=sqlx::query_as::<_,Batch>(&format!(
+        "SELECT b.id,b.trashed_at AS at,jsonb_build_object(
+            'batch_id',b.id,'id',r.id,'kind',r.kind,'title',r.title,'project_id',b.project_id,
+            'parent_id',r.parent_id,'trashed_at',b.trashed_at,'count',(SELECT count(*) FROM items WHERE trash_id=b.id)
+         ) AS view
+         {scope} AND NOT b.private_discard
           AND ($3::uuid IS NULL OR (b.trashed_at,b.id)<($4::timestamptz,$3))
-          AND EXISTS (SELECT FROM effective_principals($1) WHERE id=$1)
          ORDER BY b.trashed_at DESC,b.id DESC LIMIT $5"
-    )
+    ))
     .bind(actor.user_id).bind(params.project_id)
     .bind(start.map(|k| k.id)).bind(start.and_then(|k| k.at)).bind(paging.limit+1)
     .fetch_all(db).await?;
@@ -582,7 +591,7 @@ pub(super) async fn trash(
         ..Key::default()
     })?;
     let items = result.into_iter().map(|b| b.view).collect::<Vec<_>>();
-    Ok(json!({"items":items,"next_cursor":next}))
+    Ok(json!({"items":items,"next_cursor":next,"discarded_private_pages":discarded}))
 }
 
 pub(super) async fn access(db: &mut PgConnection, actor: &Actor, params: Access) -> Result<Value> {

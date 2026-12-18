@@ -193,6 +193,88 @@ async fn versions_and_activations_have_independent_order_and_rollback_never_copi
 }
 
 #[tokio::test]
+async fn withdrawal_binds_inactive_copies_and_keeps_working_drafts_private() {
+    let (_pg, app, owner, agent) = setup().await;
+    let editor = secondary(&app).await;
+    let mut create_page = create("Same package");
+    create_page["parent_id"] = json!(id(8));
+    let page = active_page(&app, &agent, &owner, create_page).await;
+    let same = || update(&page, Some(1), "<h1>Initial</h1><script>ignore()</script>");
+    let request = json!({"page_id": page["page_id"], "version_no": 1});
+    let first = call(&app, &owner, "withdraw_preview", request.clone())
+        .await
+        .unwrap();
+    assert_eq!(first["versions"], json!([1]));
+    let mut withdraw = json!({"operation_id":Uuid::new_v4(),"page_id":page["page_id"],"version_no":1,
+        "reason":"Remove unwanted data","preconditions":first["preconditions"]});
+
+    let inactive = call(&app, &agent, "create_version", same()).await.unwrap();
+    assert_eq!(inactive["manifest_hash"], page["manifest_hash"]);
+    let err = call(&app, &owner, "withdraw", withdraw.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(err.code, "preview_stale");
+
+    let discarded = call(&app, &agent, "create_version", same()).await.unwrap();
+    call(&app, &owner, "discard_version", discard(&discarded))
+        .await
+        .unwrap();
+    let preview = call(&app, &owner, "withdraw_preview", request)
+        .await
+        .unwrap();
+    assert_eq!(preview["versions"], json!([1, 2]));
+    assert_eq!(preview["affects_live"], true);
+    withdraw["preconditions"] = preview["preconditions"].clone();
+
+    // A private copy must neither appear in the impact nor invalidate its confirmation.
+    let private = call(&app, &editor, "editor_save", same()).await.unwrap();
+    let result = call(&app, &owner, "withdraw", withdraw).await.unwrap();
+    assert_eq!(result["versions"], json!([1, 2]));
+    assert!(
+        !result
+            .to_string()
+            .contains(private["submission_id"].as_str().unwrap())
+    );
+    assert_eq!(detail(&app, &owner, &inactive).await["withdrawn"], true);
+    assert_eq!(
+        call(
+            &app,
+            &agent,
+            "read_page_files",
+            json!({"page_id":page["page_id"],"version_no":2})
+        )
+        .await
+        .unwrap_err()
+        .status,
+        404
+    );
+    let filter = json!({"status":"working"});
+    assert_eq!(
+        call(&app, &owner, "drafts", filter.clone()).await.unwrap()["items"],
+        json!([])
+    );
+    let drafts = call(&app, &editor, "drafts", filter.clone()).await.unwrap();
+    assert_eq!(drafts["items"][0]["withdrawn"], true);
+    assert_eq!(drafts["items"][0]["can_edit"], false);
+    assert_eq!(drafts["items"][0]["can_discard"], true);
+    assert_eq!(
+        call(&app, &editor, "editor_get", target(&private))
+            .await
+            .unwrap_err()
+            .status,
+        404
+    );
+    call(&app, &editor, "editor_discard", discard(&private))
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&app, &editor, "drafts", filter).await.unwrap()["items"],
+        json!([])
+    );
+}
+
+#[tokio::test]
 async fn withdrawing_identical_packages_covers_every_activation_and_prevents_reuse() {
     let (pg, app, owner, agent) = setup().await;
     let page = active_page(&app, &agent, &owner, create("Withdrawal")).await;

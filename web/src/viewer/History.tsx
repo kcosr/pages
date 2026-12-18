@@ -24,7 +24,7 @@ type Activation = {
   credential: string
   activated_at: string
 }
-type Impact = { versions: number[]; link_count: number; preconditions: object }
+type Impact = { versions: number[]; affects_live: boolean; link_count: number; preconditions: object }
 
 function CompareFile({
   old,
@@ -190,8 +190,16 @@ export function HistoryDialog({ item }: { item: HistoryTarget }) {
           >
             <p className="notice error">
               <ShieldAlert />
-              Withdrawing this package blocks every copy in versions {target.impact.versions.join(', ')} and
-              affects {target.impact.link_count} links. This cannot be undone.
+              <span>
+                Withdrawal permanently blocks {target.impact.versions.map((n) => 'v' + n).join(', ')} and any
+                identical private drafts on this page.{' '}
+                {target.impact.link_count === 0
+                  ? 'No sharing links are affected.'
+                  : target.impact.link_count === 1
+                    ? 'One sharing link will stop working.'
+                    : target.impact.link_count + ' sharing links will stop working.'}
+                {target.impact.affects_live && ' Readers will lose access to the active page.'}
+              </span>
             </p>
             <label>
               Reason

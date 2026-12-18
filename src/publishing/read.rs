@@ -73,7 +73,8 @@ impl Draft {
             "version_no":self.version_no,"active_version":self.active_version,"activation_no":self.activation_no,
             "submitted_at":self.submitted_at,"manifest_hash":self.manifest_hash,"agent":self.agent,
             "can_edit":actor.session && available,"can_activate":can_activate,
-            "can_discard":actor.session && self.status=="saved" && (own || self.is_owner),
+            "can_discard":actor.session && ((self.status=="saved" && (own || self.is_owner))
+                || (self.status=="working" && own)),
             "can_manage_policy":owner && (self.active_version.is_some() || self.status=="saved"),
             "can_withdraw":owner && self.active_version.is_some(),
             "can_trash":owner && self.active_version.is_none() && self.version_no.is_some(),

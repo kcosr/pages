@@ -189,6 +189,22 @@ async fn lookup(
             return Err(Error::missing());
         }
         let mut item = r.item_id;
+        // An abandoned private page no longer has a browsable path. Replay
+        // its author's discard only with current edit access at the original
+        // destination. A removed receipt stays redacted.
+        if op.name == "editor_discard"
+            && let Some(page) = item
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM trash_batches WHERE project_id=$1 AND root_id=$2
+                    AND private_discard AND restored_at IS NULL)",
+            )
+            .bind(project)
+            .bind(page)
+            .fetch_one(&mut *db)
+            .await?
+        {
+            item = id(&r.result, "parent_id");
+        }
         if matches!(op.name, "start_upload" | "seal_upload") {
             if a.credential_id != r.credential_id {
                 return Err(Error::missing());

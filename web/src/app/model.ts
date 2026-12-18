@@ -99,11 +99,12 @@ export const destination = (folder: Item): Destination => ({
 })
 export const can = (resource: Pick<Item, 'allowed_actions'> | null | undefined, action: string) =>
   Boolean(resource?.allowed_actions.includes(action))
+export type EditorState = { dirty: boolean; url: string }
 export type Workspace = {
   session: Session
   route: Path
   change: number
-  dirty: RefObject<boolean>
+  editor: RefObject<EditorState | null>
   projects: Project[]
   current: Project | null
   selected: Item | null

@@ -38,6 +38,57 @@ const tabs = [
   ],
 ] as const
 
+function UnavailableDraft({ draft }: { draft: Entry }) {
+  const { refresh } = useApp()
+  const [confirm, setConfirm] = useState(false)
+  const action = useAction()
+  const close = () => {
+    setConfirm(false)
+    action.clear()
+  }
+  return (
+    <div className="draft-row row wrap">
+      <ShieldAlert />
+      <div className="grow">
+        <strong>{draft.title}</strong>
+        {draft.withdrawn && <Badge state={draft.status} withdrawn />}
+        <small>{draft.withdrawn ? 'The page owner withdrew these files.' : 'These files are unavailable.'}</small>
+      </div>
+      {draft.can_discard && (
+        <button className="border danger" onClick={() => setConfirm(true)}>
+          Discard draft
+        </button>
+      )}
+      {confirm && (
+        <Dialog title="Discard this draft?" close={close} locked={action.busy}>
+          <div className="stack">
+            <p>This closes your private draft of {draft.title}. Other versions stay unchanged.</p>
+            <ErrorNotice error={action.error} />
+            <div className="actions">
+              <button onClick={close} disabled={action.busy}>
+                Cancel
+              </button>
+              <button
+                className="primary danger"
+                disabled={action.busy}
+                onClick={() =>
+                  action.run(async () => {
+                    await mutate('/editor/drafts/' + draft.submission_id + '/discard')
+                    close()
+                    refresh('Draft discarded')
+                  })
+                }
+              >
+                Discard draft
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  )
+}
+
 export function Drafts() {
   const { go, change, projects, session } = useApp()
   const [tab, setTab] = useState(tabs[0] as (typeof tabs)[number])
@@ -70,41 +121,46 @@ export function Drafts() {
       {list.status ??
         (list.items.length ? (
           <div className="entries">
-            {list.items.map((row) => (
-              <button
-                className="draft-row"
-                key={row.submission_id}
-                data-selected={row.submission_id}
-                onClick={() =>
-                  go(
-                    row.status === 'working'
-                      ? query('/p/' + row.page_id + '/edit', { draft: row.submission_id })
-                      : versionPath(row.submission_id),
-                  )
-                }
-              >
-                {row.status === 'working' ? <FilePenLine /> : <Layers />}
-                <span className="grow">
-                  <strong>{row.title}</strong>
-                  {row.version_no != null && <span className="tag">v{row.version_no}</span>}
-                  <Identity
-                    author={row.author}
-                    credential={row.credential}
-                    agent={row.agent}
-                    date={row.submitted_at}
-                  />
-                  {row.message && <small>{row.message}</small>}
-                </span>
-                <span className="sub touch-hide">
-                  {row.status === 'working'
-                    ? 'Continue draft'
-                    : row.active_version
-                      ? 'Active v' + row.active_version
-                      : 'New page'}
-                </span>
-                <ChevronRight />
-              </button>
-            ))}
+            {list.items.map((row) =>
+              row.status === 'working' && (row.withdrawn || !row.can_edit) ? (
+                <UnavailableDraft key={row.submission_id} draft={row} />
+              ) : (
+                <button
+                  className="draft-row"
+                  key={row.submission_id}
+                  data-selected={row.submission_id}
+                  onClick={() =>
+                    go(
+                      row.status === 'working'
+                        ? query('/p/' + row.page_id + '/edit', { draft: row.submission_id })
+                        : versionPath(row.submission_id),
+                    )
+                  }
+                >
+                  {row.status === 'working' ? <FilePenLine /> : <Layers />}
+                  <span className="grow">
+                    <strong>{row.title}</strong>
+                    {row.version_no != null && <span className="tag">v{row.version_no}</span>}
+                    {row.withdrawn && <Badge state={row.status} withdrawn />}
+                    <Identity
+                      author={row.author}
+                      credential={row.credential}
+                      agent={row.agent}
+                      date={row.submitted_at}
+                    />
+                    {row.message && <small>{row.message}</small>}
+                  </span>
+                  <span className="sub touch-hide">
+                    {row.status === 'working'
+                      ? 'Continue draft'
+                      : row.active_version
+                        ? 'Active v' + row.active_version
+                        : 'New page'}
+                  </span>
+                  <ChevronRight />
+                </button>
+              ),
+            )}
           </div>
         ) : (
           <Empty title={tab[2]} />

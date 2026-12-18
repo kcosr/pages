@@ -124,6 +124,84 @@ async function fits(locator: Locator) {
   expect(await locator.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
 }
 
+for (const action of [
+  'Save draft',
+  'Save version',
+  'Save version after edits',
+  'Save and activate',
+  'Discard draft',
+]) {
+  test('late ' + action + ' cannot change another editor or lose its unsaved warning', async ({ page }) => {
+    const data = await install(page)
+    await page.goto(origin)
+    await button(page, 'New page').click()
+    await page.getByLabel('Page title').fill('First')
+    const savingDraft = action === 'Save draft' || action === 'Save version after edits'
+    if (!savingDraft) {
+      await button(page, 'Save draft').click()
+      await expect(page.getByText('Private draft saved', { exact: true })).toBeVisible()
+    }
+    const path =
+      '/editor/drafts' + (savingDraft ? '' : action === 'Discard draft' ? '/working/discard' : '/working/version')
+    let hold!: (request: Route) => void
+    const pending = new Promise<Route>((resolve) => {
+      hold = resolve
+    })
+    await page.route('**/api/v1' + path, hold)
+    await button(page, action === 'Save version after edits' ? 'Save version' : action).click()
+    if (action === 'Discard draft' || action === 'Save and activate')
+      await button(page.getByRole('dialog'), action).click()
+    const request = await pending
+    if (savingDraft) page.once('dialog', (d) => d.accept())
+    await page.goBack()
+    await button(page, 'New page').click()
+    const secondUrl = page.url()
+    await page.getByLabel('Page title').fill('Second')
+    await page.getByLabel('File contents').fill(html(2))
+    const response = page.waitForResponse(request.request().url())
+    await request.fulfill({ json: savingDraft ? { ...working, submission_id: 'working' } : entry })
+    await (await response).finished()
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+    )
+    expect(page.url()).toBe(secondUrl)
+    expect(data.requests.some((r) => r.path.endsWith('/version'))).toBe(false)
+    const dialogs: string[] = []
+    page.once('dialog', (d) => {
+      dialogs.push(d.message())
+      return d.dismiss()
+    })
+    await button(page, 'Search').click()
+    expect(dialogs).toEqual(['Discard unsaved changes?'])
+    await expect(page.getByLabel('File contents')).toHaveValue(html(2))
+    data.verify()
+  })
+}
+
+test('canceling Back keeps the latest saved draft URL after creation and replacement', async ({ page }) => {
+  const data = await fixtures(page)
+  await page.goto(origin)
+  await button(page, 'New page').click()
+  await page.getByLabel('Page title').fill(title)
+  const contents = page.getByLabel('File contents')
+  for (const id of ['working', 'private']) {
+    if (id === 'private') await page.route('**/api/v1/editor/drafts', (r) => r.fulfill({ json: working }))
+    await contents.fill(html(id === 'working' ? 3 : 4))
+    await button(page, 'Save draft').click()
+    const saved = origin + '/p/guide/edit?draft=' + id
+    await expect(page).toHaveURL(saved)
+    await contents.fill('Not saved')
+    page.once('dialog', (d) => d.dismiss())
+    await page.goBack()
+    await expect(page).toHaveURL(saved)
+    await expect(contents).toHaveValue('Not saved')
+  }
+  page.once('dialog', (d) => d.accept())
+  await page.reload()
+  await expect(contents).toHaveValue(html(4))
+  data.verify()
+})
+
 test('Save and activate saves privately first, supports cancellation and sends one atomic command', async ({
   page,
 }) => {
@@ -602,6 +680,61 @@ test('focus rechecks the owner flags and closes an obsolete history dialog on ac
   data.verify()
 })
 
+test('withdrawn private drafts offer confirmed discard without trying to open the files', async ({ page }) => {
+  const data = await fixtures(page)
+  await page.setViewportSize({ width: 320, height: 640 })
+  let discarded = false
+  await page.route('**/api/v1/drafts*', (r) => {
+    const mine = new URL(r.request().url()).searchParams.get('status') === 'working'
+    return r.fulfill({
+      json: {
+        items: mine && discarded ? [] : [{ ...(mine ? working : entry), withdrawn: true, can_edit: false }],
+        next_cursor: null,
+      },
+    })
+  })
+  await page.route('**/api/v1/editor/drafts/private/discard', (r) => {
+    discarded = true
+    return r.fulfill({ json: { status: 'discarded' } })
+  })
+  await page.goto(origin + '/drafts')
+  const row = page.locator('.draft-row')
+  await expect(row).toContainText('Withdrawn')
+  await button(page, 'My drafts').click()
+  await expect(row).toContainText('Withdrawn')
+  await expect(row).not.toContainText('Continue draft')
+  await button(row, 'Discard draft').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await fits(dialog)
+  const inset = await dialog.evaluate(
+    (el) => el.querySelector('p')!.getBoundingClientRect().left - el.getBoundingClientRect().left,
+  )
+  expect(inset).toBeGreaterThan(8)
+  await button(dialog, 'Cancel').click()
+  expect(discarded).toBe(false)
+  await button(row, 'Discard draft').click()
+  await button(dialog, 'Discard draft').click()
+  await expect(page.getByText('No private drafts')).toBeVisible()
+  await expect(page).toHaveURL(origin + '/drafts')
+  data.verify()
+})
+
+test('private-only Trash explains a disabled Empty Trash setting', async ({ page }) => {
+  const data = await install(page)
+  await page.route('**/api/v1/trash*', (r) =>
+    r.fulfill({ json: { items: [], discarded_private_pages: 2, next_cursor: null } }),
+  )
+  await page.goto(origin + '/trash')
+  const main = page.getByRole('main')
+  await expect(main).toContainText('2 pages with only discarded private drafts')
+  await expect(main).toContainText('An administrator must enable Empty Trash')
+  await expect(main).not.toContainText('Trash is empty')
+  await expect(button(main, 'Restore')).toHaveCount(0)
+  await expect(button(main, 'Empty Trash')).toHaveCount(0)
+  data.verify()
+})
+
 test('withdrawal accepts at most 500 characters and keeps entered text on an unchanged focus refresh', async ({
   page,
 }) => {
@@ -609,7 +742,12 @@ test('withdrawal accepts at most 500 characters and keeps entered text on an unc
   const endpoint = '**/api/v1/pages/guide/versions/2/withdraw'
   await page.route(endpoint + '-preview', (r) =>
     r.fulfill({
-      json: { versions: [2], link_count: 1, preconditions: { item_version: 17, confirmation: 'exact' } },
+      json: {
+        versions: [2, 3, 4],
+        affects_live: true,
+        link_count: 1,
+        preconditions: { item_version: 17, confirmation: 'exact' },
+      },
     }),
   )
   const writes: unknown[] = []
@@ -620,6 +758,8 @@ test('withdrawal accepts at most 500 characters and keeps entered text on an unc
   await page.goto(origin + '/versions/four')
   await button(page, 'Version history').click()
   await button(page.locator('.version-row').last(), 'Withdraw').click()
+  await expect(page.getByRole('dialog')).toContainText('v2, v3, v4')
+  await expect(page.getByRole('dialog')).toContainText('Readers will lose access')
   const reason = page.getByRole('textbox', { name: 'Reason', exact: true })
   await expect(reason).toHaveAttribute('maxlength', '500')
   await reason.fill('x'.repeat(501))

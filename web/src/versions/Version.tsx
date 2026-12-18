@@ -26,6 +26,7 @@ export type Entry = {
   active_version: number | null
   activation_no: number
   can_edit: boolean
+  can_discard: boolean
   can_trash: boolean
   expected_version: number
   withdrawn: boolean
@@ -37,7 +38,6 @@ export type Numbered = Entry & {
   audience: { shared: boolean; live_links: number; grant_count: number; grants: { name: string; role: string }[] }
   author_warning: string | null
   can_activate: boolean
-  can_discard: boolean
   can_manage_policy: boolean
   can_withdraw: boolean
   live_withdrawn: boolean

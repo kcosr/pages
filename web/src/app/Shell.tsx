@@ -35,6 +35,7 @@ import {
   href,
   parsePath,
   type Container,
+  type EditorState,
   type Item,
   type Modal,
   type Project,
@@ -173,7 +174,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
   const [route, setRoute] = useState(() => {
     // Back and Forward can return to an entry from a previous sign-in.
     if (history.state?.actor !== session.user_id) history.replaceState({ actor: session.user_id }, '')
-    return parsePath()
+    return { ...parsePath(), visit: 0 }
   })
   const [generation, bump] = useState(0)
   const [navGeneration, bumpNav] = useState(0)
@@ -188,7 +189,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
   const [frameEpoch, reopen] = useState(0)
   const [live, setLive] = useState<number | null>(null)
   const pane = useRef<HTMLElement>(null)
-  const dirty = useRef(false)
+  const editor = useRef<EditorState | null>(null)
   const logoutAction = useAction()
   const pinnedNow = pinned && wide
   const shown = !focused && (pinnedNow || revealed)
@@ -221,8 +222,10 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     bump((n) => n + 1)
     if (text) message(text)
   }
-  const mayLeave = () => !dirty.current || window.confirm('Discard unsaved changes?')
+  const mayLeave = () => !editor.current?.dirty || window.confirm('Discard unsaved changes?')
   const reset = useCallback(() => {
+    // Retire the old editor synchronously, even before React commits the next route.
+    editor.current = null
     reveal(false)
     showMenu(false)
     focus(false)
@@ -231,7 +234,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     const next = parsePath()
     const nextViewer = next.type === 'p' ? next : history.state?.viewer
     if (nextViewer?.url !== viewer?.url) setLive(null)
-    setRoute(next)
+    setRoute((previous) => ({ ...next, visit: previous.visit + 1 }))
     return next
   }, [session.user_id, viewer?.url])
   function go(url: string, replace = false, titleFilter = '') {
@@ -251,7 +254,8 @@ export default function Shell({ session, accept }: { session: Session; accept: (
       { ...history.state, actor: session.user_id, scroll: scroller?.scrollTop ?? 0, selection: target },
       '',
     )
-    if (replace || route.url === url) history.replaceState({}, '', url)
+    const same = (editor.current?.url ?? route.url) === url
+    if (replace || same) history.replaceState({}, '', url)
     else
       history.pushState(
         url === '/search'
@@ -260,7 +264,6 @@ export default function Shell({ session, accept }: { session: Session; accept: (
         '',
         url,
       )
-    dirty.current = false
     const next = reset()
     const nextListingPath = routeListingPath(next, session.project_id)
     const nextPagePath = routePagePath(next)
@@ -268,7 +271,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     // server. Bump full generation on reload/home, and bump destination
     // revalidation when a distinct URL resolves to the same API key (for
     // example `/` <-> `/projects/:personal` or `/p/:id` <-> `/p/:id/history/:rev`).
-    if (route.url === url || url === '/') refresh()
+    if (same || url === '/') refresh()
     else if (
       (nextListingPath && nextListingPath === listingPath) ||
       (next.type === 'p' && nextPagePath && nextPagePath === pagePath)
@@ -286,10 +289,9 @@ export default function Shell({ session, accept }: { session: Session; accept: (
     const update = () => resize(media.matches)
     const pop = () => {
       if (!mayLeave()) {
-        history.pushState({}, '', route.url)
+        history.pushState({ actor: session.user_id }, '', editor.current?.url ?? route.url)
         return
       }
-      dirty.current = false
       reset()
       bump((n) => n + 1)
     }
@@ -301,7 +303,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
       }
     }
     const before = (event: BeforeUnloadEvent) => {
-      if (dirty.current) event.preventDefault()
+      if (editor.current?.dirty) event.preventDefault()
     }
     window.addEventListener('popstate', pop)
     window.addEventListener('beforeunload', before)
@@ -313,7 +315,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
       window.removeEventListener('keydown', key)
       media.removeEventListener('change', update)
     }
-  }, [reset, route.url])
+  }, [reset, route.url, session.user_id])
   useEffect(() => {
     document.title = title + ' · Pages'
   }, [title])
@@ -451,7 +453,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
       break
     case 'new':
     case 'editor':
-      view = <Editor />
+      view = <Editor key={route.visit} />
       break
     case 'account':
       view = <Account />
@@ -521,7 +523,7 @@ export default function Shell({ session, accept }: { session: Session; accept: (
         route,
         go,
         change: navChange,
-        dirty,
+        editor,
         projects: projects.items,
         current,
         selected,

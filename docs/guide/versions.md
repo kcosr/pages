@@ -105,10 +105,12 @@ For a page that has never been active, an Owner can choose **Move to Trash** on 
 
 An Owner can select **Withdraw** beside an activated version in history. Use this when the files must stop being served, even through earlier copies. **Withdrawal is irreversible.**
 
-1. Check all affected version numbers and the link count. Several versions can use the same package.
+1. Check the affected numbers, the link count and whether readers will lose the active page. The list includes inactive versions with identical files. Matching private drafts also become unavailable. Their authors can discard them in **My drafts**.
 2. Enter a reason without repeating sensitive details. Select **Withdraw package** only after checking the impact. Choose **Cancel** to back out.
 
 ![Withdrawal warning listing the affected version and link count above the final confirmation.](images/versions/withdraw.png)
 *Check every affected version and link (1) before withdrawing the package (2).*
 
 If the active version is withdrawn, Pages stops serving the page. Activate a safe version or prepare a replacement. Check other pages for copies separately. Withdrawal cannot recall files a reader already saved.
+
+If the affected versions change before you confirm, cancel and open **Withdraw** again to check the new list.

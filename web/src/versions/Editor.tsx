@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Eye, FilePlus, FolderUp, Pencil, Redo, Save, Search, Trash2, Undo, Upload } from 'lucide-react'
 import { Failure, get, mutate, query } from '../app/api'
 import { useApp, type Item } from '../app/model'
@@ -127,7 +127,7 @@ export default function Editor() {
 }
 
 function Workspace({ initial }: { initial: Loaded }) {
-  const { dirty, session, go, message, route, refresh, showActive } = useApp()
+  const { editor: activeEditor, session, go, message, route, refresh, showActive } = useApp()
   const [draft, setDraft] = useState(initial.draft)
   const [files, setFiles] = useState(initial.files)
   const [selected, choose] = useState('index.html')
@@ -185,12 +185,20 @@ function Workspace({ initial }: { initial: Loaded }) {
     setFiles(sorted(next))
     setModified(true)
   }
-  useEffect(() => {
-    dirty.current = modified
+  // The URL can change after a private save without remounting the editor.
+  // A different visit to the same URL must never inherit a pending action.
+  const visit = useRef({ dirty: modified, url: route.url })
+  const isCurrent = () => activeEditor.current === visit.current
+  useLayoutEffect(() => {
+    const state = visit.current
+    activeEditor.current = state
     return () => {
-      dirty.current = false
+      if (activeEditor.current === state) activeEditor.current = null
     }
-  }, [dirty, modified])
+  }, [activeEditor])
+  useLayoutEffect(() => {
+    visit.current.dirty = modified
+  }, [modified])
   useEffect(() => {
     let object: string | undefined
     let active = true
@@ -218,11 +226,13 @@ function Workspace({ initial }: { initial: Loaded }) {
   }, [current, readUrl])
   async function checkConflict(e: unknown): Promise<never> {
     if (
+      isCurrent() &&
       pageId &&
       e instanceof Failure &&
       (e.code === 'active_version_conflict' || e.code === 'activation_conflict')
     ) {
       const page = await get<Item>('/pages/' + pageId)
+      if (!isCurrent()) throw e
       if (page.live_withdrawn)
         throw new Error('The active version was withdrawn. Open Edit source from the page to start a replacement.')
       if (page.active_version && (page.active_version !== base || page.activation_no !== activation)) {
@@ -233,6 +243,7 @@ function Workspace({ initial }: { initial: Loaded }) {
     throw e
   }
   async function save(next = files, versionNo = base, counter = activation) {
+    if (!isCurrent()) return
     const rebased = versionNo !== base || counter !== activation
     if (draft && !modified && !rebased) return draft
     if (!title.trim()) throw new Error('Name this page before saving.')
@@ -244,6 +255,7 @@ function Workspace({ initial }: { initial: Loaded }) {
         }
     try {
       const payload = await pack(next, readUrl, destination, status)
+      if (!isCurrent()) return
       status('Saving the draft')
       const saved = await mutate<Working>('/editor/drafts', {
         ...payload,
@@ -257,6 +269,7 @@ function Workspace({ initial }: { initial: Loaded }) {
             }
           : { ...destination, title }),
       })
+      if (!isCurrent()) return
       setDraft(saved)
       setActivation(saved.base_activation)
       setPageId(saved.page_id)
@@ -270,25 +283,24 @@ function Workspace({ initial }: { initial: Loaded }) {
         conflict(undefined)
       }
       setModified(false)
-      dirty.current = false
-      history.replaceState(
-        { actor: session.user_id },
-        '',
-        query('/p/' + saved.page_id + '/edit', { draft: saved.submission_id }),
-      )
+      visit.current.dirty = false
+      visit.current.url = query('/p/' + saved.page_id + '/edit', { draft: saved.submission_id })
+      history.replaceState(history.state, '', visit.current.url)
       return saved
     } catch (e) {
       return checkConflict(e)
     } finally {
-      status('')
+      if (isCurrent()) status('')
     }
   }
-  async function saveVersion(working: Working, activate: boolean) {
+  async function saveVersion(working: Working | undefined, activate: boolean) {
+    if (!working || !isCurrent()) return
     const saved = await mutate<Numbered>('/editor/drafts/' + working.submission_id + '/version', {
       manifest_hash: working.manifest_hash,
       activate,
     }).catch(checkConflict)
-    dirty.current = false
+    if (!isCurrent()) return
+    visit.current.dirty = false
     if (activate) showActive(saved.page_id, saved.version_no, true)
     else {
       go(versionPath(saved.submission_id), true)
@@ -312,6 +324,7 @@ function Workspace({ initial }: { initial: Loaded }) {
       if (file.size > 10485760 || imported.reduce((n, f) => n + f.size, 0) + file.size > 26214400)
         throw new Error('Imported files exceed the package limits.')
       const bytes = new Uint8Array(await file.arrayBuffer())
+      if (!isCurrent()) return
       if (textual(path)) decode(bytes)
       imported.push({ path, size: bytes.length, bytes })
     }
@@ -367,8 +380,7 @@ function Workspace({ initial }: { initial: Loaded }) {
             className="border"
             onClick={() =>
               task.run(async () => {
-                await save()
-                show(true)
+                if (await save()) show(true)
               })
             }
           >
@@ -390,8 +402,7 @@ function Workspace({ initial }: { initial: Loaded }) {
             className="primary"
             onClick={() =>
               task.run(async () => {
-                await save()
-                ask('activate')
+                if (await save()) ask('activate')
               })
             }
           >
@@ -596,7 +607,8 @@ function Workspace({ initial }: { initial: Loaded }) {
                   await saveVersion(draft, true)
                 } else if (modal === 'discard' && draft) {
                   await mutate('/editor/drafts/' + draft.submission_id + '/discard')
-                  dirty.current = false
+                  if (!isCurrent()) return
+                  visit.current.dirty = false
                   go(draft.active_version ? stem : '/drafts', true)
                   refresh('Draft discarded')
                 } else if (modal === 'remove' && selected !== 'index.html') {
@@ -642,7 +654,11 @@ function Workspace({ initial }: { initial: Loaded }) {
             ) : modal === 'remove' ? (
               <p>Remove {selected} from this working copy?</p>
             ) : modal === 'discard' ? (
-              <p>This closes your saved draft and discards unsaved edits.</p>
+              <p>
+                This closes your saved draft and discards unsaved edits.
+                {!draft?.active_version &&
+                  ' If no other drafts or numbered versions remain, the page goes to Trash. Discarded drafts cannot be restored.'}
+              </p>
             ) : (
               <label>
                 Relative path
@@ -663,6 +679,7 @@ function Workspace({ initial }: { initial: Loaded }) {
                 <RenameCollision
                   entry={draft}
                   done={(title, version) => {
+                    if (!isCurrent()) return
                     setDraft({ ...draft, title, expected_version: version })
                     name(title)
                     askFor(undefined)

@@ -66,7 +66,7 @@ The shared project ceiling does not apply to personal libraries. An Owner can al
 
 ### Emergency withdrawal
 
-An Owner can preview and confirm withdrawal of an activated package with a reason. The preview lists affected activated versions, counts affected links and indicates whether readers will lose the active version. Pages blocks reads, previews, reuse and reactivation of that page's withdrawn package, including identical copies under different numbers. It revokes affected links and tickets. If the active package is withdrawn, Pages removes its indexed text and keeps the last active number for concurrency checks. Recovery requires explicit activation of a safe version. Withdrawal cannot recall bytes already delivered, remove separate packages with similar content or rewrite backups.
+An Owner can preview and confirm withdrawal of an activated package with a reason. The preview binds every matching saved or activated version number, counts affected links and indicates whether readers will lose the active version. A change to the numbered set invalidates confirmation. Private working drafts stay outside the preview and its validity check. Matching drafts remain visible only to their authors for discard. Pages blocks reads, previews, reuse and reactivation of that page's withdrawn package and revokes affected links and tickets. If the active package is withdrawn, Pages removes its indexed text and keeps the last active number for concurrency checks. Recovery requires explicit activation of a safe version. Withdrawal cannot recall bytes already delivered, remove separate packages with similar content or rewrite backups.
 
 ## Package contract
 

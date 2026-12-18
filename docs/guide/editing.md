@@ -57,6 +57,10 @@ Select **Save draft** or press Ctrl+S on Windows or Linux, or Command+S on Mac, 
 
 To return later, open **Drafts** from the library or the **Management menu**. Choose **My drafts** and select the page marked **Continue draft**. To stop work permanently, open the draft and choose **Discard draft**. Confirm only if you are ready to lose that working copy and any unsaved edits.
 
+If this was the last draft of a page that never had a numbered version, Pages moves it to Trash. Owners see only a count. Discarded drafts cannot be restored. An Owner can [empty the project’s Trash](recovery.md#empty-trash-permanently) to free the space.
+
+If a draft says **Withdrawn**, an Owner withdrew a version with identical files. You can still choose **Discard draft** in **My drafts** to close it.
+
 ![My drafts with the Dark-sky checklist entry marked Continue draft.](images/editing/resume.png)
 *Only you can reopen this working draft.*
 

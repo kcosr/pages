@@ -20,7 +20,7 @@ const BASELINE: &[&str] = &[
 ];
 // Keep the atomic first installation fixed. Add each released migration after
 // that point here so the minimum accepted ledger never moves with VERSION.
-const UPGRADES: &[&str] = &[];
+const UPGRADES: &[&str] = &[include_str!("../migrations/007_private_discards.sql")];
 pub const VERSION: i64 = (BASELINE.len() + UPGRADES.len()) as i64;
 const CATALOG: &str = include_str!("postgres/catalog.sql");
 

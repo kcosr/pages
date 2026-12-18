@@ -10,4 +10,5 @@ BEGIN;
 \ir ../migrations/004_publishing.sql
 \ir ../migrations/005_delivery.sql
 \ir ../migrations/006_authority.sql
+\ir ../migrations/007_private_discards.sql
 COMMIT;
