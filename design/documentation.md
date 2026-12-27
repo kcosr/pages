@@ -25,7 +25,7 @@ Offer a task index, searchable titles and keywords, stable links to articles, re
 
 ## Walkthrough coverage
 
-Use one consistent sample library across chapters. Follow **My pages → Field guides → Through Webb’s eyes** through activation and rollback. Start with the single-user interface. Show the change to multi-user navigation before introducing a second person and a sample team for permission checks. Each branch adds its instructions and captures when it delivers the relevant screen.
+Use one consistent sample library across chapters. In **My pages → Field guides**, open **Through Webb’s eyes** to try the image slider and use **Night photography** to demonstrate activation and rollback. Start with the single-user interface. Show the change to multi-user navigation before introducing a second person and a sample team for permission checks. Each branch adds its instructions and captures when it delivers the relevant screen.
 
 | Check | Task chapters | What the pictures should make clear |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ Write separate short articles for distinct tasks within a row. Include every sup
 
 Sign in as an Editor or Owner. The page is live at v1. The agent has saved v2.
 
-1. From **Drafts → Inactive versions**, select **Through Webb’s eyes**. Check the author and base version.
+1. From **Drafts → Inactive versions**, select **Night photography**. Check the author and base version.
 2. Inspect the changed files. Select **Preview** and test the calculator while readers continue using v1.
 3. Check who will see the new version. Select **Activate** and confirm **Activate v2**.
 4. Open history. Check the event and compare with v1. Activating v1 again will add an event while preserving both versions.

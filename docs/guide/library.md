@@ -4,7 +4,7 @@ Start in **My pages** and open **Field guides**. You can use the main list even 
 
 ## Open a folder or page
 
-1. In the main pane, select **Through Webb’s eyes** to read it. A folder opens another list. A page opens its active version.
+1. In the main pane, select **Night photography** to read it. A folder opens another list. A page opens its active version.
 2. To organize this folder, use **New folder**. An Editor or Owner can create folders here.
 3. Select **Unpin sidebar** beside **My pages** to give the main pane the full width.
 

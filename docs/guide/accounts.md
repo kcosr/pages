@@ -12,7 +12,7 @@ If your client supports [signing in with Pages](oauth.md), connect it in your br
 
 **API tokens are off by default.** An administrator can [allow API tokens in Site settings](accounts.md#control-access-and-search-across-the-site). When they are off you can still inspect and revoke existing tokens.
 
-Suppose an agent needs to read **Through Webb’s eyes**, edit its files and save a new version. Give the agent a separate token for this job. Choose a name you will recognize when you need to replace it.
+Suppose an agent needs to read **Night photography**, edit its files and save a new version. Give the agent a separate token for this job. Choose a name you will recognize when you need to replace it.
 
 1. Open **Account and tokens** and find **API tokens**. Choose **New token**. Enter a **Token name**, such as **Field guide updates**.
 2. Set **Expiry in days** from 1 to 90. If you see **Projects**, choose just the projects this agent needs.

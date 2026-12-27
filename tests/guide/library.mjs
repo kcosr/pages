@@ -1,13 +1,12 @@
 import { strict as assert } from 'node:assert'
 import { readFile } from 'node:fs/promises'
 
-export async function capture({ page, figure, agent, createActive, activate, project }) {
+export async function capture({ page, figure, agent, createActive, activate, project, guide }) {
   await page.setViewportSize({ width: 1120, height: 690 })
   const main = page.getByRole('main')
   const sidebar = page.getByRole('complementary', { name: 'Library' })
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
   const dialog = page.getByRole('dialog')
-  const guide = 'Through Webb’s eyes'
   const frame = page.frameLocator('iframe')
   const field = frame.locator('main[data-ready="true"]')
   const photo = field.getByLabel('Photos')
@@ -22,9 +21,9 @@ export async function capture({ page, figure, agent, createActive, activate, pro
     await dialog.getByLabel('Name', { exact: true }).fill(name)
   }
   await button('Field guides', main).click()
-  await button(guide, sidebar).waitFor()
-  await shot('folder', button(guide, main), button('New folder'), button('Unpin sidebar'))
-  await button(guide, main).click()
+  await button(guide.title, sidebar).waitFor()
+  await shot('folder', button(guide.title, main), button('New folder'), button('Unpin sidebar'))
+  await button(guide.title, main).click()
   await photo.fill('6')
   await field.getByRole('button', { name: 'Calculate' }).click()
   await field.getByText(/seconds/).waitFor()
@@ -41,7 +40,7 @@ export async function capture({ page, figure, agent, createActive, activate, pro
   await button('Show navigation').click()
   await page.mouse.move(1, 345)
   await button('Pin sidebar').waitFor()
-  await shot('sidebar', button('Pin sidebar'), button(guide, sidebar))
+  await shot('sidebar', button('Pin sidebar'), button(guide.title, sidebar))
   await button('Pin sidebar').click()
   assert.equal(await photo.inputValue(), '6')
   await button('Version history').click()
@@ -59,8 +58,8 @@ export async function capture({ page, figure, agent, createActive, activate, pro
 
   await page.setViewportSize({ width: 412, height: 725 })
   await button('Library').click()
-  await button(guide, sidebar).waitFor()
-  await figure(page, 'library/mobile', [button('Close library'), button(guide, sidebar)])
+  await button(guide.title, sidebar).waitFor()
+  await figure(page, 'library/mobile', [button('Close library'), button(guide.title, sidebar)])
   await button('Close library').click()
   await page.setViewportSize({ width: 1120, height: 690 })
 

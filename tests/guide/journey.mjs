@@ -30,7 +30,7 @@ try {
   assert.equal(webb.status, 'saved')
   assert.equal(webb.active_version, null)
   const saved = [
-    save('tests/fixtures/field-guide', 'Night photography', field),
+    save('tests/fixtures/field-guide', seed.calculator, field),
     save('tests/fixtures/scroll', 'Sky journal', field),
     save('tests/fixtures/field-guide', 'Observation planner', plan),
     webb,

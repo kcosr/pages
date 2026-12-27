@@ -1,6 +1,6 @@
 # Restore pages, transfer a folder or recover ownership
 
-**Trash** is the place to recover a missing page or folder. If the page still opens and you need an older version, use **Version history** instead. The examples below use a separate folder beside **Through Webb’s eyes** in **My pages → Field guides**.
+**Trash** is the place to recover a missing page or folder. If the page still opens and you need an older version, use **Version history** instead. The examples below use a separate folder beside **Night photography** in **My pages → Field guides**.
 
 ## Move a page or folder to Trash
 

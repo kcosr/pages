@@ -203,15 +203,11 @@ async function scenario(browser, chapter, figure, sensitive) {
   const fixture = resolve(root, 'tests/fixtures/field-guide')
   for (const path of await readdir(fixture))
     files.push({ path, text: await readFile(resolve(fixture, path), 'utf8') })
-  const existingPage = (await agent('/items?parent_id=' + folder)).items.find(
-    (i) => i.title === 'Through Webb’s eyes',
-  )
-  const guide = existingPage
-    ? await api('/pages/' + existingPage.id).then(({ active_version }) => ({
-        page_id: existingPage.id,
-        active_version: active_version,
-      }))
-    : await createActive({ title: 'Through Webb’s eyes', project_id: project, parent_id: folder, files })
+  const title = seed.calculator
+  const existingPage = (await agent('/items?parent_id=' + folder)).items.find((i) => i.title === title)
+  const page_id =
+    existingPage?.id ?? (await createActive({ title, project_id: project, parent_id: folder, files })).page_id
+  const guide = { page_id, title }
   await page.goto('/')
   await page.getByRole('button', { name: 'Management menu' }).waitFor()
   const { capture } = await import('./' + chapter + '.mjs')
