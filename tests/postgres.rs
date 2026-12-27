@@ -916,7 +916,9 @@ async fn db_commands_install_verify_and_require_separate_roles() {
     assert!(socket);
     // Even parsing a passwordless URL can read the developer's .pgpass.
     let options = |query: &str| {
-        postgres::options(&format!("postgresql://pages_runtime:fixture@localhost/pages?{query}"))
+        postgres::options(&format!(
+            "postgresql://pages_runtime:fixture@localhost/pages?{query}"
+        ))
     };
     assert!(options("host=/run/postgresql&sslmode=disable").is_ok());
     assert!(postgres::options("postgresql://pages_runtime@/pages?host=/run/postgresql").is_err());

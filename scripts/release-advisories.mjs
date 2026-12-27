@@ -70,8 +70,8 @@ export function checkNpm(report, status, expected) {
     throw new Error('Incomplete npm audit report')
   const severities = ['info', 'low', 'moderate', 'high', 'critical']
   if (status !== 0 || counts.total || severities.some((k) => counts[k] !== 0)) {
-    const details = Object.entries(report.vulnerabilities).map(
-      ([name, issue]) => [name, issue.severity, issue.range].join(' '),
+    const details = Object.entries(report.vulnerabilities).map(([name, issue]) =>
+      [name, issue.severity, issue.range].join(' '),
     )
     throw new Error(['Resolve npm audit findings before releasing', ...details].join('\n'))
   }
