@@ -32,7 +32,7 @@ pages serve
 
 Have the service account's secret manager generate the cursor key before startup, for example with `openssl rand -hex 32` in a private directory. Store the same value on every replica. For noninteractive bootstrap, use `--password-file` pointing to an owner-only temporary file and remove it after successful use. Use at least 12 characters. Avoid secrets in command arguments, shell history, logs and packages.
 
-From the local machine open [http://localhost:3000](http://localhost:3000). Use that exact hostname. The example serves content at `http://127.0.0.1:3001` and health endpoints at `http://127.0.0.1:3002`. Browser sessions use Secure, HttpOnly, host-only cookies. Use HTTPS outside loopback. [Sign in](../guide/start.md) and [publish the supplied example](../../README.md#publish-the-example). Confirm the index, images, JavaScript and chapter links work. Before the first activation, the example appears only in Drafts.
+From the local machine open [http://localhost:3000](http://localhost:3000). Use that exact hostname. The example serves content at `http://127.0.0.1:3001` and health endpoints at `http://127.0.0.1:3002`. Browser sessions use Secure, HttpOnly, host-only cookies. Use HTTPS outside loopback. [Sign in](../guide/start.md) and [publish the supplied example](../../README.md#try-the-field-guide). Confirm the index, images, JavaScript and chapter links work. Before the first activation, the example appears only in Drafts.
 
 ## Settings and keys
 

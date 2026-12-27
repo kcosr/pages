@@ -631,18 +631,18 @@ async fn count(db: &sqlx::PgPool, query: &'static str) -> i64 {
 // Wait for the actual database operation. Sleeping a fixed duration cannot
 // establish whether shutdown interrupted work or the worker never started.
 async fn wait_for(db: &sqlx::PgPool, query: &'static str, expected: i64) {
-    wait_for_within(db, query, expected, Duration::from_secs(4)).await;
+    wait_until(query, Duration::from_secs(4), async || {
+        count(db, query).await == expected
+    })
+    .await;
 }
 
-async fn wait_for_within(db: &sqlx::PgPool, query: &'static str, expected: i64, timeout: Duration) {
+async fn wait_until(description: &str, timeout: Duration, ready: impl AsyncFn() -> bool) {
     let start = Instant::now();
-    loop {
-        if count(db, query).await == expected {
-            return;
-        }
+    while !ready().await {
         assert!(
             start.elapsed() < timeout,
-            "database state not observed: {query}"
+            "state not observed: {description}"
         );
         sleep(POLL).await;
     }
@@ -715,24 +715,28 @@ async fn graceful_drain(pg: &Postgres, a: &mut Node, b: &Node, owner: &Auth, pro
     let inflight = tokio::spawn(value(
         a.request(owner, Method::POST, "/folders").json(&create),
     ));
-    wait_for(
-        &pg.runtime,
-        &format!(
-            "SELECT count(*) FROM pg_stat_activity WHERE usename='pages_runtime'
-            AND {blocker} = ANY(pg_blocking_pids(pid))"
-        ),
-        1,
+    wait_until(
+        "in-flight create waiting on site lock",
+        Duration::from_secs(4),
+        async || {
+            sqlx::query_scalar(
+                "SELECT count(*) = 1 FROM pg_stat_activity WHERE usename='pages_runtime'
+                 AND $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(blocker)
+            .fetch_one(&pg.runtime)
+            .await
+            .unwrap()
+        },
     )
     .await;
     a.terminate();
-    let start = Instant::now();
-    while tokio::net::TcpStream::connect(a.web).await.is_ok() {
-        assert!(
-            start.elapsed() < Duration::from_secs(4),
-            "worker still accepting requests after SIGTERM"
-        );
-        sleep(POLL).await;
-    }
+    wait_until(
+        "worker stopped accepting requests after SIGTERM",
+        Duration::from_secs(4),
+        async || tokio::net::TcpStream::connect(a.web).await.is_err(),
+    )
+    .await;
     lock.commit().await.unwrap();
     let accepted = inflight.await.unwrap();
     a.drained().await;
@@ -796,12 +800,10 @@ async fn overlap(pg: &Postgres, setup: &Installation, owner: &Auth, ticket: &Val
     // is safe. The crashed worker cannot issue the projection write or COMMIT.
     lock.commit().await.unwrap();
     second.ready().await;
-    wait_for_within(
-        &pg.runtime,
-        "SELECT count(*) FROM page_text WHERE version_no=2 AND body='Revisedstar'",
-        1,
-        Duration::from_secs(15),
-    )
+    let revised = "SELECT count(*) FROM page_text WHERE version_no=2 AND body='Revisedstar'";
+    wait_until(revised, Duration::from_secs(15), async || {
+        count(&pg.runtime, revised).await == 1
+    })
     .await;
     assert_eq!(
         count(
