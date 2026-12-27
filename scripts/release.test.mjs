@@ -4,12 +4,12 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { checkNpm, rustFindings } from './release-advisories.mjs'
+import { checkNpm, gitRegistryEntries, rustFindings } from './release-advisories.mjs'
 import { nextVersion } from './release-files.mjs'
 
 const files = ['Cargo.toml', 'Cargo.lock', 'web/package.json', 'web/package-lock.json']
 const notes = '### Added\n\n- See [the upgrade guide](docs/operators/postgres.md).'
-const log = '# Changelog\n\n## [Unreleased]\n\n' + notes + '\n'
+const log = '# Changelog\n\nAdd changes under `## [Unreleased]`.\n\n## [Unreleased]\n\n' + notes + '\n'
 
 // Exercise a real local Git remote with simulated GitHub and advisory services.
 function fixture(t) {
@@ -195,6 +195,8 @@ test('publish checks the merged commit, retries after a tag push and never overw
   git('switch', '-q', '--detach', tag)
   write('../existing', '{"name":"other"}')
   assert.throws(() => publish(), /differs/)
+  write('../existing', '{"name":"first"}\n{"name":"second"}')
+  assert.throws(() => publish(), /Expected one GitHub release/)
   write('../existing', '')
   rmSync(join(git('rev-parse', '--show-toplevel'), '../fail'))
   publish()
@@ -247,6 +249,32 @@ test('publishing behind an existing release tag is refused', (t) => {
   assert.throws(() => run('publish', version), /newer tag/)
 })
 
+test('signed release tags preserve the signing policy and require local verification on retry', (t) => {
+  const { git, read, write, run, version } = fixture(t)
+  const home = dirname(git('rev-parse', '--show-toplevel'))
+  const key = join(home, 'signing-key')
+  execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'fixture', '-f', key], {
+    env: { HOME: home, PATH: process.env.PATH },
+  })
+  const signer = 'fixture ' + read('../signing-key.pub')
+  write('../allowed', signer)
+  git('config', 'user.signingKey', key)
+  git('config', 'gpg.format', 'ssh')
+  git('config', 'gpg.ssh.allowedSignersFile', join(home, 'allowed'))
+  git('config', 'tag.gpgSign', 'true')
+  run('prepare', version)
+  git('commit', '-qam', 'Release')
+  git('switch', '-q', 'main')
+  git('merge', '-q', '--ff-only', 'release')
+  git('push', '-q', 'origin', 'main')
+  run('publish', version)
+  assert.match(git('cat-file', '-p', 'v' + version), /BEGIN SSH SIGNATURE/)
+  write('../allowed', '')
+  assert.throws(() => run('publish', version, '--dry-run'))
+  write('../allowed', signer)
+  assert.match(run('publish', version, '--dry-run'), /Would publish/)
+})
+
 test('a filtered or incomplete advisory scan is a failed scan', () => {
   const report = {
     database: { 'advisory-count': 100 },
@@ -273,6 +301,22 @@ test('a filtered or incomplete advisory scan is a failed scan', () => {
   assert.equal(rustFindings(report, 1, 5).length, 1)
   report.vulnerabilities.list = []
   assert.throws(() => rustFindings(report, 1, 5))
+})
+
+test('Git dependencies get a second advisory check by their registry name and version', () => {
+  const git = 'source = "git+https://example.invalid/repo?rev=abc#abc"'
+  const registry = 'source = "registry+https://github.com/rust-lang/crates.io-index"'
+  const entry = (name, source) => '[[package]]\nname = "' + name + '"\nversion = "4.1.0"\n' + source + '\n'
+  const lock = [
+    'version = 4',
+    entry('local', ''),
+    entry('one', git) + 'dependencies = ["normal"]\n',
+    entry('normal', registry),
+    entry('two', git),
+  ].join('\n')
+  assert.deepEqual(gitRegistryEntries(lock), [entry('one', registry), entry('two', registry)])
+  assert.deepEqual(gitRegistryEntries(entry('normal', registry)), [])
+  assert.throws(() => gitRegistryEntries('[[package]]\n' + git), /Missing name or version/)
 })
 
 test('npm audit must cover the lockfile and reject even informational findings', () => {

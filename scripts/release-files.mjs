@@ -139,7 +139,10 @@ export function project() {
         )
       }
       const text = files.get('CHANGELOG.md')
-      files.set('CHANGELOG.md', text.replace('## [Unreleased]', '## [Unreleased]\n\n## [' + next + '] - ' + date))
+      files.set(
+        'CHANGELOG.md',
+        text.replace(/^## \[Unreleased\]$/m, '## [Unreleased]\n\n## [' + next + '] - ' + date),
+      )
       changelog(files.get('CHANGELOG.md'), next)
       console.log('Pages ' + next + '\n' + [...changed].join('\n') + '\n\n' + log.notes)
       if (!dryRun) for (const file of changed) writeFileSync(file, files.get(file))

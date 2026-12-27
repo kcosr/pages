@@ -14,7 +14,7 @@ node --test scripts/release.test.mjs
 scripts/verify
 ```
 
-The first two commands use Node and Git and require no database. Web builds check the product version in both manifests and both lockfiles. The CLI, MCP server and administrator diagnostics report the version in `Cargo.toml`. The [verification guide](reference/verification.md) covers the database and browser prerequisites for the full suite.
+The first two commands need no database. The helper tests use Git and `ssh-keygen` to sign a local tag with a disposable key. Web builds check the product version in both manifests and both lockfiles. The CLI, MCP server and administrator diagnostics report the version in `Cargo.toml`. The [verification guide](reference/verification.md) covers the database and browser prerequisites for the full suite.
 
 ## Security and privacy review
 
@@ -25,13 +25,17 @@ cargo install cargo-audit --locked
 scripts/release-advisories.mjs
 ```
 
-Release verification, publish preview and publication use the same scan. It checks the Rust lockfile against RustSec and reports maintenance warnings. The npm scan queries the registry online and includes development, optional and peer dependencies. Both scans check dependency counts against the lockfiles. Failed scans, Rust vulnerabilities, unsoundness reports and npm advisories at any severity stop the release. Review repository security advisories and Dependabot alerts separately if available.
+Release verification, publish preview and publication use the same scan. It requires an updated RustSec database and checks the Rust lockfile. Because RustSec matches package sources, the helper also checks the name and version of each Git dependency against crates.io advisories using the same database. Review the pinned changes separately for issues specific to that commit. The npm scan queries the registry online and includes development, optional and peer dependencies.
+
+Both scans check dependency counts against the lockfiles. Failed scans, Rust vulnerabilities, unsoundness reports and npm advisories at any severity stop the release. Review maintenance warnings and check repository security advisories and Dependabot alerts separately if available.
 
 The Microsoft sign-in library is pinned to an upstream revision containing the [RSA fix](https://github.com/ramosbugs/openidconnect-rs/pull/259). Switch to a published version once it includes that fix. Record maintenance warnings and follow-up work in the release PR. Pages uses Jiff for timestamps. Track the remaining [Chrono warning](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) in [OpenID Connect](https://github.com/ramosbugs/openidconnect-rs/pull/264) and [OAuth2](https://github.com/ramosbugs/oauth2-rs/pull/355) with `cargo tree --locked --target all -i chrono`.
 
 A package scan cannot verify a deployment. Check the [operational guidance](../SECURITY.md) separately.
 
 Before making a repository public, review the entire Git history, identities, branch and tag names, pull requests, issue discussions, workflow logs, source archives and third-party credits. Scan both the checkout and history for secrets. Inspect images and metadata, especially sign-in, administration, link and token screenshots. Use disposable fixtures. Rotate any exposed credential before addressing history. Resolve publication rights and licensing before distribution.
+
+Arrange a monitored private reporting channel before publication. When the repository becomes public, [enable private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/configuring-private-vulnerability-reporting-for-a-repository) and verify that **Report a vulnerability** is available. If that channel is unavailable, include a monitored private contact in [SECURITY.md](../SECURITY.md) before going public.
 
 ## Prepare the release
 
@@ -67,6 +71,8 @@ scripts/release.mjs publish 0.1.0
 ```
 
 The GitHub CLI must be authenticated for `kcosr/pages`. The helper checks the effective fetch and push URLs for origin, the remote main commit, the release notes, existing tags and the GitHub release. It pushes a single annotated tag using the authenticated account’s GitHub no-reply identity, then creates a source release from the dated notes. The preview creates neither. Inspect both GitHub source archives against the tag, including file contents and executable bits.
+
+The helper honors Git’s tag signing configuration and verifies signed tags locally before publication. If signing is enabled, confirm that the signing key is suitable for public use and that `git verify-tag` can verify it on the release host.
 
 If a push failed, inspect the local tag and retry at the same commit. If the tag was pushed and publication stopped, fetch main and tags. Retry with the same GitHub account. The helper checks the tag’s target, no-reply identity and message before creating the release. If main has advanced, use `git switch --detach v0.1.0` in a clean checkout and retry the preview and publish steps there. The tagged commit must remain on main. A matching published release is left alone. Never move a published tag.
 

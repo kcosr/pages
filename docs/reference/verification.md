@@ -4,7 +4,7 @@ Start with a clean checkout on Linux. The suites create their own databases, acc
 
 ## Prerequisites
 
-- Install Git, a C toolchain, Rust 1.99.1 with rustfmt and Clippy, Node 24.18, npm 11, Python 3, OpenSSL and the GNU archive and checksum tools.
+- Install Git with SSH signing support, OpenSSH's `ssh-keygen`, a C toolchain, Rust 1.99.1 with rustfmt and Clippy, Node 24.18, npm 11, Python 3, OpenSSL and the GNU archive and checksum tools.
 - Provide PostgreSQL 16 or later with `postgres`, `initdb`, `pg_ctl`, `pg_trgm` and `pg_stat_statements`. The tests create disposable clusters. Give the account local loopback access, a short writable temporary directory and several GiB of temporary storage. The separate [operator instructions](../operators/postgres.md) also use `psql` for manual provisioning.
 - Use the locked Playwright distribution for browser tests. Install the engines and supporting system libraries on your test host. The default suite needs Chromium. The complete run adds Firefox and WebKit.
 

@@ -98,7 +98,12 @@ function publish(release, version, dryRun) {
     '.[] | select(.tag_name == "' + tag + '")',
   )
   if (found) {
-    const item = JSON.parse(found)
+    let item
+    try {
+      item = JSON.parse(found)
+    } catch {
+      throw new Error('Expected one GitHub release for ' + tag + '. Inspect matching releases before continuing.')
+    }
     check(
       pushed &&
         !item.draft &&
@@ -115,13 +120,18 @@ function publish(release, version, dryRun) {
   const identity = tagIdentity()
   const message = 'Pages ' + tag
   function inspectedTag() {
-    const format = '%(objectname)%0a%(tag) %(*objectname)%0a%(taggername) %(taggeremail)%0a%(contents)'
-    const [oid, ...lines] = git('for-each-ref', '--format=' + format, ref).split('\n')
+    const format =
+      '%(objectname)%0a%(tag) %(*objectname)%0a%(taggername) %(taggeremail)%0a%(contents)%00%(contents:signature)'
+    const [contents, signature] = git('for-each-ref', '--format=' + format, ref).split('\0')
+    const [oid, ...lines] = contents.trimEnd().split('\n')
     const author = identity.GIT_COMMITTER_NAME + ' <' + identity.GIT_COMMITTER_EMAIL + '>'
+    const expected = [tag + ' ' + head, author, message]
+    if (signature) expected.push(signature)
     check(
-      lines.join('\n') === [tag + ' ' + head, author, message].join('\n'),
+      lines.join('\n') === expected.join('\n'),
       'Tag must match HEAD, the GitHub no-reply identity and the release message',
     )
+    if (signature) git('verify-tag', oid)
     return oid
   }
   let oid = local && inspectedTag()

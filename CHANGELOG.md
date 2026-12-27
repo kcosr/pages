@@ -8,6 +8,7 @@ The [release guide](docs/release.md) describes versioning and verification. Entr
 
 - For an existing installation, [back up PostgreSQL and stop all writers](docs/operators/postgres.md#upgrade-backup-and-rollback) before running `pages db migrate`. For installations with the matching 001–006 schema, migration 007 moves pages with only discarded private drafts to Trash. Their files remain until an Owner confirms Empty Trash.
 - Unset `PGHOSTADDR` for PostgreSQL TCP connections. Pages now rejects this environment override to keep the destination consistent with the configured host.
+- Restart each Pages instance after rotating PostgreSQL CA or client certificate files. SQLx caches TLS settings for the life of the connection pool. Follow the [credential rotation procedure](docs/operators/postgres.md#run-and-maintain).
 
 ### Added
 

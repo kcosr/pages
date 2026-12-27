@@ -76,7 +76,7 @@ Except for folder creation, these actions require a session. A preview omits the
 
 Run `cargo test --locked --test library_plans -- --nocapture` with the PostgreSQL test fixture configured. It creates 50,000 pages with active versions in 500 branches below a shared root and 1,001 overlapping group memberships. Inaccessible siblings match the selective prefix and the body query. The test runs `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` and checks that the selective queries use `item_title_prefix` and the `published_words` GIN index. Only the authorized page contributes an excerpt. Removing the memberships makes both queries return zero rows.
 
-On 15 December 2026, PostgreSQL 16.16 on a local AMD EPYC 7543P development host gave these times. Each row represents 20 sequential requests through the Rust library handler and transaction, with zero errors. Values exclude HTTP, authentication middleware, browser rendering and network time.
+On 15 December 2026, PostgreSQL 16.16 on a shared Linux development host gave these times. Each row represents 20 sequential requests through the Rust library handler and transaction, with zero errors. Values exclude HTTP, authentication middleware, browser rendering and network time.
 
 | Request | p50 | p95 |
 | --- | ---: | ---: |

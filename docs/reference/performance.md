@@ -56,7 +56,7 @@ The query expands at most 4,097 folders to detect when the 4,096-folder budget i
 
 The measurements in the rest of this document predate separate saves and activations. The measured build combined initial submission and publication, then used a review decision for updates. The historical tables retain the operation names and timings from those trials. Run the current workload for comparable measurements of saves, version details, activation, database growth and recovery on the versioned schema.
 
-Measured 15 December 2026 on an AMD EPYC 7543P with 32 logical CPUs and 125 GiB RAM visible to the container. CPU and memory had no additional cgroup quota. Other builds and tests shared the host. Linux 4.18.0-553.173.1.el8_10.x86_64 used fuse-overlayfs for temporary storage. Versions were Rust 1.99.1, Node 24.18.0, Chromium 153.0.8010.12 and PostgreSQL 16.16.
+Measured 15 December 2026 in a Linux x86-64 container on a shared development host. Other builds and tests ran concurrently. Temporary storage used fuse-overlayfs. Versions were Rust 1.99.1, Node 24.18.0, Chromium 153.0.8010.12 and PostgreSQL 16.16.
 
 ### HTTP service results
 
