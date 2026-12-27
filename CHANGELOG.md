@@ -23,4 +23,4 @@ The [release guide](docs/release.md) describes versioning and verification. Entr
 
 ### Changed
 
-- Check the server and web versions together and review dependency advisories during release verification and publication.
+- Check the server and web versions together and review dependency advisories during release verification and publication. [#1](https://github.com/kcosr/pages/pull/1)
