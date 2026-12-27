@@ -4,6 +4,8 @@ The [release guide](docs/release.md) describes versioning and verification. Entr
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-27
+
 ### Upgrade notes
 
 - For an existing installation, [back up PostgreSQL and stop all writers](docs/operators/postgres.md#upgrade-backup-and-rollback) before running `pages db migrate`. For installations with the matching 001–006 schema, migration 007 moves pages with only discarded private drafts to Trash. Their files remain until an Owner confirms Empty Trash.
