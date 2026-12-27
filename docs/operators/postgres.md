@@ -67,7 +67,7 @@ For a local Unix-domain socket, supply a host name in the authority and the abso
 postgresql://pages_runtime@localhost/pages?host=/run/postgresql&sslmode=disable
 ```
 
-An empty authority host such as `@/pages` fails validation. TCP requires `sslmode=verify-full` including on loopback. Use `sslrootcert` for a private CA and `sslcert` and `sslkey` together for client certificates. Avoid ambient PostgreSQL environment overrides. Additional startup options are rejected.
+An empty authority host such as `@/pages` fails validation. TCP requires `sslmode=verify-full` including on loopback. Use `sslrootcert` for a private CA and `sslcert` and `sslkey` together for client certificates. Unset `PGHOSTADDR` for TCP connections. Pages rejects this override because it can change the destination even when the URL specifies a host. Avoid other PostgreSQL environment overrides. Additional startup options are rejected.
 
 Use either the protected file variable or its direct counterpart for each connection. Set file permissions to `0600` or `0400` and give access only to the account that runs that command.
 

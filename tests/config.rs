@@ -16,6 +16,7 @@ fn clean_installation_checks() {
     std::fs::write(&config, valid).unwrap();
     let check = || {
         let mut cmd = pages();
+        cmd.env("HOME", dir.path());
         cmd.args(["config", "check", "--config"]).arg(&config);
         cmd
     };
@@ -39,6 +40,11 @@ fn clean_installation_checks() {
         {
             let mut c = run();
             c.env("PAGES_CURSOR_KEY_FILE", &config);
+            c
+        },
+        {
+            let mut c = run();
+            c.env("PGHOSTADDR", "127.0.0.2");
             c
         },
     ] {
@@ -71,7 +77,8 @@ fn production_proxy_keys_limits_and_environment_boundary() {
     let database = "postgresql://pages_runtime@localhost/pages_test?sslmode=verify-full";
     let check = || {
         let mut cmd = pages();
-        cmd.args(["config", "check", "--config"])
+        cmd.env("HOME", dir.path())
+            .args(["config", "check", "--config"])
             .arg(&path)
             .env("PAGES_CURSOR_KEY", &cursor)
             .env("DATABASE_URL", database);

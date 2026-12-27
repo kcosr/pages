@@ -29,9 +29,11 @@ async fn authenticated_transport_and_scope_filtering() {
         .unwrap();
     assert_eq!(r.status(), 200);
     assert!(r.headers().get("mcp-session-id").is_none());
+    let initialized = r.json::<Value>().await.unwrap();
+    assert_eq!(initialized["result"]["protocolVersion"], "2025-11-25");
     assert_eq!(
-        r.json::<Value>().await.unwrap()["result"]["protocolVersion"],
-        "2025-11-25"
+        initialized["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
     );
     let mut incompatible = init.clone();
     incompatible["params"]["protocolVersion"] = json!("not-a-version");
@@ -136,16 +138,16 @@ async fn authenticated_transport_and_scope_filtering() {
         "tools/call",
         json!({"name":"list_projects","arguments":{"caller":"another-user"}}),
     );
-    assert_eq!(
-        site.rpc(&site.direct, invalid)
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap()["result"]["isError"],
-        true
-    );
+    let invalid = site
+        .rpc(&site.direct, invalid)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(invalid["result"]["isError"], true);
+    assert!(invalid["result"].get("resultType").is_none());
     assert_eq!(
         site.rpc(&site.direct, list.clone())
             .header("origin", "https://invalid.example")

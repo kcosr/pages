@@ -50,6 +50,20 @@ const UNAVAILABLE: &str = "microsoft_unavailable";
 const INVALID: &str = "microsoft_token_invalid";
 const INCOMPLETE: &str = "directory_incomplete";
 
+fn retry_after(value: &str, now: SystemTime) -> Option<u64> {
+    if let Ok(seconds) = value.parse() {
+        return Some(seconds);
+    }
+    let date = httpdate::parse_http_date(value).ok()?;
+    let delay = date.duration_since(now).unwrap_or_default();
+    Some(
+        delay
+            .as_secs()
+            .saturating_add(u64::from(delay.subsec_nanos() != 0))
+            .max(1),
+    )
+}
+
 impl From<Failure> for Error {
     fn from(value: Failure) -> Self {
         match value.code {
@@ -277,17 +291,7 @@ impl Provider {
                 .headers()
                 .get("retry-after")
                 .and_then(|s| s.to_str().ok())
-                .and_then(|s| {
-                    s.parse::<u64>().ok().or_else(|| {
-                        httpdate::parse_http_date(s).ok().map(|date| {
-                            let delay = date.duration_since(SystemTime::now()).unwrap_or_default();
-                            delay
-                                .as_secs()
-                                .saturating_add(u64::from(delay.subsec_nanos() != 0))
-                                .max(1)
-                        })
-                    })
-                });
+                .and_then(|s| retry_after(s, SystemTime::now()));
             return Err(Failure {
                 code: "directory_throttled",
                 after,
@@ -785,6 +789,18 @@ impl Provider {
 mod tests {
     use super::*;
     use crate::microsoft::tests::peer;
+
+    #[test]
+    fn retry_after_rounds_http_dates_up_to_whole_seconds() {
+        let date = "Thu, 01 Jan 1970 00:00:10 GMT";
+        let start = SystemTime::UNIX_EPOCH;
+        let delay = |millis| retry_after(date, start + Duration::from_millis(millis));
+        assert_eq!(delay(7500), Some(3));
+        assert_eq!(delay(8000), Some(2));
+        assert_eq!(delay(11000), Some(1));
+        assert_eq!(retry_after("42", start), Some(42));
+        assert_eq!(retry_after("invalid", start), None);
+    }
 
     #[tokio::test]
     async fn checks_claims_issuer_nonce_timing_and_group_forms() {

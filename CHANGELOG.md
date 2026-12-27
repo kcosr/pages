@@ -7,6 +7,7 @@ The [release guide](docs/release.md) describes versioning and verification. Entr
 ### Upgrade notes
 
 - For an existing installation, [back up PostgreSQL and stop all writers](docs/operators/postgres.md#upgrade-backup-and-rollback) before running `pages db migrate`. For installations with the matching 001–006 schema, migration 007 moves pages with only discarded private drafts to Trash. Their files remain until an Owner confirms Empty Trash.
+- Unset `PGHOSTADDR` for PostgreSQL TCP connections. Pages now rejects this environment override to keep the destination consistent with the configured host.
 
 ### Added
 
@@ -18,6 +19,7 @@ The [release guide](docs/release.md) describes versioning and verification. Entr
 
 ### Fixed
 
+- Show the exact UTC expiry stored for a share link when previewing a timestamp with more than six fractional digits.
 - Update the web build to Vite 8.2.6, which includes the [development server security fix](https://github.com/advisories/GHSA-p4f5-76q4-ffq7).
 - Update the Microsoft sign-in dependency to use [RSA 0.10](https://rustsec.org/advisories/RUSTSEC-2023-0071.html). Upgrade SQLx to 0.9.1 and update the [optional SQLite dependency](https://rustsec.org/advisories/RUSTSEC-2026-0459.html) in the lockfile. Pages continues to use PostgreSQL.
 

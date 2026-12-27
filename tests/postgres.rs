@@ -914,20 +914,19 @@ async fn db_commands_install_verify_and_require_separate_roles() {
         .await
         .unwrap();
     assert!(socket);
-    assert!(
-        postgres::options(
-            "postgresql://pages_runtime@localhost/pages?host=/run/postgresql&sslmode=disable"
-        )
-        .is_ok()
-    );
+    // Even parsing a passwordless URL can read the developer's .pgpass.
+    let options = |query: &str| {
+        postgres::options(&format!("postgresql://pages_runtime:fixture@localhost/pages?{query}"))
+    };
+    assert!(options("host=/run/postgresql&sslmode=disable").is_ok());
     assert!(postgres::options("postgresql://pages_runtime@/pages?host=/run/postgresql").is_err());
-    for unsafe_url in [
-        "postgresql://pages_runtime@localhost/pages?sslmode=disable",
-        "postgresql://pages_runtime@localhost/pages?sslmode=verify-ca",
-        "postgresql://pages_runtime@localhost/pages?host=example.org&sslmode=disable",
-        "postgresql://pages_runtime@localhost/pages?sslmode=verify-full&options=-c%20role%3Dpages_owner",
+    for unsafe_query in [
+        "sslmode=disable",
+        "sslmode=verify-ca",
+        "host=example.org&sslmode=disable",
+        "sslmode=verify-full&options=-c%20role%3Dpages_owner",
     ] {
-        assert!(postgres::options(unsafe_url).is_err());
+        assert!(options(unsafe_query).is_err());
     }
 }
 

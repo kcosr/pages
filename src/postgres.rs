@@ -57,10 +57,17 @@ pub fn options(url: &str) -> Result<PgConnectOptions> {
     if options.get_options().is_some() {
         return Err(invalid());
     }
-    if options.get_socket().is_none() && !matches!(options.get_ssl_mode(), PgSslMode::VerifyFull) {
-        return Err(Error::bad(
-            "PostgreSQL TCP connections require sslmode=verify-full",
-        ));
+    if options.get_socket().is_none() {
+        // SQLx 0.9 resolves TCP connections through PGHOSTADDR even if the URL
+        // supplies an explicit host. Keep the endpoint in the reviewed URL.
+        if std::env::var_os("PGHOSTADDR").is_some_and(|value| !value.is_empty()) {
+            return Err(Error::bad("Unset PGHOSTADDR for Pages TCP connections"));
+        }
+        if !matches!(options.get_ssl_mode(), PgSslMode::VerifyFull) {
+            return Err(Error::bad(
+                "PostgreSQL TCP connections require sslmode=verify-full",
+            ));
+        }
     }
     Ok(options
         .application_name("pages")

@@ -93,7 +93,7 @@ Any Owner can issue, inspect or revoke a link for a page that has been active. L
 }
 ```
 
-Both `snapshot_no` and `expires_at` are required. The interface suggests a fixed version and a 30-day expiry. Set `expires_at` to a future RFC 3339 timestamp or null for no expiry.
+Both `snapshot_no` and `expires_at` are required. The interface suggests a fixed version and a 30-day expiry. Set `expires_at` to a future RFC 3339 timestamp or null for no expiry. The preview shows the stored expiry in UTC, truncating any fractional digits beyond microseconds.
 
 - **Snapshot** uses the version number of an Active or Previously active version. Inactive, discarded and withdrawn versions are unavailable. The link stays fixed through future activations.
 - **Live** uses `snapshot_no: null`. Each new open follows the active version, including a return to an older version. An open tab keeps its original package. If renewal reports `active_version_changed`, reload to see the new version.

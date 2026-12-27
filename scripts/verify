@@ -10,6 +10,8 @@ if (( $# > 1 )) || [[ $# == 1 && "$1" != --release ]]; then
   echo 'Usage: scripts/verify [--release]' >&2
   exit 2
 fi
+# SQLx reads these defaults even when the fixture supplies a connection URL.
+unset PGHOSTADDR PGPASSWORD PGPASSFILE PGSSLCERT PGSSLKEY PGSSLROOTCERT PGOPTIONS
 export RUST_TEST_THREADS=${RUST_TEST_THREADS:-4}
 unset PAGES_UI_SCENARIO PAGES_GUIDE_FILTER PAGES_CAPTURE PAGES_TEST_RELEASE
 profile=()

@@ -335,6 +335,13 @@ async fn private_work_preserves_edits_until_save_version_and_discard_is_final() 
     .unwrap();
     let list = call(&app, &owner, "drafts", json!({})).await.unwrap();
     assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    let mut request = json!({"limit":1});
+    for draft in list["items"].as_array().unwrap() {
+        let page = call(&app, &owner, "drafts", request.clone()).await.unwrap();
+        assert_eq!(page["items"], json!([draft]));
+        request["cursor"] = page["next_cursor"].clone();
+    }
+    assert!(request["cursor"].is_null());
     assert!(
         call(&app, &owner, "discard_version", discard(&spare))
             .await

@@ -110,7 +110,7 @@ struct CreateLink {
     #[serde(deserialize_with = "Option::deserialize")]
     snapshot_no: Option<i64>,
     #[serde(deserialize_with = "Option::deserialize")]
-    expires_at: Option<Timestamp>,
+    expires_at: Option<String>,
     recipient_ids: Vec<Uuid>,
     confirmation: Option<String>,
 }
@@ -630,6 +630,22 @@ async fn audience(
     Ok((recipients, people.len(), proof))
 }
 
+fn link_expiry(value: &str) -> Result<Timestamp> {
+    // Jiff ignores bracketed zones, even when they contradict the numeric offset.
+    if value.contains('[') {
+        return Err(Error::bad("Omit bracketed zones from expiry times."));
+    }
+    // Preview and sign the exact instant PostgreSQL will store.
+    let at = value
+        .parse::<jiff::Timestamp>()
+        .and_then(|at| jiff::Timestamp::from_microsecond(at.as_microsecond()))
+        .map_err(|_| Error::bad("Invalid expiry time."))?;
+    if at <= jiff::Timestamp::now() {
+        return Err(Error::bad("Choose a future expiry time."));
+    }
+    Ok(at.into())
+}
+
 async fn create_link(
     app: &App,
     db: &mut PgConnection,
@@ -657,12 +673,7 @@ async fn create_link(
     let project = target
         .authorize(db, actor, Some(request.access_version))
         .await?;
-    if request
-        .expires_at
-        .is_some_and(|at| at.to_jiff() <= jiff::Timestamp::now())
-    {
-        return Err(Error::bad("Choose a future expiry time."));
-    }
+    let expires_at = request.expires_at.as_deref().map(link_expiry).transpose()?;
     let (title,version_no,publication,version,agent_activation):(String,i64,Uuid,i64,bool)=sqlx::query_as(
         "SELECT i.title,p.version_no,p.submission_id,i.version,
            ($2 IS NULL AND effective_activation_policy(i.project_id,i.id)='allow')
@@ -676,7 +687,7 @@ async fn create_link(
     let mut review = json!({"title":title,"page_id":page,"access_version":project.access_version,
         "agent_activation_allowed":agent_activation,
         "restricted":request.restricted,"recipients":recipients,"person_count":person_count,
-        "snapshot_no":request.snapshot_no,"version_no":version_no,"expires_at":request.expires_at});
+        "snapshot_no":request.snapshot_no,"version_no":version_no,"expires_at":expires_at});
     let scope = json!([
         "create_link",
         review,
@@ -709,7 +720,7 @@ async fn create_link(
     .bind(request.restricted)
     .bind(request.snapshot_no)
     .bind(actor.user_id)
-    .bind(request.expires_at)
+    .bind(expires_at)
     .fetch_optional(&mut *db)
     .await?
     .ok_or_else(|| Error::bad("Choose a future expiry time."))?;

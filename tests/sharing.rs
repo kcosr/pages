@@ -681,6 +681,8 @@ async fn link_management_is_independent_of_browsing_and_discloses_a_secret_once(
         ("recipient_ids", json!([])),
         ("recipient_ids", json!([id(2), id(2)])),
         ("expires_at", json!("2020-01-01T00:00:00Z")),
+        ("expires_at", json!("2099-04-01T09:15:00")),
+        ("expires_at", json!("2099-04-01T09:15:00-05:00[UTC]")),
     ] {
         let mut request = link(1, true);
         request[k] = v;
@@ -697,7 +699,7 @@ async fn link_management_is_independent_of_browsing_and_discloses_a_secret_once(
     }
     let mut request = link(1, true);
     request["snapshot_no"] = json!(1);
-    request["expires_at"] = json!("2099-04-01T09:15:00.123456-05:00");
+    request["expires_at"] = json!("2099-04-01T09:15:00.123456789-05:00");
     let preview = call(&app, &ada, "link_preview", request.clone()).await;
     assert_eq!(preview["person_count"], 1);
     assert_eq!(preview["expires_at"], "2099-04-01T14:15:00.123456Z");

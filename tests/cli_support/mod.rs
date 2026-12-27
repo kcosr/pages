@@ -125,6 +125,7 @@ impl Site {
         );
         let result: Value = response.json().await.unwrap();
         assert_eq!(result["id"], "call");
+        assert!(result["result"].get("resultType").is_none());
         assert_eq!(
             result["result"]["isError"], false,
             "{name} error {:?}",

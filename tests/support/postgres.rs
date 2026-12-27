@@ -224,7 +224,7 @@ impl Cluster {
     }
 
     pub async fn admin(&self) -> PgConnection {
-        let options = sqlx::postgres::PgConnectOptions::new()
+        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
             .socket(self.directory.path())
             .port(self.port)
             .username("postgres")
