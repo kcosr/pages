@@ -35,4 +35,9 @@ The saved version has its own `version_url`. Readers continue to see v1 until an
 
 ## Image credits
 
-Webb images by NASA, ESA, CSA and STScI. Hubble image by NASA and ESA. See [NASA’s first images](https://science.nasa.gov/mission/webb/webbs-first-images/), the [comparison alignment](https://github.com/Flet/jwst-hubble-compare) and the [Webb image files](https://github.com/jamiew/webb-nft/tree/HEAD/packages/assets). The slider illustrates an approximate alignment. Use the scientific data products for measurements.
+Webb images by NASA, ESA, CSA and STScI. Hubble image by NASA and ESA. See [NASA’s first images](https://science.nasa.gov/mission/webb/webbs-first-images/) for the science behind the Webb observations.
+
+The example uses six resized WebP copies. The [MIT License](../../LICENSE) covers the Pages software. The telescope images retain their original terms, including where they appear in screenshots.
+
+- The slider uses `hubble.jpg` and `webb.jpg` from [Flet’s Hubble and Webb comparison](https://github.com/Flet/jwst-hubble-compare/tree/b945c5c120318d5fcbf03b630400d347c5b477ce). That project scaled and rotated the Hubble image to approximate the Webb view. Use the scientific data products for measurements.
+- The other four files, `photo-2.webp` through `photo-5.webp`, correspond to `2.jpg` through `5.jpg` in the [Webb image collection](https://github.com/jamiew/webb-nft/tree/6553e6bb0c6dfe687c6a3e3e3c24768a0d892daa/packages/assets).

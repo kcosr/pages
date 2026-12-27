@@ -60,3 +60,7 @@ Open the returned `version_url` and select **Preview**. Drag the divider between
 - **Readers and editors** · [Organize pages](docs/guide/library.md) · [Edit a private draft](docs/guide/editing.md) · [Restore deleted work](docs/guide/recovery.md)
 - **Operators** · [Teams and configuration](docs/operators/installation.md) · [Microsoft Entra](docs/operators/entra.md) · [OAuth](docs/operators/oauth.md) · [Backups and upgrades](docs/operators/postgres.md#upgrade-backup-and-rollback)
 - **Developers** · [Package format](docs/reference/packages.md) · [Design](DESIGN.md) · [Verification](docs/reference/verification.md) · [Performance](docs/reference/performance.md) · [Release process](docs/release.md)
+
+## License
+
+Pages is available under the [MIT License](LICENSE). The [telescope images in the example and screenshots](docs/reference/example.md#image-credits) retain their original terms.

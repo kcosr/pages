@@ -12,6 +12,7 @@ The [release guide](docs/release.md) describes versioning and verification. Entr
 
 ### Added
 
+- Release the Pages software under the [MIT License](LICENSE). See the [image credits](docs/reference/example.md#image-credits) for the third-party telescope images.
 - Publish HTML files or folders with local assets. Read interactive pages in an isolated viewer, organize them in folders and search titles or indexed content.
 - Edit private drafts, compare numbered versions, preview changes and reactivate an earlier version at the same address.
 - Connect agents over the CLI, HTTP or MCP. Review agent submissions before activation or delegate activation in selected locations.
