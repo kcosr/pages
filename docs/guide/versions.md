@@ -1,6 +1,6 @@
 # Preview, compare and activate versions
 
-In this example an agent changes the calculator in **Through Webb’s eyes** from 15 to 20 seconds per photo. The agent saves v2. Readers keep using v1 while you try the new calculation. As an Editor or Owner, you can decide when to switch versions.
+In this example an agent updates the exposure calculator in **Night photography** from 15 to 20 seconds per photo. The agent saves v2. Readers keep using v1 while you try the new calculation. As an Editor or Owner, you can decide when to switch versions.
 
 | What you see | Who can use it |
 | --- | --- |
@@ -18,9 +18,9 @@ Open **Drafts** in the sidebar or use the **Management menu** at the top right. 
 ![Phone menu with Drafts just below My pages.](images/versions/mobile.png)
 *Choose Drafts (1) to find versions waiting for their first activation or your own private work.*
 
-Choose **Inactive versions**. On a team installation, filter by project if necessary. Open **Through Webb’s eyes**. Several versions can be waiting at once. A new page appears in the library only after its first activation. On an existing page, choose **Inactive** in the toolbar to jump to an inactive version.
+Choose **Inactive versions**. On a team installation, filter by project if necessary. Open **Night photography**. Several versions can be waiting at once. A new page appears in the library only after its first activation. On an existing page, choose **Inactive** in the toolbar to jump to an inactive version.
 
-![Inactive versions selected with the field guide update to 20 seconds per photo.](images/versions/find.png)
+![Inactive versions selected with the Night photography update to 20 seconds per photo.](images/versions/find.png)
 *Choose the Inactive versions tab (1), then check the page, version number and summary (2).*
 
 ![The active v1 calculator and an Inactive shortcut in the page toolbar.](images/versions/reader.png)

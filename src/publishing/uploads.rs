@@ -7,8 +7,8 @@ use super::{
 };
 use crate::contracts::input::{Chunk, Seal, StartUpload, Upload};
 use axum::body::Body;
-use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
+use jiff_sqlx::Timestamp;
 use serde_json::json;
 use tokio::time::{Duration, Instant, timeout};
 
@@ -24,7 +24,7 @@ struct Staged {
     parent_id: Option<Uuid>,
     total_bytes: i64,
     manifest_hash: Vec<u8>,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
     expired: bool,
     sealed: bool,
     consumed: bool,
@@ -36,12 +36,15 @@ impl Staged {
              expires_at, expires_at<=clock_timestamp() AS expired,
              sealed_at IS NOT NULL AS sealed, consumed_by IS NOT NULL AS consumed
              FROM uploads WHERE id=$1 AND credential_id=$2 AND user_id=$3";
-        let row: Self = sqlx::query_as(&format!("{sql} {}", if lock { "FOR UPDATE" } else { "" }))
-            .bind(id)
-            .bind(actor.credential_id)
-            .bind(actor.user_id)
-            .fetch_one(&mut *db)
-            .await?;
+        let row: Self = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{sql} {}",
+            if lock { "FOR UPDATE" } else { "" }
+        )))
+        .bind(id)
+        .bind(actor.credential_id)
+        .bind(actor.user_id)
+        .fetch_one(&mut *db)
+        .await?;
         if !actor.allows(row.project_id) {
             return Err(Error::missing());
         }

@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 binary="${CARGO_TARGET_DIR:-target}/release/pages"
 test -x "$binary"
 test -s web/dist/index.html
+node scripts/release.mjs check
+"$binary" --version
 echo "UTC $(date -u +%FT%TZ)"
 echo "Revision $(git rev-parse HEAD)"
 echo "Source tree $(git rev-parse HEAD^{tree})"

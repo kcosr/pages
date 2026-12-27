@@ -52,7 +52,7 @@ async fn large_authorized_library_uses_title_and_body_indexes() {
         admin: false,
         scopes: vec![],
         projects: vec![],
-        login_at: chrono::Utc::now(),
+        login_at: jiff::Timestamp::now().into(),
     };
     let app = App::test(pg.runtime.clone());
     // The same 50k active pages and 1,001 overlapping group memberships

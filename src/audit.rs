@@ -123,7 +123,7 @@ pub(crate) async fn before(
         let sql = format!(
             "SELECT id FROM projects WHERE id=({project}) AND suspended_at IS NULL FOR UPDATE"
         );
-        let locked: Option<Uuid> = sqlx::query_scalar(&sql)
+        let locked: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&mut *db)
             .await?;
@@ -311,7 +311,7 @@ pub(crate) async fn feed(
                     JOIN principals p ON p.id=(entry->>'principal_id')::uuid),'[]'::jsonb) AS named
                 FROM unnest(ARRAY['added','removed']) k WHERE info ? k) names),'{{}}'::jsonb))
         FROM visible ORDER BY id DESC");
-    let items: Vec<Value> = sqlx::query_scalar(&query)
+    let items: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(project)
         .bind(actor.user_id)
         .fetch_all(db)

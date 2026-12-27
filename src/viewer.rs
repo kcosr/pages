@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     response::Response,
 };
-use chrono::{DateTime, Utc};
+use jiff_sqlx::Timestamp;
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -410,7 +410,7 @@ pub async fn view(app: &App, actor: Option<&Actor>, op: &str, input: &Value) -> 
         }
         _ => return Err(Error::missing()),
     };
-    let (page,version_no,title,expires_at):(Uuid,Option<i64>,String,Option<DateTime<Utc>>)=sqlx::query_as(&format!(
+    let (page,version_no,title,expires_at):(Uuid,Option<i64>,String,Option<Timestamp>)=sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{AUTHORIZED}, renewable AS (
          UPDATE view_tickets v SET expires_at=authorized.deadline FROM authorized
          WHERE v.secret_hash=authorized.secret_hash AND (authorized.session_id IS NULL OR authorized.session_id=$2)
@@ -418,7 +418,7 @@ pub async fn view(app: &App, actor: Option<&Actor>, op: &str, input: &Value) -> 
                 OR authorized.version_no=authorized.active_version)
          RETURNING v.expires_at)
          SELECT page_id, version_no, title, (SELECT expires_at FROM renewable)
-         FROM authorized WHERE session_id IS NULL OR session_id=$2"))
+         FROM authorized WHERE session_id IS NULL OR session_id=$2")))
         .bind(digest(ticket.as_bytes())).bind(session).fetch_one(&mut *db).await?;
     let expires_at = expires_at.ok_or_else(|| {
         Error::conflict(
@@ -539,13 +539,13 @@ async fn read_asset(
     let (ticket, path) = split_path(raw_path)?;
     let requested = requested_range(headers);
     let (start, end) = requested.unwrap_or((0, AFTER_FILE));
-    let (mime, blob_digest): (String, Vec<u8>) = sqlx::query_as(&format!(
+    let (mime, blob_digest): (String, Vec<u8>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{AUTHORIZED}
          SELECT f.media_type, f.digest::bytea
          FROM authorized
          JOIN package_files f ON f.package_id=authorized.package_id
          WHERE f.path=$2"
-    ))
+    )))
     .bind(digest(ticket.as_bytes()))
     .bind(&path)
     .fetch_one(&app.pool)

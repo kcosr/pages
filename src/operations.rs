@@ -62,7 +62,7 @@ pub(crate) async fn lock_guard(
               + (SELECT count(*) FROM lock_users)
               + (SELECT count(*) FROM lock_creds)"
     );
-    sqlx::query_scalar::<_, i64>(&sql)
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
         .bind(advisory)
         .bind(users)
         .bind(creds)

@@ -5,7 +5,8 @@ use super::{
     provider::{Failure, Person, Registration},
 };
 use crate::{App, Result, audit, auth};
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
+use jiff_sqlx::ToSqlx;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
@@ -40,8 +41,8 @@ pub(super) async fn provision(
     Ok(id)
 }
 
-pub(super) fn deadline(at: DateTime<Utc>, ttl: Option<i32>) -> Option<DateTime<Utc>> {
-    ttl.map(|s| at + chrono::Duration::seconds(i64::from(s)))
+pub(super) fn deadline(at: Timestamp, ttl: Option<i32>) -> Option<Timestamp> {
+    ttl.map(|s| at + SignedDuration::from_secs(i64::from(s)))
 }
 
 /// Caller owns site, user and identity locks and has checked the observation
@@ -79,7 +80,7 @@ pub(super) async fn replace(
         next_refresh_at=CASE WHEN $9 THEN now()+make_interval(secs=>$10::int) END,refresh_lease_until=NULL,
         blocked_at=CASE WHEN $9 THEN NULL ELSE blocked_at END
         WHERE user_id=$1").bind(id).bind(site.source()).bind(site.directory_version).bind(seq)
-        .bind(obs.at).bind(until).bind(obs.error.is_none()).bind(obs.error).bind(site.directory_enabled)
+        .bind(obs.at.to_sqlx()).bind(until.map(|v| v.to_sqlx())).bind(obs.error.is_none()).bind(obs.error).bind(site.directory_enabled)
         .bind(site.directory_refresh_interval_seconds).execute(&mut *db).await?;
     if was_blocked
         && site.directory_enabled
@@ -367,7 +368,7 @@ mod tests {
         ] {
             if let Some(memberships) = memberships {
                 let obs = Observation {
-                    at: Utc::now(),
+                    at: Timestamp::now(),
                     memberships,
                     error: None,
                 };

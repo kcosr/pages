@@ -7,7 +7,7 @@ use aes_gcm::{
     aead::{Aead, Payload},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use openidconnect::{
     ClientId, IssuerUrl, JsonWebKey, Nonce as IdNonce,
     core::{CoreIdToken, CoreIdTokenVerifier, CoreJsonWebKeySet, CoreJwsSigningAlgorithm},
@@ -27,7 +27,7 @@ use std::{
     collections::HashSet,
     env, fmt, fs,
     io::Read,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -49,6 +49,20 @@ fn failed(code: &'static str) -> Failure {
 const UNAVAILABLE: &str = "microsoft_unavailable";
 const INVALID: &str = "microsoft_token_invalid";
 const INCOMPLETE: &str = "directory_incomplete";
+
+fn retry_after(value: &str, now: SystemTime) -> Option<u64> {
+    if let Ok(seconds) = value.parse() {
+        return Some(seconds);
+    }
+    let date = httpdate::parse_http_date(value).ok()?;
+    let delay = date.duration_since(now).unwrap_or_default();
+    Some(
+        delay
+            .as_secs()
+            .saturating_add(u64::from(delay.subsec_nanos() != 0))
+            .max(1),
+    )
+}
 
 impl From<Failure> for Error {
     fn from(value: Failure) -> Self {
@@ -230,7 +244,7 @@ impl Provider {
     }
 
     fn assertion(&self, reg: Registration) -> Remote<String> {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         let head = json!({"alg":"PS256","typ":"JWT","x5t#S256":B64.encode(&self.fingerprint)});
         let body = json!({"aud":reg.token(),"iat":now,"nbf":now,"exp":now+300,"jti":Uuid::new_v4(),
             "iss":reg.client,"sub":reg.client});
@@ -277,13 +291,7 @@ impl Provider {
                 .headers()
                 .get("retry-after")
                 .and_then(|s| s.to_str().ok())
-                .and_then(|s| {
-                    s.parse::<u64>().ok().or_else(|| {
-                        DateTime::parse_from_rfc2822(s)
-                            .ok()
-                            .map(|d| (d.timestamp() - Utc::now().timestamp()).max(1) as u64)
-                    })
-                });
+                .and_then(|s| retry_after(s, SystemTime::now()));
             return Err(Failure {
                 code: "directory_throttled",
                 after,
@@ -431,7 +439,7 @@ impl Provider {
             &flow.nonce,
             result["access_token"].as_str(),
             graph,
-            Utc::now(),
+            Timestamp::now(),
         )
     }
 }
@@ -495,22 +503,25 @@ fn verify(
     nonce: &str,
     access: Option<&str>,
     graph: bool,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Remote<Identity> {
     let parsed: CoreIdToken = jwt.parse().map_err(|_| failed(INVALID))?;
+    let clock = SystemTime::try_from(now).map_err(|_| failed(INVALID))?;
     let verifier = CoreIdTokenVerifier::new_public_client(
         ClientId::new(reg.client.to_string()),
         IssuerUrl::new(reg.issuer()).map_err(|_| failed(INVALID))?,
         keys,
     )
     .set_allowed_algs([CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256])
-    .set_time_fn(move || now);
+    .set_time_fn(move || clock.into());
     let claims = parsed
         .claims(&verifier, &IdNonce::new(nonce.to_string()))
         .map_err(|_| failed(INVALID))?;
     let body = part(jwt, 1)?;
     let object = identifier(&body["oid"]).ok_or_else(|| failed(INVALID))?;
-    let observed = claims.issue_time();
+    let issued = claims.issue_time();
+    let observed = Timestamp::new(issued.timestamp(), issued.timestamp_subsec_nanos() as i32)
+        .map_err(|_| failed(INVALID))?;
     if identifier(&body["tid"]) != Some(reg.tenant)
         || claims.subject().as_str().is_empty()
         || claims.subject().as_str().len() > 1024
@@ -518,11 +529,11 @@ fn verify(
             .authorized_party()
             .is_some_and(|p| p.as_str() != reg.client.to_string())
         || claims.audiences().len() != 1
-        || observed.timestamp() > now.timestamp() + 120
-        || observed >= claims.expiration()
+        || observed.as_second() > now.as_second() + 120
+        || issued >= claims.expiration()
         || body
             .get("nbf")
-            .is_some_and(|n| n.as_i64().is_none_or(|t| t > now.timestamp() + 120))
+            .is_some_and(|n| n.as_i64().is_none_or(|t| t > now.as_second() + 120))
     {
         return Err(failed(INVALID));
     }
@@ -551,7 +562,7 @@ fn identifier(value: &Value) -> Option<Uuid> {
     (id.len() == 36 && !parsed.is_nil()).then_some(parsed)
 }
 
-fn groups(body: &Value, at: DateTime<Utc>) -> Observation {
+fn groups(body: &Value, at: Timestamp) -> Observation {
     let unavailable = |code| Observation {
         at,
         memberships: vec![],
@@ -708,7 +719,7 @@ impl Provider {
 
     pub async fn person(&self, reg: Registration, object: Uuid, groups: &[Uuid]) -> Remote<Person> {
         tokio::time::timeout(Duration::from_secs(30), async {
-            let at = Utc::now();
+            let at = Timestamp::now();
             let user = match self
                 .graph(
                     reg,
@@ -779,13 +790,25 @@ mod tests {
     use super::*;
     use crate::microsoft::tests::peer;
 
+    #[test]
+    fn retry_after_rounds_http_dates_up_to_whole_seconds() {
+        let date = "Thu, 01 Jan 1970 00:00:10 GMT";
+        let start = SystemTime::UNIX_EPOCH;
+        let delay = |millis| retry_after(date, start + Duration::from_millis(millis));
+        assert_eq!(delay(7500), Some(3));
+        assert_eq!(delay(8000), Some(2));
+        assert_eq!(delay(11000), Some(1));
+        assert_eq!(retry_after("42", start), Some(42));
+        assert_eq!(retry_after("invalid", start), None);
+    }
+
     #[tokio::test]
     async fn checks_claims_issuer_nonce_timing_and_group_forms() {
         let (reg, provider, _) = peer::fixture().await;
         let keys = provider.metadata(reg, Fetch::Cached).await.unwrap();
-        let now = DateTime::from_timestamp(1700000000, 0).unwrap();
+        let now = Timestamp::from_second(1700000000).unwrap();
         let object = Uuid::new_v4();
-        let token = |fields| peer::signed(reg, object, "nonce", &fields, "first", now.timestamp());
+        let token = |fields| peer::signed(reg, object, "nonce", &fields, "first", now.as_second());
         let validate =
             |fields| verify(reg, keys.clone(), &token(fields), "nonce", None, false, now);
         for fields in [
@@ -793,9 +816,9 @@ mod tests {
             json!({"iss":"https://invalid.example"}),
             json!({"oid":"not-a-uuid"}),
             json!({"sub":""}),
-            json!({"exp":now.timestamp()}),
-            json!({"iat":now.timestamp()+121}),
-            json!({"nbf":now.timestamp()+121}),
+            json!({"exp":now.as_second()}),
+            json!({"iat":now.as_second()+121}),
+            json!({"nbf":now.as_second()+121}),
             json!({"nonce":"other"}),
             json!({"aud":Uuid::new_v4()}),
             json!({"azp":"different client"}),
@@ -805,10 +828,11 @@ mod tests {
         }
         let groups = |fields| validate(fields).unwrap().claims.unwrap();
         let id = Uuid::new_v4();
-        assert_eq!(
-            groups(json!({"groups":[id,id],"iat":now.timestamp()+120})).memberships,
-            vec![id]
-        );
+        let skewed = groups(json!({"groups":[id,id],"iat":now.as_second()+120}));
+        assert_eq!(skewed.memberships, vec![id]);
+        assert_eq!(skewed.at, now);
+        let earlier = groups(json!({"groups":[],"iat":now.as_second()-60}));
+        assert_eq!(earlier.at.as_second(), now.as_second() - 60);
         assert_eq!(groups(json!({"groups":[]})).error, None);
         assert_eq!(groups(json!({})).error, Some("groups_absent"));
         for fields in [

@@ -1,6 +1,6 @@
-# Release verification for Pages
+# Historical verification at 57330f1
 
-The [implementation record](../../IMPLEMENTATION.md) describes the earlier milestones and deployment boundary. The [verification procedure](verification.md) explains how to repeat this check.
+This record covers the December 15 build through migration 006. It predates migration 007 and later changes to the editor and viewer. Follow the [verification procedure](verification.md) for the current revision.
 
 ## Build identity
 

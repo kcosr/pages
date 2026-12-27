@@ -11,7 +11,7 @@ pub async fn search_plan(pool: &PgPool, user: Uuid, prefix: &str) -> Value {
         include_str!("../../src/library/items.sql").replace("/* source */", source)
     );
     let body = prefix == "zirconium";
-    sqlx::query_scalar(&plan_sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(plan_sql))
         .bind(user)
         .bind(Option::<Vec<Uuid>>::None)
         .bind(prefix)
@@ -21,7 +21,7 @@ pub async fn search_plan(pool: &PgPool, user: Uuid, prefix: &str) -> Value {
         .bind(Option::<i32>::None)
         .bind(Option::<String>::None)
         .bind(Option::<Uuid>::None)
-        .bind(Option::<chrono::DateTime<chrono::Utc>>::None)
+        .bind(Option::<jiff_sqlx::Timestamp>::None)
         .bind(Option::<Uuid>::None)
         .bind(format!("{prefix}%"))
         .bind(false)

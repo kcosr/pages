@@ -10,14 +10,19 @@ if (( $# > 1 )) || [[ $# == 1 && "$1" != --release ]]; then
   echo 'Usage: scripts/verify [--release]' >&2
   exit 2
 fi
+# SQLx reads these defaults even when the fixture supplies a connection URL.
+unset PGHOSTADDR PGPASSWORD PGPASSFILE PGSSLCERT PGSSLKEY PGSSLROOTCERT PGOPTIONS
 export RUST_TEST_THREADS=${RUST_TEST_THREADS:-4}
 unset PAGES_UI_SCENARIO PAGES_GUIDE_FILTER PAGES_CAPTURE PAGES_TEST_RELEASE
 profile=()
 if (( $# )); then
   export PAGES_TEST_RELEASE=1 PAGES_BROWSER_ENGINES=chromium,firefox,webkit
   profile=(--release)
+  scripts/release-advisories.mjs
 fi
-npm ci --prefix web
+node --test scripts/release.test.mjs
+npm ci --prefix web --no-audit --no-fund
+web/node_modules/.bin/prettier --config web/.prettierrc.json --check scripts/release*.mjs
 npm run format:check --prefix web
 npm run build --prefix web
 npm test --prefix web

@@ -2,8 +2,8 @@
 #[path = "support/postgres.rs"]
 mod fixture;
 
-use chrono::Utc;
 use fixture::Postgres;
+use jiff::Timestamp;
 use pages::{Actor, App, Error, library};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -22,7 +22,7 @@ fn person(who: u128) -> Actor {
         admin: who == 1,
         scopes: Vec::new(),
         projects: Vec::new(),
-        login_at: Utc::now(),
+        login_at: Timestamp::now().into(),
     }
 }
 
@@ -411,6 +411,13 @@ async fn nested_trash_and_owner_only_permanent_removal() {
     let trash = call(&app, &ada, "trash_list", json!({"project_id":id(6)})).await;
     assert_eq!(trash["items"].as_array().unwrap().len(), 2);
     assert_eq!(trash["items"][0]["count"], 1);
+    let mut request = json!({"project_id":id(6),"limit":1});
+    for batch in trash["items"].as_array().unwrap() {
+        let page = call(&app, &ada, "trash_list", request.clone()).await;
+        assert_eq!(page["items"], json!([batch]));
+        request["cursor"] = page["next_cursor"].clone();
+    }
+    assert!(request["cursor"].is_null());
     let restore = json!({"batch_id":first["batch_id"],"parent_id":id(8)});
     assert!(
         invoke(&app, &ada, "restore_preview", restore.clone())
@@ -503,7 +510,7 @@ async fn empty_trash_rechecks_five_minute_session_at_preview_and_commit() {
     let handle = json!({"project_id":id(6),"confirmation":impact["confirmation"]});
     // A real confirmation remains unexpired when the session ages past five minutes.
     let mut expired = ada.clone();
-    expired.login_at -= chrono::Duration::minutes(6);
+    expired.login_at = (expired.login_at.to_jiff() - jiff::SignedDuration::from_mins(6)).into();
     sqlx::query("UPDATE credentials SET authenticated_at=$2 WHERE id=$1")
         .bind(ada.credential_id)
         .bind(expired.login_at)
@@ -797,6 +804,33 @@ async fn index_tracks_activations_and_excludes_saved_and_discarded_versions() {
     library::rebuild(&pg.runtime).await.unwrap();
     assert_hits(&app, &ada, "apoapsis", 0).await;
     assert_hits(&app, &ada, "predictions", 0).await;
+}
+
+#[tokio::test]
+async fn recent_cursor_preserves_microseconds_and_breaks_ties_by_id() {
+    let (pg, app) = setup().await;
+    let ada = person(1);
+    sqlx::query(
+        "INSERT INTO recent_items(user_id,item_id,opened_at) VALUES
+            ($1,$2,'2026-03-14 12:00:00.123456+00'),
+            ($1,$3,'2026-03-14 12:00:00.123455+00'),
+            ($1,$4,'2026-03-14 12:00:00.123456+00')",
+    )
+    .bind(ada.user_id)
+    .bind(id(8))
+    .bind(id(9))
+    .bind(id(10))
+    .execute(&pg.runtime)
+    .await
+    .unwrap();
+    let mut request = json!({"limit":1});
+    for expected in [10, 8, 9] {
+        let page = call(&app, &ada, "recent", request.clone()).await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["id"], json!(id(expected)));
+        request["cursor"] = page["next_cursor"].clone();
+    }
+    assert!(request["cursor"].is_null());
 }
 
 #[tokio::test]
@@ -1180,7 +1214,7 @@ async fn folder_listing_scopes_withdrawal_check_to_selected_candidates() {
             .replace("/* parent predicate */", "i.parent_id = $4")
             .replace("/* cursor predicate */", "")
     );
-    let plan: Value = sqlx::query_scalar(&sql)
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(sam.user_id)
         .bind(Option::<Vec<Uuid>>::None)
         .bind(Option::<Uuid>::None)

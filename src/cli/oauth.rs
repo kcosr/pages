@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{Error, Result, digest, secret};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::Utc;
+use jiff::Timestamp;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -67,7 +67,7 @@ async fn exchange(
     let resource = format!("{origin}/api/v1");
     let mut body = vec![("client_id", CLIENT_ID), ("resource", resource.as_str())];
     body.extend_from_slice(fields);
-    let start = Utc::now().timestamp();
+    let start = Timestamp::now().as_second();
     let mut response = http
         .post(format!("{origin}/oauth/token"))
         .form(&body)
@@ -241,7 +241,7 @@ pub(super) async fn access_token(http: &Client, origin: &str) -> Result<String> 
             "A previous refresh was interrupted. Run pages login again.",
         ));
     }
-    if grant.expires_at > Utc::now().timestamp() + 30 {
+    if grant.expires_at > Timestamp::now().as_second() + 30 {
         return Ok(grant.access_token);
     }
     // The refresh token can be spent exactly once. Record the attempt *before*

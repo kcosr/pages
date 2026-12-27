@@ -12,26 +12,26 @@ export async function capture({ page, figure, api, guide }) {
   const settings = await api('/admin/settings')
   const initial = settings.index_text
   const filter = sidebar.getByLabel('Filter titles')
-  await filter.fill('Webb')
+  await filter.fill('photo')
   await filter.blur()
   await shot(
     'titles',
     sidebar.locator('label.filter'),
-    sidebar.locator('.tree-hit').filter({ hasText: 'Through Webb’s eyes' }),
+    sidebar.locator('.tree-hit').filter({ hasText: guide.title }),
     button('Search'),
   )
   await filter.press('Escape')
   await button('Field guides', main).click()
-  await button('Through Webb’s eyes', main).waitFor()
+  await button(guide.title, main).waitFor()
   await button('Search').click()
   const search = page.getByLabel('Search the library')
   const where = page.getByLabel('Search in', { exact: true })
   const type = page.getByLabel('Type', { exact: true })
-  await search.fill('Webb')
+  await search.fill('photo')
   await where.selectOption('folder')
   await type.selectOption('page')
   await search.blur()
-  const result = main.locator('.item-link').filter({ hasText: 'Through Webb’s eyes' })
+  const result = main.locator('.item-link').filter({ hasText: guide.title })
   await result.waitFor()
   await shot('results', main.locator('.big-search'), where.locator('..'), result, button('Copy search link', main))
   await search.press('ArrowDown')

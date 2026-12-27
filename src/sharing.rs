@@ -4,7 +4,7 @@
 
 use crate::library::confirmation;
 use crate::{Actor, App, Error, Result, Role, digest, library, parse, secret, title_key};
-use chrono::{DateTime, Utc};
+use jiff_sqlx::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
@@ -110,7 +110,7 @@ struct CreateLink {
     #[serde(deserialize_with = "Option::deserialize")]
     snapshot_no: Option<i64>,
     #[serde(deserialize_with = "Option::deserialize")]
-    expires_at: Option<DateTime<Utc>>,
+    expires_at: Option<String>,
     recipient_ids: Vec<Uuid>,
     confirmation: Option<String>,
 }
@@ -444,9 +444,9 @@ async fn grants(
             ("project_members", "project_id", p.id)
         };
         if active.len() != ids.len() {
-            let rows = sqlx::query_as::<_, (Uuid, String)>(&format!(
+            let rows = sqlx::query_as::<_, (Uuid, String)>(sqlx::AssertSqlSafe(format!(
                 "SELECT principal_id,role::text FROM {table} WHERE {column}=$1"
-            ))
+            )))
             .bind(key)
             .fetch_all(&mut *db)
             .await?;
@@ -494,19 +494,19 @@ async fn grants(
             ids.retain(|id| *id != custodian);
         }
         let roles = grants.iter().map(|g| g.role.name()).collect::<Vec<_>>();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {table} WHERE {column}=$1 AND NOT principal_id=ANY($2)"
-        ))
+        )))
         .bind(key)
         .bind(&ids)
         .execute(&mut *db)
         .await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {table}({column},principal_id,role)
              SELECT $1,id,role::grant_role FROM unnest($2::uuid[],$3::text[]) x(id,role)
              ON CONFLICT({column},principal_id) DO UPDATE SET role=EXCLUDED.role
              WHERE {table}.role IS DISTINCT FROM EXCLUDED.role"
-        ))
+        )))
         .bind(key)
         .bind(ids)
         .bind(roles)
@@ -630,6 +630,22 @@ async fn audience(
     Ok((recipients, people.len(), proof))
 }
 
+fn link_expiry(value: &str) -> Result<Timestamp> {
+    // Jiff ignores bracketed zones, even when they contradict the numeric offset.
+    if value.contains('[') {
+        return Err(Error::bad("Omit bracketed zones from expiry times."));
+    }
+    // Preview and sign the exact instant PostgreSQL will store.
+    let at = value
+        .parse::<jiff::Timestamp>()
+        .and_then(|at| jiff::Timestamp::from_microsecond(at.as_microsecond()))
+        .map_err(|_| Error::bad("Invalid expiry time."))?;
+    if at <= jiff::Timestamp::now() {
+        return Err(Error::bad("Choose a future expiry time."));
+    }
+    Ok(at.into())
+}
+
 async fn create_link(
     app: &App,
     db: &mut PgConnection,
@@ -657,9 +673,7 @@ async fn create_link(
     let project = target
         .authorize(db, actor, Some(request.access_version))
         .await?;
-    if request.expires_at.is_some_and(|at| at <= Utc::now()) {
-        return Err(Error::bad("Choose a future expiry time."));
-    }
+    let expires_at = request.expires_at.as_deref().map(link_expiry).transpose()?;
     let (title,version_no,publication,version,agent_activation):(String,i64,Uuid,i64,bool)=sqlx::query_as(
         "SELECT i.title,p.version_no,p.submission_id,i.version,
            ($2 IS NULL AND effective_activation_policy(i.project_id,i.id)='allow')
@@ -673,7 +687,7 @@ async fn create_link(
     let mut review = json!({"title":title,"page_id":page,"access_version":project.access_version,
         "agent_activation_allowed":agent_activation,
         "restricted":request.restricted,"recipients":recipients,"person_count":person_count,
-        "snapshot_no":request.snapshot_no,"version_no":version_no,"expires_at":request.expires_at});
+        "snapshot_no":request.snapshot_no,"version_no":version_no,"expires_at":expires_at});
     let scope = json!([
         "create_link",
         review,
@@ -706,7 +720,7 @@ async fn create_link(
     .bind(request.restricted)
     .bind(request.snapshot_no)
     .bind(actor.user_id)
-    .bind(request.expires_at)
+    .bind(expires_at)
     .fetch_optional(&mut *db)
     .await?
     .ok_or_else(|| Error::bad("Choose a future expiry time."))?;

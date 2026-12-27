@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Utc};
+use jiff_sqlx::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -265,7 +265,7 @@ struct Pending {
     resource: String,
     scopes: Vec<String>,
     state: Option<String>,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 pub(super) async fn consent(
     db: &mut PgConnection,

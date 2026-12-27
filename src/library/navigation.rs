@@ -4,7 +4,7 @@ use super::{
     containing_project, require, role,
 };
 use crate::{Actor, App, Error, Result, Role};
-use chrono::{DateTime, Utc};
+use jiff_sqlx::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, types::Json};
@@ -160,7 +160,7 @@ struct ChildItem {
     title: String,
     title_key: String,
     version: i64,
-    changed_at: DateTime<Utc>,
+    changed_at: Timestamp,
     active_version: Option<i64>,
     rank: i32,
 }
@@ -177,7 +177,7 @@ struct ChildrenPage {
     folder_id: Option<Uuid>,
     folder_title: Option<String>,
     folder_version: Option<i64>,
-    folder_changed_at: Option<DateTime<Utc>>,
+    folder_changed_at: Option<Timestamp>,
     folder_parent_id: Option<Uuid>,
     container_rank: i32,
     folder_parent_rank: Option<i32>,
@@ -194,7 +194,7 @@ struct ItemRow {
     title: String,
     kind: String,
     version: i64,
-    changed_at: DateTime<Utc>,
+    changed_at: Timestamp,
     project_id: Option<Uuid>,
     parent_id: Option<Uuid>,
     active_version: Option<i64>,
@@ -278,7 +278,7 @@ async fn rows(
         Source::Search(s) => (s.term, s.folder),
         _ => ("", None),
     };
-    let query = sqlx::query_as::<_, ItemRow>(&sql)
+    let query = sqlx::query_as::<_, ItemRow>(sqlx::AssertSqlSafe(sql))
         .bind(actor.user_id)
         .bind(project_scope(actor))
         .bind(term)
@@ -431,7 +431,7 @@ pub(super) async fn children(
     let sql = include_str!("children.sql")
         .replace("/* parent predicate */", parent_pred)
         .replace("/* cursor predicate */", cursor_pred);
-    let mut query = sqlx::query_as::<_, ChildrenPage>(&sql)
+    let mut query = sqlx::query_as::<_, ChildrenPage>(sqlx::AssertSqlSafe(sql))
         .bind(actor.user_id)
         .bind(project_scope(actor))
         .bind(params.project_id)
@@ -555,7 +555,7 @@ pub(super) async fn trash(
     #[derive(FromRow)]
     struct Batch {
         id: Uuid,
-        at: DateTime<Utc>,
+        at: Timestamp,
         view: Value,
     }
     // Private discards participate in the same purge, but only their total
@@ -567,13 +567,14 @@ pub(super) async fn trash(
          WHERE b.restored_at IS NULL AND p.suspended_at IS NULL AND (cfg.multi_user OR NOT p.shared)
           AND ($2::uuid IS NULL OR b.project_id=$2)
           AND EXISTS (SELECT FROM effective_principals($1) WHERE id=$1)";
-    let discarded: i64 =
-        sqlx::query_scalar(&format!("SELECT count(*) {scope} AND b.private_discard"))
-            .bind(actor.user_id)
-            .bind(params.project_id)
-            .fetch_one(&mut *db)
-            .await?;
-    let mut result=sqlx::query_as::<_,Batch>(&format!(
+    let discarded: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) {scope} AND b.private_discard"
+    )))
+    .bind(actor.user_id)
+    .bind(params.project_id)
+    .fetch_one(&mut *db)
+    .await?;
+    let mut result=sqlx::query_as::<_,Batch>(sqlx::AssertSqlSafe(format!(
         "SELECT b.id,b.trashed_at AS at,jsonb_build_object(
             'batch_id',b.id,'id',r.id,'kind',r.kind,'title',r.title,'project_id',b.project_id,
             'parent_id',r.parent_id,'trashed_at',b.trashed_at,'count',(SELECT count(*) FROM items WHERE trash_id=b.id)
@@ -581,7 +582,7 @@ pub(super) async fn trash(
          {scope} AND NOT b.private_discard
           AND ($3::uuid IS NULL OR (b.trashed_at,b.id)<($4::timestamptz,$3))
          ORDER BY b.trashed_at DESC,b.id DESC LIMIT $5"
-    ))
+    )))
     .bind(actor.user_id).bind(params.project_id)
     .bind(start.map(|k| k.id)).bind(start.and_then(|k| k.at)).bind(paging.limit+1)
     .fetch_all(db).await?;

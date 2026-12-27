@@ -462,7 +462,7 @@ async fn cleanup(app: &App) -> Result<()> {
         "oauth_tokens",
         "uploads",
     ] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE ctid IN (SELECT ctid FROM {table} WHERE expires_at<now() ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED)")).execute(&mut *tx).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table} WHERE ctid IN (SELECT ctid FROM {table} WHERE expires_at<now() ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED)"))).execute(&mut *tx).await?;
     }
     sqlx::query("DELETE FROM rate_windows WHERE bucket IN (SELECT bucket FROM rate_windows WHERE opens_at<now() LIMIT 500 FOR UPDATE SKIP LOCKED)").execute(&mut *tx).await?;
     sqlx::query("SELECT expire_purge_confirmations(200)")

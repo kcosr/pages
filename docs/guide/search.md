@@ -5,10 +5,10 @@ Use **Filter titles** to jump to a page in the sidebar. Use **Search** in the to
 ## Look up a title
 
 1. Open **Library**. On a phone, tap the panel icon at the upper left. If you have several projects, choose the one to browse.
-2. Enter `Webb` in **Filter titles**. Look for **Through Webb’s eyes** under **Field guides**, even if that folder was collapsed. Select a title to open it.
+2. Enter `photo` in **Filter titles**. Look for **Night photography** under **Field guides**, even if that folder was collapsed. Select a title to open it.
 3. Select **Clear filter** or press Escape in the filter field to restore the tree. Select the magnifying glass in the toolbar for **Search**.
 
-![Webb in the sidebar title filter, its matching guide and the Search toolbar button.](images/search/titles.png)
+![The sidebar filter contains “photo” and highlights Night photography. The Search button is in the toolbar.](images/search/titles.png)
 
 *The sidebar field (1) finds the guide (2). Toolbar Search (3) offers more filters.*
 
@@ -18,7 +18,7 @@ If the sidebar has more matches than it can display, select **Show all results**
 
 Open **Field guides** in the main pane. Once the folder title appears, select **Search**. When you start from an open page, search appears in a dialog over the page. Close the dialog or press Escape to resume reading without resetting the page.
 
-1. Type `Webb` in **Search the library**. Results update as you type.
+1. Type `photo` in **Search the library**. Results update as you type.
 2. Set **Search in** to **This folder and subfolders** and **Type** to **Pages**. Choose **Entire library** to include all visible projects and individual shares, or select a project by name. Use **Folders** to skip pages.
 3. Check the path if titles repeat. Select a title, or use the Down and Up arrow keys to move through the list and press Enter. Pressing Enter in the search field opens the first result. Browser Back returns to your filters.
 4. To repeat this search later, choose **Copy search link**. The link includes your words and filters. Anyone you send it to can read those words. Each person sees only results they can already access.
@@ -31,7 +31,7 @@ Try two or three starting letters if you remember the beginning of a name. For a
 
 ## Find words inside an active page
 
-Search for `exposure`. That word is in the sample guide’s instructions. A title search alone can return **No matches**.
+Search for `exposure`. That word appears in the instructions for the **Night photography** calculator. A title search alone can return **No matches**.
 
 ![A search for exposure returns no title matches in the selected folder.](images/search/none.png)
 
@@ -43,7 +43,7 @@ If you already see **Include page text**, skip to the next step. Otherwise, an a
 
 *An administrator enables indexing (1) and saves the site settings (2). Existing pages may take time to appear.*
 
-Select **Include page text** and look for a short excerpt under **Through Webb’s eyes**. The highlighted word helps you decide whether to open the page. Title matches appear first.
+Select **Include page text** and look for a short excerpt under **Night photography**. The highlighted word helps you decide whether to open the page. Title matches appear first.
 
 ![Search over an open page with Include page text enabled and exposure highlighted in an excerpt.](images/search/text.png)
 

@@ -10,7 +10,7 @@
 | Let named people read one page by link | **Share → Links → Restricted link** |
 | Let anyone holding a link read one page without signing in | **Share → Links → Anyone with the link** |
 
-Open **Through Webb’s eyes** and select **Share**. On a phone, open **Page actions** (the three dots) and choose **Share**. For a folder, use its three-dot menu. With a keyboard, use Tab to reach the control, Enter to choose it and Escape to dismiss the dialog.
+Open **Night photography** and select **Share**. On a phone, open **Page actions** (the three dots) and choose **Share**. For a folder, use its three-dot menu. With a keyboard, use Tab to reach the control, Enter to choose it and Escape to dismiss the dialog.
 
 ![An active page with the Share and Page actions buttons marked on the toolbar.](images/sharing/toolbar.png)
 
@@ -38,7 +38,7 @@ Reopen **Share → Library access**, expand **Why can they see this?** and searc
 
 Ask a recipient outside the project to open **Library → Shared with me**. They should see the shared page or folder. Private parents and neighboring items stay out of view. Existing project members can find the item inside their project. A recipient can use **Why can I see this?** in the item menu to inspect their own permissions.
 
-![Mira’s Shared with me view lists Through Webb’s eyes without the owner’s private folders.](images/sharing/shared.png)
+![Mira’s Shared with me view lists Night photography without the owner’s private folders.](images/sharing/shared.png)
 
 *Shared with me (1) leads directly to the shared page (2).*
 

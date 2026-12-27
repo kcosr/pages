@@ -6,6 +6,7 @@ if [[ -n "${DATABASE_URL:-}${PAGES_OWNER_DATABASE_URL:-}${DATABASE_URL_FILE:-}${
   echo 'Unset database settings. Tests initialize isolated clusters.' >&2
   exit 2
 fi
+unset PGHOSTADDR PGPASSWORD PGPASSFILE PGSSLCERT PGSSLKEY PGSSLROOTCERT PGOPTIONS
 export RUST_TEST_THREADS=${RUST_TEST_THREADS:-4}
 run_tests() { cargo test --locked "$@"; }
 browser_scenario() { PAGES_UI_SCENARIO="$1" run_tests --test live -- --nocapture; }

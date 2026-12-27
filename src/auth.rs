@@ -6,8 +6,8 @@ use argon2::{
 };
 use axum::http::{HeaderMap, header};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use jiff_sqlx::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -329,7 +329,7 @@ struct Verified {
     oauth: Option<String>,
     csrf_hash: Option<Vec<u8>>,
     scopes: Vec<String>,
-    authenticated_at: DateTime<Utc>,
+    authenticated_at: Timestamp,
     administrator: bool,
     multi_user: bool,
     projects: Vec<Uuid>,
@@ -411,10 +411,10 @@ pub async fn authenticate(
     };
     // Each branch uses the unique digest index. Binding the absolute resource
     // keeps a token for another service or endpoint out of this request.
-    let verified = sqlx::query_as::<_, Verified>(&format!("{VERIFY} AND c.id IN (
+    let verified = sqlx::query_as::<_, Verified>(sqlx::AssertSqlSafe(format!("{VERIFY} AND c.id IN (
         SELECT id FROM credentials WHERE secret_hash=$1
         UNION ALL SELECT credential_id FROM oauth_tokens WHERE access_hash=$1 AND rotated_at IS NULL)
-        AND (c.kind<>'oauth' OR (t.access_hash=$1 AND c.oauth_resource=$2))"))
+        AND (c.kind<>'oauth' OR (t.access_hash=$1 AND c.oauth_resource=$2))")))
         .bind(digest(raw.as_bytes()))
         .bind(format!("{}{resource}",app.config.management_origin))
         .fetch_optional(&app.pool)
@@ -450,12 +450,13 @@ pub async fn authenticate(
     Ok(actor)
 }
 pub async fn recheck(db: &mut PgConnection, actor: &Actor) -> Result<()> {
-    let signed = sqlx::query_as::<_, Verified>(&format!("{VERIFY} AND c.id=$1"))
-        .bind(actor.credential_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or_else(Error::unauthorized)?
-        .actor()?;
+    let signed =
+        sqlx::query_as::<_, Verified>(sqlx::AssertSqlSafe(format!("{VERIFY} AND c.id=$1")))
+            .bind(actor.credential_id)
+            .fetch_optional(db)
+            .await?
+            .ok_or_else(Error::unauthorized)?
+            .actor()?;
     if &signed != actor {
         return Err(Error::unauthorized());
     }

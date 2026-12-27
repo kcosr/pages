@@ -4,8 +4,8 @@ Start with a clean checkout on Linux. The suites create their own databases, acc
 
 ## Prerequisites
 
-- Install Git, a C toolchain, Rust 1.99.1 with rustfmt and Clippy, Node 24.18, npm 11, Python 3, OpenSSL and the GNU archive and checksum tools.
-- Provide the PostgreSQL 16 server tools including `pg_ctl`, `initdb`, `pg_basebackup` and `psql`. Install `pg_trgm` and `pg_stat_statements`. The tests never use an existing server. Give the account local loopback access, a short writable temporary directory and several GiB of temporary storage.
+- Install Git with SSH signing support, OpenSSH's `ssh-keygen`, a C toolchain, Rust 1.99.1 with rustfmt and Clippy, Node 24.18, npm 11, Python 3, OpenSSL and the GNU archive and checksum tools.
+- Provide PostgreSQL 16 or later with `postgres`, `initdb`, `pg_ctl`, `pg_trgm` and `pg_stat_statements`. The tests create disposable clusters. Give the account local loopback access, a short writable temporary directory and several GiB of temporary storage. The separate [operator instructions](../operators/postgres.md) also use `psql` for manual provisioning.
 - Use the locked Playwright distribution for browser tests. Install the engines and supporting system libraries on your test host. The default suite needs Chromium. The complete run adds Firefox and WebKit.
 
 ```sh
@@ -28,6 +28,8 @@ The [installation test](../../tests/quickstart.rs) uses private connection files
 For a focused check after the initial build, use `scripts/check 02` for PostgreSQL and cross-instance activation conflicts, `scripts/check 04` for CLI saves and receipts, `scripts/check 05` for the viewer, `scripts/check 07` for version history, activation policy and rollback, or `scripts/check 12` for OAuth, CLI and consent. [The script](../../scripts/check) lists the exact tests for each milestone. Keep the compiled client current by running `npm run build --prefix web` before focused Rust checks. A watch build is available through `npm run dev --prefix web`. Rebuild and restart Pages after web changes to update the embedded bundle.
 
 ### Full acceptance
+
+Install [cargo-audit](https://crates.io/crates/cargo-audit) with `cargo install cargo-audit --locked`. The [advisory checks](../release.md#security-and-privacy-review) need network access. Release verification runs them before building.
 
 Each concurrent database test starts its own PostgreSQL cluster. If PostgreSQL reports that it cannot resize a shared memory segment, check free space with `df -h /dev/shm` and lower `RUST_TEST_THREADS`. This changes how many tests run at once. It preserves the concurrent clients and processes inside each test.
 
@@ -57,6 +59,6 @@ Omit the article ID to exercise every task and the reader journey. The `--check`
 
 ## Interpret the results
 
-Keep the clean checkout revision, tool versions, benchmark output, outstanding limitations and review decisions with the [implementation record](../../IMPLEMENTATION.md). Run `npm audit --prefix web` and `cargo audit` separately with current advisory data. Check the resolved dependency tree with `cargo tree --locked`. An advisory against a package in the lockfile may involve an optional driver or a cryptographic operation the application never uses.
+Include the clean commit, tool versions, benchmark results, advisory decisions and limitations in the release PR. Keep full logs in a private location. The [historical report](acceptance.md) illustrates the earlier workload. Rerun the current suite on every release candidate.
 
 Before deployment, review proxy policy and logging, database access, key permissions, actual tenant consent, backups and recovery ownership on the destination host. Follow the [installation](../operators/installation.md) and [recovery](../operators/postgres.md) runbooks.
