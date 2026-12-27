@@ -49,7 +49,7 @@ async fn check_negatives(pool: &PgPool, script: &str, expected: i32) {
             "THEN PERFORM set_config('pages.negative_count',
             (current_setting('pages.negative_count')::int+1)::text,true);",
         );
-    sqlx::raw_sql(&counted)
+    sqlx::raw_sql(sqlx::AssertSqlSafe(counted))
         .execute(&mut *connection)
         .await
         .unwrap();
@@ -83,7 +83,7 @@ async fn seed(pg: &Postgres) {
     postgres::verify(&pg.runtime).await.unwrap();
 }
 
-async fn denied(pool: &PgPool, statement: &str) {
+async fn denied(pool: &PgPool, statement: &'static str) {
     let err = sqlx::query(statement).execute(pool).await.unwrap_err();
     assert_eq!(
         err.as_database_error().unwrap().code().as_deref(),
@@ -225,7 +225,7 @@ async fn purge(pool: &PgPool, handle: &str) -> Result<i64, sqlx::Error> {
         .await
 }
 
-async fn count(pool: &PgPool, sql: &str) -> i64 {
+async fn count(pool: &PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 
@@ -417,10 +417,12 @@ async fn editor_transfer_and_confirmed_purge() {
         0
     );
     for table in ["receipts", "trash_batches"] {
-        let current: Uuid = sqlx::query_scalar(&format!("SELECT project_id FROM {table}"))
-            .fetch_one(db)
-            .await
-            .unwrap();
+        let current: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT project_id FROM {table}"
+        )))
+        .fetch_one(db)
+        .await
+        .unwrap();
         assert_eq!(current, id(7));
     }
     let old: Uuid = sqlx::query_scalar("SELECT project_id FROM audit_events")
@@ -933,7 +935,7 @@ async fn db_commands_install_verify_and_require_separate_roles() {
 async fn consolidated_guard_locks_all_rows_and_fences_concurrent_revocation() {
     let pg = Postgres::new().await;
     seed(&pg).await;
-    let login_at: chrono::DateTime<chrono::Utc> =
+    let login_at: jiff_sqlx::Timestamp =
         sqlx::query_scalar("SELECT authenticated_at FROM credentials WHERE id=$1")
             .bind(id(4))
             .fetch_one(&pg.runtime)

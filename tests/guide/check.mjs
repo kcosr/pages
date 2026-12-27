@@ -17,8 +17,8 @@ const files = (dir) =>
 const docs = [
   'README.md',
   'DESIGN.md',
-  'PLAN.md',
-  'IMPLEMENTATION.md',
+  'CHANGELOG.md',
+  'SECURITY.md',
   ...files('docs')
     .concat(files('design'))
     .filter((file) => file.endsWith('.md')),
@@ -228,7 +228,10 @@ function checkDocument(file, doc) {
   }
   visit(doc)
   if (file === 'README.md') {
-    assert(figures === 1 && links.has('docs/reader.png'), 'Expected the product image in README.md')
+    assert(
+      figures === 2 && links.has('docs/reader.png') && links.has('docs/guide/images/versions/compare.png'),
+      'Expected the reader and version comparison in README.md',
+    )
     for (const dest of [guide + 'start.md', 'docs/operators/installation.md', 'docs/reference/agents.md']) {
       assert(links.has(dest), 'Missing README link to ' + dest)
     }

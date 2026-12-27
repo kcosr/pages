@@ -304,7 +304,7 @@ async fn account(
     } else {
         sql.to_owned()
     };
-    Ok(sqlx::query_as(&statement)
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(statement))
         .bind(site.tenant_id)
         .bind(object)
         .bind(site.directory_version)
@@ -397,7 +397,7 @@ async fn complete(
                 .any(|g| g.enabled && g.allow_sign_in && proof.memberships.contains(&g.object_id))
             || (!current.directory_enabled
                 && directory::deadline(proof.at, current.external_membership_ttl_seconds)
-                    .is_some_and(|v| v <= chrono::Utc::now()))
+                    .is_some_and(|v| v <= jiff::Timestamp::now()))
         {
             return Err(Error::forbidden());
         }
@@ -459,7 +459,7 @@ mod tests {
             object,
             name: "Simultaneous login".into(),
             claims: Some(Observation {
-                at: chrono::Utc::now(),
+                at: jiff::Timestamp::now(),
                 memberships,
                 error: None,
             }),

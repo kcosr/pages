@@ -29,6 +29,8 @@ For a focused check after the initial build, use `scripts/check 02` for PostgreS
 
 ### Full acceptance
 
+Install [cargo-audit](https://crates.io/crates/cargo-audit) with `cargo install cargo-audit --locked`. The [advisory checks](../release.md#security-and-privacy-review) need network access. Release verification runs them before building.
+
 Each concurrent database test starts its own PostgreSQL cluster. If PostgreSQL reports that it cannot resize a shared memory segment, check free space with `df -h /dev/shm` and lower `RUST_TEST_THREADS`. This changes how many tests run at once. It preserves the concurrent clients and processes inside each test.
 
 ```sh
@@ -57,6 +59,6 @@ Omit the article ID to exercise every task and the reader journey. The `--check`
 
 ## Interpret the results
 
-Keep the clean checkout revision, tool versions, benchmark output, outstanding limitations and review decisions with the [implementation record](../../IMPLEMENTATION.md). Run `npm audit --prefix web` and `cargo audit` separately with current advisory data. Check the resolved dependency tree with `cargo tree --locked`. An advisory against a package in the lockfile may involve an optional driver or a cryptographic operation the application never uses.
+Include the clean commit, tool versions, benchmark results, advisory decisions and limitations in the release PR. Keep full logs in a private location. The [historical report](acceptance.md) illustrates the earlier workload. Rerun the current suite on every release candidate.
 
 Before deployment, review proxy policy and logging, database access, key permissions, actual tenant consent, backups and recovery ownership on the destination host. Follow the [installation](../operators/installation.md) and [recovery](../operators/postgres.md) runbooks.

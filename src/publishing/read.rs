@@ -4,7 +4,7 @@ use crate::{
     library::confirmation,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::{DateTime, Utc};
+use jiff_sqlx::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
@@ -23,7 +23,7 @@ pub(super) struct Draft {
     pub version_no: Option<i64>,
     pub activation_no: i64,
     pub base_activation: i64,
-    pub submitted_at: DateTime<Utc>,
+    pub submitted_at: Timestamp,
     pub blocked: bool,
     pub withdrawn: bool,
     pub is_owner: bool,
@@ -115,13 +115,15 @@ const DRAFT:&str="SELECT i.project_id,i.id AS page_id,s.id AS submission_id,s.pa
 
 pub(super) async fn draft(db: &mut PgConnection, actor: &Actor, id: Uuid) -> Result<Draft> {
     require_scope(actor, "submit")?;
-    Ok(sqlx::query_as(&format!("{DRAFT} AND s.id=$4"))
-        .bind(actor.user_id)
-        .bind(actor.session)
-        .bind(&actor.projects)
-        .bind(id)
-        .fetch_one(db)
-        .await?)
+    Ok(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("{DRAFT} AND s.id=$4")))
+            .bind(actor.user_id)
+            .bind(actor.session)
+            .bind(&actor.projects)
+            .bind(id)
+            .fetch_one(db)
+            .await?,
+    )
 }
 
 #[derive(Deserialize)]
@@ -152,16 +154,16 @@ async fn drafts(app: &App, db: &mut PgConnection, actor: &Actor, input: &Value) 
         "drafts",
         &json!([status, filter.project_id, filter.page_id]),
     )?;
-    let start: Option<(DateTime<Utc>, Uuid)> = filter
+    let start: Option<(Timestamp, Uuid)> = filter
         .cursor
         .as_ref()
         .map(|v| {
             confirmation::decode(mac.clone(), v).ok_or_else(|| Error::bad("Invalid draft cursor."))
         })
         .transpose()?;
-    let mut rows:Vec<Draft>=sqlx::query_as(&format!("{DRAFT} AND {condition} AND ($4::uuid IS NULL OR i.project_id=$4)
+    let mut rows:Vec<Draft>=sqlx::query_as(sqlx::AssertSqlSafe(format!("{DRAFT} AND {condition} AND ($4::uuid IS NULL OR i.project_id=$4)
         AND ($5::uuid IS NULL OR i.id=$5) AND ($6::timestamptz IS NULL OR (s.submitted_at,s.id)<($6,$7))
-        ORDER BY s.submitted_at DESC,s.id DESC LIMIT $8"))
+        ORDER BY s.submitted_at DESC,s.id DESC LIMIT $8")))
         .bind(actor.user_id).bind(actor.session).bind(&actor.projects)
         .bind(filter.project_id).bind(filter.page_id).bind(start.map(|p|p.0)).bind(start.map(|p|p.1))
         .bind(limit+1).fetch_all(db).await?;

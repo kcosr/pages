@@ -1,4 +1,4 @@
-# Illustrated guide review
+# Historical guide comparison at 57330f1
 
 Verification of `57330f12a7637e5a9dd5c125e82322105e37a74a` exercised all 12 chapters, 115 screenshots and 290 numbered markers. No image changed dimensions. The table flags all 78 images whose pixels differed in the repeat capture. The largest difference affected 1.813% of a frame.
 

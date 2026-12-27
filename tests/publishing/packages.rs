@@ -362,7 +362,7 @@ async fn concurrent_uploads_with_overlapping_reordered_digests_pin_cleanly() {
             admin: false,
             scopes: Vec::new(),
             projects: Vec::new(),
-            login_at: chrono::Utc::now(),
+            login_at: jiff::Timestamp::now().into(),
         });
         projects.push(project_id);
     }

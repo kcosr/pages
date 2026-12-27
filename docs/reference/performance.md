@@ -1,6 +1,6 @@
 # Local performance and recovery measurements
 
-Use this workload to check a change against the [pilot latency budgets](../../design/storage.md#performance-gates). Run it on the intended host and network before sizing a deployment. The commands exercise the current version and activation model. The recorded release measurements below come from an earlier build on a shared development host.
+Use this workload to check a change against the [pilot latency budgets](../../design/storage.md#performance-gates). Run it on the intended host and network before sizing a deployment. The commands exercise the current version and activation model. The measurements below come from an earlier build on a shared development host.
 
 ## Reproduce the workload
 
@@ -9,7 +9,7 @@ The [isolated PostgreSQL fixture](../operators/postgres.md) needs PostgreSQL 16 
 From the repository root, install the locked web dependencies and Chromium, build the web assets and run both tests. Adjust the first path to the installed PostgreSQL server tools.
 
 ```sh
-export PAGES_TEST_PG_BIN="$HOME/.local/share/postgresql-16.16/bin"
+export PAGES_TEST_PG_BIN="/opt/postgresql/bin"
 npm ci --prefix web
 (cd web && npx playwright install chromium)
 npm run build --prefix web
@@ -32,7 +32,7 @@ The release test runs the management and content HTTP routers on separate local 
 6. Restart PostgreSQL, reconnect and measure the first view and 20 subsequent fresh views. Each starts with a ticket and HTML request, then downloads all 50 CSS files with up to six requests at once. The client checks every byte. Operating-system file caches stay warm. The first view is cold at the database and connection level only.
 7. Stop the private cluster, encrypt a physical backup, restore into an empty directory, invalidate restored access and verify package hashes, file counts and active versions.
 
-**Release measurements.** The [integrated run](acceptance.md#measurements) at `57330f12a763` exercised the full workload on PostgreSQL 16.16. Browser p95 was 59.40 ms for folders, 52.20 ms for selective search and 56.60 ms for broad search. The browser search clock starts after debounce. The report includes HTTP results, cache counters, database plans, encrypted backup and restore timings. Repeat this test on the destination host before sizing it.
+**Historical measurements.** The [integrated run](acceptance.md#measurements) at `57330f12a763` exercised the full workload on PostgreSQL 16.16. Browser p95 was 59.40 ms for folders, 52.20 ms for selective search and 56.60 ms for broad search. The browser search clock starts after debounce. The report includes HTTP results, cache counters, database plans, encrypted backup and restore timings. Repeat this test on the destination host before sizing it.
 
 ### Prefix search with folder grants in the 50,000-page project
 

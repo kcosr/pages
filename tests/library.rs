@@ -2,8 +2,8 @@
 #[path = "support/postgres.rs"]
 mod fixture;
 
-use chrono::Utc;
 use fixture::Postgres;
+use jiff::Timestamp;
 use pages::{Actor, App, Error, library};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -22,7 +22,7 @@ fn person(who: u128) -> Actor {
         admin: who == 1,
         scopes: Vec::new(),
         projects: Vec::new(),
-        login_at: Utc::now(),
+        login_at: Timestamp::now().into(),
     }
 }
 
@@ -503,7 +503,7 @@ async fn empty_trash_rechecks_five_minute_session_at_preview_and_commit() {
     let handle = json!({"project_id":id(6),"confirmation":impact["confirmation"]});
     // A real confirmation remains unexpired when the session ages past five minutes.
     let mut expired = ada.clone();
-    expired.login_at -= chrono::Duration::minutes(6);
+    expired.login_at = (expired.login_at.to_jiff() - jiff::SignedDuration::from_mins(6)).into();
     sqlx::query("UPDATE credentials SET authenticated_at=$2 WHERE id=$1")
         .bind(ada.credential_id)
         .bind(expired.login_at)
@@ -1180,7 +1180,7 @@ async fn folder_listing_scopes_withdrawal_check_to_selected_candidates() {
             .replace("/* parent predicate */", "i.parent_id = $4")
             .replace("/* cursor predicate */", "")
     );
-    let plan: Value = sqlx::query_scalar(&sql)
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(sam.user_id)
         .bind(Option::<Vec<Uuid>>::None)
         .bind(Option::<Uuid>::None)

@@ -1,8 +1,8 @@
 # README and illustrated user guide
 
-[Product design](../DESIGN.md) · [Implementation plan](../PLAN.md)
+[Product design](../DESIGN.md) · [Verification](../docs/reference/verification.md)
 
-The guide is part of the finished application. Someone opening Pages for the first time should be able to find a task, see exactly where to click, follow it to a visible result and recover if their screen looks different. Capture the implemented application with realistic sample data. The current mockups establish the visual direction only.
+The guide is part of the finished application. Someone opening Pages for the first time should be able to find a task, see exactly where to click, follow it to a visible result and recover if their screen looks different. Capture the implemented application with realistic sample data.
 
 ## What belongs where
 
@@ -13,21 +13,21 @@ The guide is part of the finished application. Someone opening Pages for the fir
 | `docs/operators/` | Single-user setup, owner password recovery, enabling multiple users, PostgreSQL, origin and TLS setup, Entra registration, OAuth client registration and revocation, operation, backup, restore, incident response and upgrades |
 | `docs/reference/` | Supported package features and limits, CLI examples, HTTP and MCP contracts, configuration, roles, error codes and troubleshooting |
 | `DESIGN.md` and `design/` | Requirements, implementation choices, database model, security boundaries and tradeoffs |
-| `PLAN.md` | Implementation sequence, review checkpoints and acceptance criteria |
+| [Release guide](../docs/release.md) | Release preparation, advisory checks and publication |
 
-Keep the root README useful on a first visit. Lead with the problem Pages solves and what happens when someone publishes. Give an existing user an immediate link to **Open your first page** and an installer a short path to a working instance. Show one small publish example with the expected outcome. Link deeper for full platform setup, policy combinations and internals. Replace the current planning status and local demo directions with tested product instructions as the application becomes available.
+Keep the root README useful on a first visit. Lead with the problem Pages solves and what happens when someone publishes. Give an existing user an immediate link to **Open your first page** and an installer a short path to a working instance. Show one small publish example with the expected outcome. Link deeper for full platform setup, policy combinations and internals.
 
 ## How people reach the guide
 
 Write the guide once in Markdown with relative links and versioned, annotated images. Render it on GitHub and bundle the same material with the application. Put **Help** in the management menu and add contextual links near complicated decisions such as sharing and moving a folder. Keep the viewer toolbar compact. A help visit should preserve the current page, scroll position and unsaved editor work.
 
-Offer a task index, searchable titles and keywords, stable links to articles, related tasks and a keyboard-accessible enlarged image view. Use trusted bundled material. Keep help separate from published user packages, library search and sharing permissions. A recipient of an unlisted page should see no new management controls. Reading help must work without access to the private GitHub repository.
+Offer a task index, searchable titles and keywords, stable links to articles, related tasks and a keyboard-accessible enlarged image view. Use trusted bundled material. Keep help separate from published user packages, library search and sharing permissions. A recipient of an unlisted page should see no new management controls. Reading help must work without a connection to GitHub.
 
 ## Walkthrough coverage
 
 Use one consistent sample library across chapters. Follow **My pages → Field guides → Through Webb’s eyes** through activation and rollback. Start with the single-user interface. Show the change to multi-user navigation before introducing a second person and a sample team for permission checks. Each branch adds its instructions and captures when it delivers the relevant screen.
 
-| Branch | Task chapters | What the pictures should make clear |
+| Check | Task chapters | What the pictures should make clear |
 | --- | --- | --- |
 | 01–03 | Sign in locally, open My pages, change the owner password, sign out, enable optional personal API tokens, create and revoke one | A single library, no team setup, available scopes and the effect of resetting credentials |
 | 04–05 | Publish a single HTML file or an asset folder, open the receipt, navigate an interactive page and return from focus | Stable URL, page toolbar, focus and exit controls, blocked-feature warning |
@@ -67,7 +67,7 @@ If the active version changed, reopen the comparison before choosing. If activat
 5. Make every step understandable without the picture. Use the visible control name in the text and write useful alternative text and captions. Distinguish actions by shape and numbering as well as color. Keep annotations clear of labels, values and adjacent controls.
 6. Never capture a live secret, usable share link, cookie, real directory roster or private file. Use inert samples and mask secret fields before capture. Check final pixels and metadata. Commit only reviewed figures alongside their matching guide text.
 
-Provide an explicit `npm run guide:capture` in the web project, filterable by article, plus a read-only `npm run guide:check`. Use the [Dispatch capture approach](reuse.md#agent-dispatch) as a reference. Ordinary verification checks the guide without rewriting committed images.
+Provide an explicit `npm run guide:capture` in the web project, filterable by article, plus a read-only `npm run guide:check`. Ordinary verification checks the guide without rewriting committed images.
 
 ## Acceptance
 

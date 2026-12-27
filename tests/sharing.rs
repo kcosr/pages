@@ -1,7 +1,7 @@
 #[path = "support/postgres.rs"]
 mod fixture;
-use chrono::Utc;
 use fixture::Postgres;
+use jiff::Timestamp;
 use pages::{Actor, App, Error, Role, library, sharing};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -17,7 +17,7 @@ fn person(user: u128, multi_user: bool) -> Actor {
         oauth: None,
         admin: user == 1,
         multi_user,
-        login_at: Utc::now(),
+        login_at: Timestamp::now().into(),
         scopes: vec![],
         projects: vec![],
     }
@@ -280,7 +280,7 @@ async fn shared_owners_are_equal_and_changes_need_fresh_auth_and_an_active_perso
     let ada = person(1, true);
     let sam = person(2, true);
     let stale = Actor {
-        login_at: Utc::now() - chrono::Duration::minutes(6),
+        login_at: (Timestamp::now() - jiff::SignedDuration::from_mins(6)).into(),
         ..ada.clone()
     };
     let member = |n, role: &str| json!({"principal_id":id(n),"role":role});
@@ -619,7 +619,10 @@ async fn group_review_binds_hidden_roster_and_requires_explicit_content_and_expi
     request["confirmation"] = preview["confirmation"].clone();
     for (key, value) in [
         ("snapshot_no", json!(1)),
-        ("expires_at", json!(Utc::now() + chrono::Duration::days(30))),
+        (
+            "expires_at",
+            json!(Timestamp::now() + jiff::SignedDuration::from_hours(30 * 24)),
+        ),
         ("recipient_ids", json!([id(2)])),
     ] {
         let mut changed = request.clone();
@@ -694,13 +697,17 @@ async fn link_management_is_independent_of_browsing_and_discloses_a_secret_once(
     }
     let mut request = link(1, true);
     request["snapshot_no"] = json!(1);
+    request["expires_at"] = json!("2099-04-01T09:15:00.123456-05:00");
     let preview = call(&app, &ada, "link_preview", request.clone()).await;
     assert_eq!(preview["person_count"], 1);
+    assert_eq!(preview["expires_at"], "2099-04-01T14:15:00.123456Z");
     assert_eq!(
         preview["recipients"][0]["members"][0]["display_name"],
         "Sam"
     );
     assert!(preview.get("url").is_none());
+    // Confirmation binds the same instant even when the client sends back UTC.
+    request["expires_at"] = preview["expires_at"].clone();
     request["confirmation"] = preview["confirmation"].clone();
     let result = call(&app, &ada, "create_link", request).await;
     assert_eq!(result["access_version"], 2);
@@ -709,13 +716,14 @@ async fn link_management_is_independent_of_browsing_and_discloses_a_secret_once(
     assert_eq!(origin, app.config.management_origin);
     assert_eq!(raw.len(), 43);
     let key: Uuid = serde_json::from_value(result["id"].clone()).unwrap();
-    let hashed: Vec<u8> =
-        sqlx::query_scalar("SELECT secret_hash::bytea FROM share_links WHERE id=$1")
+    let (hashed, expiry): (Vec<u8>, jiff_sqlx::Timestamp) =
+        sqlx::query_as("SELECT secret_hash::bytea, expires_at FROM share_links WHERE id=$1")
             .bind(key)
             .fetch_one(&pg.runtime)
             .await
             .unwrap();
     assert_eq!(hashed, pages::digest(raw.as_bytes()));
+    assert_eq!(json!(expiry), preview["expires_at"]);
     let list = call(&app, &ada, "links", json!({"page_id":id(10)})).await;
     assert!(!list.to_string().contains(raw));
     assert_eq!(list["items"][0]["snapshot_no"], 1);
@@ -1295,7 +1303,7 @@ async fn owner_preview_binds_the_complete_form_session_and_project_impact() {
         ..ada.clone()
     };
     let stale = Actor {
-        login_at: Utc::now() - chrono::Duration::minutes(6),
+        login_at: (Timestamp::now() - jiff::SignedDuration::from_mins(6)).into(),
         ..ada.clone()
     };
     let mut change = json!({"project_id":id(7),"access_version":1,"grants":[

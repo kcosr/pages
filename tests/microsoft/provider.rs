@@ -9,7 +9,7 @@ use axum::{
     routing::any,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use chrono::Utc;
+use jiff::Timestamp;
 use ring::{
     rand::SystemRandom,
     signature::{
@@ -249,7 +249,7 @@ async fn serve(State(peer): State<Peer>, request: Request) -> Response {
                     &mock.nonce,
                     &mock.claims,
                     &mock.kid,
-                    Utc::now().timestamp(),
+                    Timestamp::now().as_second(),
                 );
                 if mock.bad_signature {
                     let i = jwt.rfind('.').unwrap() + 1;

@@ -12,8 +12,23 @@
 **/*.key
 **/*.p12
 **/*.log
-/pages.toml
 /.local/
 /coverage/
 
 /web/.test-browsers/
+
+# Local deployment credentials and PostgreSQL exports
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/*.pgpass
+**/.pgpass
+**/*.dump
+**/*.pgdump
+**/*.sql.gz
+**/pages.toml
+**/owner-url
+**/runtime-url
+**/cursor-key
+**/proxy-key
+**/owner-password

@@ -13,7 +13,7 @@ use axum::{
     Router,
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use provider::{Provider, Registration};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -189,7 +189,7 @@ fn callback_url(app: &App) -> String {
 }
 
 struct Observation {
-    at: DateTime<Utc>,
+    at: Timestamp,
     memberships: Vec<Uuid>,
     error: Option<&'static str>,
 }

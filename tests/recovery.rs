@@ -213,7 +213,7 @@ async fn only_an_independently_bound_operator_can_reassign() {
     denied.multi_user = false;
     assert!(request(&pg.runtime, &denied, &body).await.is_err());
     denied = actor.clone();
-    denied.login_at -= chrono::Duration::minutes(6);
+    denied.login_at = (denied.login_at.to_jiff() - jiff::SignedDuration::from_mins(6)).into();
     assert!(request(&pg.runtime, &denied, &body).await.is_err());
     let id = issue(&pg, &actor, &body).await;
     for unauthorized in [None, Some(REQUESTER), Some(RECIPIENT)] {

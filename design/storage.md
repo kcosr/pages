@@ -1,6 +1,6 @@
 # PostgreSQL and search
 
-[Pages design](../DESIGN.md) · [Reference schema](schema.sql) · [Constraint examples](checks.sql) · [Local precedents](reuse.md)
+[Pages design](../DESIGN.md) · [Reference schema](schema.sql) · [Constraint examples](checks.sql)
 
 Use a dedicated UTF-8 PostgreSQL 16+ database for each installation. The [ordered migrations](../migrations/) define the schema, constraints, routines and role grants. Install with `pages db migrate` and verify with `pages db verify`. [schema.sql](schema.sql) includes the same scripts for a disposable design exercise without a migration ledger. See the [operator procedure](../docs/operators/postgres.md) for setup, pool sizing, backups and restore.
 

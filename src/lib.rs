@@ -5,7 +5,7 @@ pub use config::Config;
 pub use error::{Error, Result};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Utc};
+use jiff_sqlx::Timestamp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -24,7 +24,7 @@ pub struct Actor {
     pub multi_user: bool,
     pub scopes: Vec<String>,
     pub projects: Vec<Uuid>,
-    pub login_at: DateTime<Utc>,
+    pub login_at: Timestamp,
 }
 impl Actor {
     pub fn has(&self, scope: &str) -> bool {
@@ -45,7 +45,7 @@ impl Actor {
     }
     pub fn require_fresh(&self) -> Result<()> {
         self.require_session()?;
-        if self.login_at < Utc::now() - chrono::Duration::minutes(5) {
+        if self.login_at.to_jiff() < jiff::Timestamp::now() - jiff::SignedDuration::from_mins(5) {
             return Err(Error::new(
                 403,
                 "reauthenticate",

@@ -4,7 +4,7 @@
 
 use crate::library::confirmation;
 use crate::{Actor, App, Error, Result, Role, digest, library, parse, secret, title_key};
-use chrono::{DateTime, Utc};
+use jiff_sqlx::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
@@ -110,7 +110,7 @@ struct CreateLink {
     #[serde(deserialize_with = "Option::deserialize")]
     snapshot_no: Option<i64>,
     #[serde(deserialize_with = "Option::deserialize")]
-    expires_at: Option<DateTime<Utc>>,
+    expires_at: Option<Timestamp>,
     recipient_ids: Vec<Uuid>,
     confirmation: Option<String>,
 }
@@ -444,9 +444,9 @@ async fn grants(
             ("project_members", "project_id", p.id)
         };
         if active.len() != ids.len() {
-            let rows = sqlx::query_as::<_, (Uuid, String)>(&format!(
+            let rows = sqlx::query_as::<_, (Uuid, String)>(sqlx::AssertSqlSafe(format!(
                 "SELECT principal_id,role::text FROM {table} WHERE {column}=$1"
-            ))
+            )))
             .bind(key)
             .fetch_all(&mut *db)
             .await?;
@@ -494,19 +494,19 @@ async fn grants(
             ids.retain(|id| *id != custodian);
         }
         let roles = grants.iter().map(|g| g.role.name()).collect::<Vec<_>>();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {table} WHERE {column}=$1 AND NOT principal_id=ANY($2)"
-        ))
+        )))
         .bind(key)
         .bind(&ids)
         .execute(&mut *db)
         .await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {table}({column},principal_id,role)
              SELECT $1,id,role::grant_role FROM unnest($2::uuid[],$3::text[]) x(id,role)
              ON CONFLICT({column},principal_id) DO UPDATE SET role=EXCLUDED.role
              WHERE {table}.role IS DISTINCT FROM EXCLUDED.role"
-        ))
+        )))
         .bind(key)
         .bind(ids)
         .bind(roles)
@@ -657,7 +657,10 @@ async fn create_link(
     let project = target
         .authorize(db, actor, Some(request.access_version))
         .await?;
-    if request.expires_at.is_some_and(|at| at <= Utc::now()) {
+    if request
+        .expires_at
+        .is_some_and(|at| at.to_jiff() <= jiff::Timestamp::now())
+    {
         return Err(Error::bad("Choose a future expiry time."));
     }
     let (title,version_no,publication,version,agent_activation):(String,i64,Uuid,i64,bool)=sqlx::query_as(

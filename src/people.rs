@@ -157,7 +157,7 @@ const AUDIENCES:&str="
         JOIN items i ON i.id=l.page_id WHERE l.revoked_at IS NULL AND (l.expires_at IS NULL OR l.expires_at>now())";
 
 async fn groups(db: &mut PgConnection) -> Result<Value> {
-    let items=sqlx::query_scalar::<_,Value>(&format!(
+    let items=sqlx::query_scalar::<_,Value>(sqlx::AssertSqlSafe(format!(
         "WITH audiences AS ({AUDIENCES}), impact AS (SELECT principal_id,count(*) AS total FROM audiences GROUP BY principal_id)
          SELECT jsonb_build_object('id',g.id,'source',g.source,'display_name',p.display_name,
             'disabled',p.disabled_at IS NOT NULL,'version',g.version,'project_count',coalesce(i.total,0),
@@ -166,7 +166,7 @@ async fn groups(db: &mut PgConnection) -> Result<Value> {
             ELSE ARRAY(SELECT m.user_id FROM entra_members m WHERE m.group_id=g.id
                    AND EXISTS(SELECT FROM effective_principals(m.user_id) WHERE id=g.id) ORDER BY m.user_id) END)
           FROM groups g JOIN principals p ON p.id=g.id LEFT JOIN impact i ON i.principal_id=g.id
-          ORDER BY lower(p.display_name),g.id")).fetch_all(db).await?;
+          ORDER BY lower(p.display_name),g.id"))).fetch_all(db).await?;
     Ok(json!({"items":items,"next_cursor":null}))
 }
 
@@ -175,7 +175,7 @@ pub(crate) async fn changes_audience(db: &mut PgConnection, id: Uuid) -> Result<
 }
 
 pub(crate) async fn changes_audiences(db: &mut PgConnection, ids: &[Uuid]) -> Result<()> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH audiences AS ({AUDIENCES}), affected AS (
             SELECT unnest($1::uuid[]) AS id UNION SELECT group_id FROM local_members WHERE user_id=ANY($1)
             UNION SELECT group_id FROM entra_members WHERE user_id=ANY($1)
@@ -184,7 +184,7 @@ pub(crate) async fn changes_audiences(db: &mut PgConnection, ids: &[Uuid]) -> Re
                 SELECT project_id FROM audiences WHERE principal_id IN (SELECT id FROM affected)
             ) ORDER BY id FOR UPDATE
         ) UPDATE projects SET access_version=access_version+1 WHERE id IN (SELECT id FROM ordered)"
-    ))
+    )))
     .bind(ids)
     .execute(db)
     .await?;

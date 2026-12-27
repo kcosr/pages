@@ -1,0 +1,70 @@
+# Releasing Pages
+
+A Pages release names a source commit, including the web client source and database migrations. It has no effect on the active versions of documents in a library. Publication, repository visibility and deployment are separate operations.
+
+## Everyday changes
+
+Describe user-visible and operational changes in [Unreleased](../CHANGELOG.md#unreleased). Link the relevant pull request and call out changes to installation, granted access, database compatibility or recovery. Keep dated sections intact. Leave product versions for the release PR.
+
+Use the pinned [Node](../.node-version) and [Rust](../rust-toolchain.toml) versions. Run these from the repository root.
+
+```sh
+scripts/release.mjs check
+node --test scripts/release.test.mjs
+scripts/verify
+```
+
+The first two commands use Node and Git and require no database. Web builds check the product version in both manifests and both lockfiles. The CLI, MCP server and administrator diagnostics report the version in `Cargo.toml`. The [verification guide](reference/verification.md) covers the database and browser prerequisites for the full suite.
+
+## Security and privacy review
+
+Install [cargo-audit](https://crates.io/crates/cargo-audit) and run the dependency scan from a checkout with network access.
+
+```sh
+cargo install cargo-audit --locked
+scripts/release-advisories.mjs
+```
+
+Release verification, publish preview and publication use the same scan. It checks the complete npm lockfile including development dependencies and the Rust lockfile against RustSec. It reports maintenance warnings. Failed scans, Rust vulnerabilities, unsoundness reports and npm advisories at any severity stop the release. Review repository security advisories and Dependabot alerts separately if available.
+
+The Microsoft sign-in library is pinned to an upstream revision containing the [RSA fix](https://github.com/ramosbugs/openidconnect-rs/pull/259). Switch to a published version once it includes that fix. Record maintenance warnings and follow-up work in the release PR. Pages uses Jiff for timestamps. Track the remaining [Chrono warning](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) in [OpenID Connect](https://github.com/ramosbugs/openidconnect-rs/pull/264) and [OAuth2](https://github.com/ramosbugs/oauth2-rs/pull/355) with `cargo tree --locked --target all -i chrono`.
+
+A package scan cannot verify a deployment. Check the [operational guidance](../SECURITY.md) separately.
+
+Before making a repository public, review the entire Git history, identities, branch and tag names, pull requests, issue discussions, workflow logs, source archives and third-party credits. Scan both the checkout and history for secrets. Inspect images and metadata, especially sign-in, administration, link and token screenshots. Use disposable fixtures. Rotate any exposed credential before addressing history. Resolve publication rights and licensing before distribution.
+
+## Prepare the release
+
+Use a clean branch based on freshly fetched main. The first release can date the existing unpublished 0.1.0 version. Later releases require a higher stable X.Y.Z. During 0.x, use a minor increment for features or breaking changes and patch for fixes. From 1.0 onward, reserve major increments for breaking changes.
+
+```sh
+git fetch origin main --tags
+git switch -c release/0.1.0 origin/main
+scripts/release.mjs prepare 0.1.0 --dry-run
+scripts/release.mjs prepare 0.1.0
+git diff
+RUST_TEST_THREADS=2 scripts/verify --release
+```
+
+Preparation updates the named packages and lockfiles, dates the pending notes in UTC and leaves an empty Unreleased section. For later releases, substitute `patch`, `minor`, `major` or the target version. Review the diff, commit it and open a release PR. Include the test result, advisory review, migration and rollback considerations and any steps requiring a real deployment. Keep logs and machine-specific evidence outside the repository.
+
+## Publish source
+
+Publish only with owner approval. Fetch and fast-forward the clean main checkout after merging. Compare its Git tree with the reviewed release. If an unrelated change landed, reconcile the notes and review the new commit before tagging. Confirm the exact target and version, then rerun verification and read the preview.
+
+```sh
+git fetch origin main --tags
+git merge --ff-only origin/main
+git log -1 --format='%H %T %s%nAuthor %an <%ae>%nCommitter %cn <%ce>'
+RUST_TEST_THREADS=2 scripts/verify --release
+scripts/release.mjs publish 0.1.0 --dry-run
+scripts/release.mjs publish 0.1.0
+```
+
+The GitHub CLI must be authenticated for `kcosr/pages`. The helper checks origin, the remote main commit, the release notes, existing tags and the GitHub release. It pushes a single annotated tag using the authenticated account’s GitHub no-reply identity, then creates a source release from the dated notes. The preview creates neither. Inspect both GitHub source archives against the tag, including file contents and executable bits.
+
+If a push failed, inspect the local tag and retry at the same commit. A pre-existing local tag must have the expected identity and message. If the tag was pushed and publication stopped, fetch main and tags. If main has advanced, use `git switch --detach v0.1.0` in a clean checkout and retry the preview and publish steps there. The tagged commit must remain on main. A matching published release is left alone. Never move a published tag.
+
+## Build and install
+
+Build any distributable binary from the final tag using the [installation guide](operators/installation.md). Run `scripts/build-info` immediately after building to record the source, checksums and tool versions. Verify the binary version with `pages --version`. Follow the [backup and migration procedure](operators/postgres.md#upgrade-backup-and-rollback) for a separately authorized deployment. Compare the running executable with [administrator diagnostics](operators/installation.md#replicas-and-operations).

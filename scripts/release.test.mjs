@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+import { findings } from './release-advisories.mjs'
+import { nextVersion } from './release-files.mjs'
+
+const files = ['Cargo.toml', 'Cargo.lock', 'web/package.json', 'web/package-lock.json']
+const notes = '### Added\n\n- See [the upgrade guide](docs/operators/postgres.md).'
+const log = '# Changelog\n\n## [Unreleased]\n\n' + notes + '\n'
+
+// Exercise a real local Git remote with simulated GitHub and advisory services.
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'pages-release-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const cwd = join(dir, 'checkout')
+  const env = {
+    HOME: dir,
+    PATH: dir + ':' + process.env.PATH,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_ALLOW_PROTOCOL: 'file',
+  }
+  const git = (...args) => execFileSync('git', args, { env, cwd, encoding: 'utf8' }).trim()
+  function run(...args) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['scripts/release.mjs', ...args], {
+      cwd,
+      env,
+      encoding: 'utf8',
+    })
+    if (status !== 0) throw new Error(stderr)
+    return stdout
+  }
+  const read = (file) => readFileSync(join(cwd, file), 'utf8')
+  const write = (file, value) => writeFileSync(join(cwd, file), value)
+  for (const path of [...files, 'scripts/release-files.mjs', 'scripts/release.mjs']) {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true })
+    copyFileSync(join(import.meta.dirname, '..', path), join(cwd, path))
+  }
+  write(
+    'scripts/release-advisories.mjs',
+    `import { existsSync } from 'node:fs'
+if (existsSync('../advisory')) throw new Error('Open advisory')
+`,
+  )
+  write('CHANGELOG.md', log)
+  const current = JSON.parse(read('web/package.json')).version
+  const version = nextVersion(current, 'minor')
+  const origin = 'https://github.com/kcosr/pages.git'
+  git('init', '-q', '-b', 'main')
+  git('init', '--bare', '-q', '-b', 'main', join(dir, 'remote'))
+  git('config', 'user.name', 'Release test')
+  git('config', 'user.email', 'test@example.invalid')
+  git('config', 'url.' + join(dir, 'remote') + '.insteadOf', origin)
+  git('remote', 'add', 'origin', origin)
+  git('add', '.')
+  git('commit', '-qm', 'Initial files')
+  git('push', '-q', 'origin', 'main')
+  git('switch', '-qc', 'release')
+  writeFileSync(
+    join(dir, 'gh'),
+    `#!/bin/sh
+set -eu
+case "$1 $4" in
+  "api user") echo '{"id":123,"login":"example"}' ;;
+  "api repos/kcosr/pages/releases?per_page=100")
+    if [ -f ../existing ]; then cat ../existing; fi ;;
+  "release --repo")
+    test "$2" = create
+    test "$5" = github.com/kcosr/pages
+    test "$6" = --verify-tag
+    test "$9" = --notes-file
+    test "\${10}" = -
+    test ! -f ../fail || exit 1
+    cat > ../notes ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o755 },
+  )
+  return { git, run, read, write, version }
+}
+
+test('stable versions increase numerically and reset lower components', () => {
+  assert.equal(nextVersion('0.3.9', 'patch'), '0.3.10')
+  assert.equal(nextVersion('0.3.9', 'minor'), '0.4.0')
+  assert.equal(nextVersion('0.3.9', 'major'), '1.0.0')
+  assert.equal(nextVersion('0.3.9', '0.10.0'), '0.10.0')
+  for (const v of ['0.3.9', '0.3.8', '0.4', '0.04.0', '0.4.0-dev', 'v0.4.0', '0.4.-1', '10000000000000000000.0.0'])
+    assert.throws(() => nextVersion('0.3.9', v))
+})
+
+test('verify all product versions and reject malformed or inconsistent release notes', (t) => {
+  const { read, write, run } = fixture(t)
+  run('check')
+  for (const path of files) {
+    const original = read(path)
+    write(
+      path,
+      original.replace(/(version = "|"version": ")\d+\.\d+\.\d+/g, (_, prefix) => prefix + '99.99.99'),
+    )
+    assert.throws(() => run('check'))
+    write(path, original)
+  }
+  const lock = 'web/package-lock.json'
+  const savedLock = read(lock)
+  write(
+    lock,
+    savedLock.replace(/(      "version": ")\d+\.\d+\.\d+/, (_, prefix) => prefix + '99.99.99'),
+  )
+  assert.throws(() => run('check'), /package-lock/)
+  write(lock, savedLock)
+  for (const invalid of [
+    log + notes,
+    log + '\n## [Unreleased]\n',
+    log + '\n### Changed\n',
+    log + '\n## [1.0.0] - 2026-02-30\n' + notes,
+  ]) {
+    write('CHANGELOG.md', invalid)
+    assert.throws(() => run('check'), /changelog|release notes/i)
+  }
+})
+
+test('preview is read-only and preparation updates notes and locks exactly once', (t) => {
+  const { run, read, write, git, version } = fixture(t)
+  assert.match(run('prepare', 'minor', '--dry-run'), /upgrade guide/)
+  assert.equal(git('status', '--porcelain'), '')
+  write('stray.txt', 'untracked')
+  assert.throws(() => run('prepare', 'minor'), /pending edits/)
+  git('add', 'stray.txt')
+  git('commit', '-qm', 'Test fixture')
+  run('prepare', version)
+  run('check')
+  assert.deepEqual(git('diff', '--name-only').split('\n').sort(), [...files, 'CHANGELOG.md'].sort())
+  assert.equal(JSON.parse(read('web/package-lock.json')).packages[''].version, version)
+  assert.ok(read('CHANGELOG.md').includes('## [Unreleased]\n\n## [' + version + '] - '))
+  assert.ok(read('CHANGELOG.md').endsWith(notes + '\n'))
+  git('commit', '-qam', 'Prepare release')
+  assert.throws(() => run('prepare', 'patch'), /No Unreleased/)
+  assert.throws(() => run('publish', version), /from main/)
+  assert.equal(git('tag'), '')
+})
+
+test('publish checks the merged commit, retries after a tag push and never overwrites a release', (t) => {
+  const { run, write, git, read, version } = fixture(t)
+  const publish = (...args) => run('publish', version, ...args)
+  const tag = 'v' + version
+  assert.throws(() => publish(), /prepared version/)
+  run('prepare', 'minor')
+  git('commit', '-qam', 'Release')
+  git('switch', '-q', 'main')
+  git('merge', '-q', '--no-ff', 'release', '-m', 'Merge release PR')
+  assert.throws(() => publish(), /origin\/main/)
+  git('push', '-q', 'origin', 'main')
+  assert.throws(() => run('prepare', 'patch'), /release branch/)
+  git('tag', tag, 'HEAD^')
+  assert.throws(() => publish(), /annotated/)
+  git('tag', '-d', tag)
+  git('tag', '-a', tag, '-m', 'Pages ' + tag)
+  assert.throws(() => publish(), /no-reply/)
+  git('tag', '-d', tag)
+  write('../advisory', '')
+  assert.throws(() => publish('--dry-run'), /Open advisory/)
+  assert.throws(() => publish(), /Open advisory/)
+  assert.equal(git('tag'), '')
+  assert.equal(git('ls-remote', '--tags', 'origin'), '')
+  rmSync(join(git('rev-parse', '--show-toplevel'), '../advisory'))
+  assert.match(publish('--dry-run'), /Would publish/)
+  assert.equal(git('tag'), '')
+  assert.equal(git('ls-remote', '--tags', 'origin'), '')
+  write('../fail', '')
+  assert.throws(() => publish())
+  const oid = git('rev-parse', tag)
+  assert.equal(git('rev-parse', tag + '^{}'), git('rev-parse', 'HEAD'))
+  assert.equal(git('cat-file', '-t', tag), 'tag')
+  assert.match(git('cat-file', '-p', tag), /123\+example@users\.noreply\.github\.com/)
+  assert.ok(git('ls-remote', '--tags', 'origin').includes(oid))
+  git('commit', '-q', '--allow-empty', '-m', 'main advances')
+  git('push', '-q', 'origin', 'main')
+  assert.throws(() => publish(), /Remote tag/)
+  git('switch', '-q', '--detach', tag)
+  write('../existing', '{"name":"other"}')
+  assert.throws(() => publish(), /differs/)
+  write('../existing', '')
+  rmSync(join(git('rev-parse', '--show-toplevel'), '../fail'))
+  publish()
+  const body = read('../notes').trim()
+  assert.equal(body, notes.replace('](docs/', '](https://github.com/kcosr/pages/blob/' + tag + '/docs/'))
+  write('../existing', JSON.stringify({ name: tag, body, html_url: 'https://example.invalid' }))
+  assert.match(publish(), /Already published/)
+  assert.equal(oid, git('rev-parse', tag))
+  assert.equal(git('status', '--porcelain'), '')
+})
+
+test('only the first release can date the existing version', (t) => {
+  const { git, read, run, write } = fixture(t)
+  const current = JSON.parse(read('web/package.json')).version
+  run('prepare', current)
+  assert.equal(git('diff', '--name-only'), 'CHANGELOG.md')
+  run('check')
+  write('CHANGELOG.md', read('CHANGELOG.md').replace('## [Unreleased]', '## [Unreleased]\n\n' + notes))
+  git('commit', '-qam', 'First release and more changes')
+  assert.throws(() => run('prepare', current), /newer/)
+})
+
+test('publishing behind an existing release tag is refused', (t) => {
+  const { git, run, version } = fixture(t)
+  run('prepare', version)
+  git('commit', '-qam', 'Prepare release')
+  git('switch', '-q', 'main')
+  git('merge', '-q', '--ff-only', 'release')
+  git('tag', '-a', 'v99.0.0', '-m', 'Newer')
+  git('push', '-q', 'origin', 'main', 'refs/tags/v99.0.0')
+  assert.throws(() => run('publish', version), /newer tag/)
+})
+
+test('a filtered or incomplete advisory scan is a failed scan', () => {
+  const report = {
+    database: { 'advisory-count': 100 },
+    lockfile: { 'dependency-count': 5 },
+    settings: {
+      ignore: [],
+      severity: null,
+      target_arch: [],
+      target_os: [],
+      informational_warnings: ['unsound', 'unmaintained'],
+    },
+    vulnerabilities: { list: [], count: 0, found: false },
+    warnings: {},
+  }
+  assert.deepEqual(findings(report, 0), [])
+  assert.throws(() => findings(report, 1))
+  assert.throws(() => findings({ ...report, database: {} }, 0))
+  assert.throws(() => findings({ ...report, settings: { ...report.settings, ignore: ['an-id'] } }, 0))
+  assert.throws(() =>
+    findings({ ...report, settings: { ...report.settings, informational_warnings: ['unsound'] } }, 0),
+  )
+  report.vulnerabilities = { list: [{}], count: 1, found: true }
+  assert.equal(findings(report, 1).length, 1)
+  report.vulnerabilities.list = []
+  assert.throws(() => findings(report, 1))
+})

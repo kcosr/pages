@@ -1,7 +1,7 @@
 use crate::{Actor, App, Error, Result, digest};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
-use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use jiff_sqlx::Timestamp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::Sha256;
@@ -56,7 +56,7 @@ pub(super) struct Key {
     pub score: i32,
     pub title_key: String,
     pub id: Uuid,
-    pub at: Option<DateTime<Utc>>,
+    pub at: Option<Timestamp>,
 }
 
 pub(super) struct Pagination {
@@ -103,12 +103,14 @@ impl Pagination {
 
 pub(crate) fn issue(app: &App, actor: &Actor, impact: &Value) -> Result<String> {
     let mac = signer(app, actor, "confirm", impact)?;
-    encode(mac, &(Utc::now().timestamp() + 300))
+    encode(mac, &(jiff::Timestamp::now().as_second() + 300))
 }
 
 pub(crate) fn verify(app: &App, actor: &Actor, impact: &Value, token: &str) -> Result<()> {
     let mac = signer(app, actor, "confirm", impact)?;
-    if decode::<i64>(mac, token).is_some_and(|deadline| deadline > Utc::now().timestamp()) {
+    if decode::<i64>(mac, token)
+        .is_some_and(|deadline| deadline > jiff::Timestamp::now().as_second())
+    {
         return Ok(());
     }
     Err(Error::conflict(

@@ -268,10 +268,10 @@ impl Postgres {
             .unwrap();
         let owner_password = Uuid::new_v4().simple().to_string();
         let runtime_password = Uuid::new_v4().simple().to_string();
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER ROLE pages_owner PASSWORD '{owner_password}';
             ALTER ROLE pages_runtime PASSWORD '{runtime_password}';"
-        ))
+        )))
         .execute(&mut admin)
         .await
         .unwrap();

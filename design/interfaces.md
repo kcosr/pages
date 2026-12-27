@@ -1,6 +1,6 @@
 # Pages implementation contracts
 
-[Full plan](../PLAN.md) · [Product](../DESIGN.md) · [Agent operations](publishing.md#operations) · [Authorization](access.md) · [Database model](storage.md)
+[Product](../DESIGN.md) · [Agent operations](publishing.md#operations) · [Authorization](access.md) · [Database model](storage.md)
 
 These contracts describe the implementation stream. Consult the [operation catalog](../tests/mcp-fixtures/agent-contracts.json) and [installation guide](../docs/operators/installation.md) for the executable's precise inputs.
 

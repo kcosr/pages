@@ -1,23 +1,21 @@
-# Pages — design and requirements
-
-15 December 2026 · Product requirements
+# Pages design
 
 An agent saves an HTML page as an inactive version. You can preview it, make changes, choose the active version and decide who can see it. While reading, the page gets almost the entire window.
 
-Start with the [end-to-end implementation plan](PLAN.md) for the branch sequence, engineering tasks, tests and completion criteria. This document describes the intended product. For the implemented service see the [user guide](docs/guide/start.md), [operating instructions](docs/operators/installation.md) and [migrations](migrations/). The [reference SQL](design/schema.sql) records the original design exercise.
+The [user guide](docs/guide/start.md) covers the app. See the [operator guide](docs/operators/installation.md) for installation and the [migrations](migrations/) for the production schema. The [reference SQL](design/schema.sql) illustrates the original storage design.
 
-[Browse and search](#reading-and-browsing) · [Projects and sharing](#projects-people-and-links) · [Versions](#versions-and-activation) · [Architecture](#architecture) · [Delivery](#implementation-order-and-acceptance) · [Decisions](#decisions-to-review)
+[Browse and search](#reading-and-browsing) · [Projects and sharing](#projects-people-and-links) · [Versions](#versions-and-activation) · [Architecture](#architecture) · [Verification](#verification) · [Defaults](#product-defaults)
 
 ## Direction
 
-| Requirement | Proposed starting point |
+| Requirement | How Pages works |
 | --- | --- |
-| Self-hosted, agent-friendly publishing | One Pages service for the web app, HTTP API, CLI and MCP tools. Borrow the simple publish-and-open workflow from ChatGPT Sites. |
+| Self-hosted, agent-friendly publishing | One Pages service for the web app, HTTP API, CLI and MCP tools. |
 | Interactive documents, reports and small browser tools | A single HTML file or a directory of HTML, CSS, JavaScript and assets. No required framework, build step, server code or dependency installation. |
 | Human control of agent changes | Every agent write saves a version. A person activates it by default. An Owner can allow a separate agent activation on selected content. |
 | Personal first, ready for teams | Default to [single-user mode](design/access.md#single-user-mode). Sign in as the local owner and open **My pages**. Enable multiple users later without moving content or changing links. |
 | Microsoft Entra | Graph is optional. Use groups reported at Microsoft sign-in when Graph is off, or refresh with application credentials when it is on. [Timing and provisioning settings](design/access.md#microsoft-settings) control when access is reevaluated. Pages never requests Microsoft offline access. |
-| Lightweight reading experience | Keep the mockup's look. Allow full navigation with the sidebar hidden. Include a sidebar title filter and indexed library search from the first prototype. |
+| Lightweight reading experience | Navigate with the sidebar hidden, filter the library tree by title or search the library. |
 | Durable state | PostgreSQL 16+ from the first build. Keep immutable versions, private drafts, active pointers, activation history, access and audit together. |
 | Agent authorization | Pages issues OAuth access tokens for REST and MCP. Each person chooses projects and permissions. Administrators register clients. Personal API tokens are off by default. |
 | Documentation | Keep the README short and useful for getting started. Ship a complete task-based user guide with annotated screenshots. Keep detailed operator, reference and design material in dedicated documents. |
@@ -26,12 +24,11 @@ Start with the [end-to-end implementation plan](PLAN.md) for the branch sequence
 
 | Guide | Decisions and contracts |
 | --- | --- |
-| [Implementation plan](PLAN.md) · [Interface contracts](design/interfaces.md) | One branch stack, code boundaries, routes, operations, production schema, verification and delivery |
+| [Interface contracts](design/interfaces.md) | Code boundaries, routes and operations |
 | [README and illustrated user guide](design/documentation.md) | Task coverage, step-by-step instructions, numbered screenshots, capture workflow and acceptance checks |
 | [Identity, permissions and Microsoft Entra](design/access.md) | Roles, inherited access, group membership, local sign-in, Microsoft registration, directory refresh, sharing and offboarding |
 | [Publishing, MCP and OAuth](design/publishing.md) | Package format, API and tool contracts, version and activation rules, retries, [client registration](docs/operators/oauth.md) and viewer isolation |
 | [PostgreSQL and search](design/storage.md) · [Navigation performance](design/storage.md#navigation-and-caching) · [Reference schema](design/schema.sql) | Tables, invariants, transactions, indexed queries, operations and verification |
-| [Reuse assessment](design/reuse.md) | Exact Dispatch and Inference references, candidate code and integration tests |
 
 ## Reading and browsing
 
@@ -76,7 +73,7 @@ Use **projects and groups together**. A project owns a tree, membership and a de
 - Every person has a private **My pages** project. Without a grant, only its owner can open the content. A personal project has no additional project members. Owners can share specific folders and pages.
 - A shared project has one or more equal Owners and grants to people or groups. Only named people can be Owners. Membership edits must retain an active Owner. Project roles flow to its contents. Folder grants flow down the tree. A direct grant can share one page with someone outside the project through **Shared with me**. Hide inaccessible parents, siblings and project names.
 - Use the highest applicable role and show each source of access. Removing one grant leaves independent grants intact. The roles are **Viewer** for reading, **Editor** for version management, activation and organization, and **Owner** for those rights plus access, policies, links and recovery. The [role matrix](design/access.md#authority) defines the precise boundaries.
-- Keep personal material outside shared folders. A nested grant can add access. It cannot make a page private inside an already shared tree. Confirm audience changes on moves. A transfer between projects follows the stricter [owner confirmation and history rules](PLAN.md#moving-across-projects).
+- Keep personal material outside shared folders. A nested grant can add access. It cannot make a page private inside an already shared tree. Confirm audience changes on moves. A transfer between projects follows the stricter [owner confirmation and history rules](docs/guide/recovery.md#transfer-a-page-or-folder-between-projects).
 
 | What someone receives | Appears in their library | What opens the page |
 | --- | --- | --- |
@@ -128,7 +125,7 @@ MCP clients ──────────────────────�
 ```
 
 - **Service.** Rust, Tokio, Axum and SQLx. Embed the management assets in one executable. Keep one typed operation layer. Clients supply credentials and requests. Pages checks authority, validates packages and commits changes with their audit records. Only service operations and explicit database administration touch PostgreSQL.
-- **Management UI.** React, TypeScript and Vite. The mockups use custom HTML, CSS and JavaScript. Keep their viewer, typography, compact toolbar and navigation. Evaluate [workbench-ui](https://github.com/kcosr/workbench-ui) selectively for menus, dialogs, focus handling and notifications. Change reusable controls in the kit, then vendor with `scripts/vendor.mjs`. Published pages stay framework-independent.
+- **Management UI.** React, TypeScript and Vite provide the compact toolbar, library and viewer frame. [Shared controls](web/src/app/ui.tsx) use native dialogs and return focus to the opener. Published pages supply their own HTML, styles and scripts.
 - **Navigation performance.** Keep the frame and navigation state in the browser. Read one folder at a time with its permitted path and children. Check permissions in PostgreSQL on every protected request. The [50,000-page experiment](design/storage.md#navigation-experiment) supports checking access alongside each content query.
 - **Agent access.** Pages serves OAuth metadata, authorization, token exchange and revocation on its management origin. Register public and confidential clients and require PKCE S256. Limit each grant to the consenting person’s selected projects and scopes. Pages checks current rights and activation policy on each operation.
 - **Content.** Serve authenticated packages on a separate origin inside a sandboxed iframe. A short-lived grant pins one immutable package and checks access on every file request. Keep management cookies, tokens and APIs out of the page. External network access, persistent browser state and host integration require separate decisions.
@@ -139,27 +136,15 @@ Readers should be able to complete a task without knowing how Pages is built. Pr
 
 Make the guide available from the management app and the repository. Keep instructions usable without the images. The [documentation plan](design/documentation.md) includes an example version walkthrough and the required captures. Each feature includes its guide updates.
 
-## Implementation order and acceptance
+## Verification
 
-Follow the [full implementation plan](PLAN.md) in one stream. Each stack entry has a working acceptance check. Single-user and multi-user deployments are both supported in the finished application. The same final build must pass the integrated personal, team, OAuth and recovery scenarios.
+The [verification suite](docs/reference/verification.md) exercises single-user and team installations on temporary PostgreSQL clusters. It covers CLI and MCP publishing, OAuth, browser isolation, permissions, migration and recovery. The [release process](docs/release.md) describes dependency review and versioning. Use the [performance workload](docs/reference/performance.md) to compare changes on the same host.
 
-| Branches | Cumulative scope |
-| --- | --- |
-| 01–04 | Repository and operations contract, PostgreSQL, local accounts, credential scopes, packages, HTTP API and CLI |
-| 05–08 | Isolated browser, full-height navigation, indexed titles, Trash, activation, history, withdrawal and authenticated MCP |
-| 09–12 | Shared projects, local groups, permissions, named and public links, Entra claims and Graph integration, OAuth client registration, user consent and revocation |
-| 13–15 | Content search, full browser editor, cross-project transfer, owner recovery and controlled Empty Trash |
-| 16 | One integrated release build, all configuration profiles, tested installation, upgrade and restore, verified README, illustrated user guide and operator reference |
+Live Microsoft consent, proxy settings, failover and restore depend on the deployment. Follow the [tenant](docs/operators/entra.md) and [database](docs/operators/postgres.md) runbooks before admitting users.
 
-## Evidence and references
+## Product defaults
 
-- [Full-height interactive mockup](design/baselines/page-library-scroll.png) — self-contained photo essay with a comparison slider, camera switch, galaxy markers and zoom controls. Also includes the build planner, checklist and report. The sidebar, history and trash use sample state. The [finished viewer](docs/reader.png) adds clickable breadcrumbs, main-pane folder browsing, edge reveal and drag-and-drop confirmations. [Image credits](docs/reference/example.md).
-- [Original navigation study](design/baselines/page-library.png) — the initial inline mockup. Chromium checks covered multiple screen sizes and the full-height correction. A separate two-origin experiment verified script and asset loading, state preservation while toggling navigation, and blocked access to the parent DOM and local storage. Neither mockup implements the proposed security boundary.
-- **Executor** — keep the [local checkout](https://github.com/UsefulSoftwareCo/executor/blob/39fbe4c1bf87/README.md) as a reference. The [v1 gallery](https://github.com/UsefulSoftwareCo/executor/blob/5d84c58647e3544b28347e23ac4a7b8a72c8f722/packages/react/src/pages/artifacts.tsx) fits agent-created content, but [saving replaces JSX without history](https://github.com/UsefulSoftwareCo/executor/blob/5d84c58647e3544b28347e23ac4a7b8a72c8f722/packages/core/sdk/src/artifact.ts#L144-L145). The reviewed v2 commit `39fbe4c1bf87` supports [prebuilt pages](https://github.com/UsefulSoftwareCo/executor/blob/39fbe4c1bf87/packages/apps-next/skills/app-authoring/page.md) and [version activation](https://github.com/UsefulSoftwareCo/executor/blob/39fbe4c1bf87/apps/docs/content/apps/versions.md). It still requires an [application entry point](https://github.com/UsefulSoftwareCo/executor/blob/39fbe4c1bf87/packages/apps-host/src/worker/build.ts#L641-L645) and [restricts cross-origin framing](https://github.com/UsefulSoftwareCo/executor/blob/39fbe4c1bf87/packages/apps-host/src/node/forward.ts#L83-L94). Build Pages independently. This assessment came from source review.
-
-## Decisions to review
-
-The following choices are reflected in the first build. See [versions and activation](docs/guide/versions.md), [sharing](docs/guide/sharing.md) and [site settings](docs/guide/accounts.md).
+See the [version](docs/guide/versions.md), [sharing](docs/guide/sharing.md) and [site settings](docs/guide/accounts.md) guides.
 
 1. A person can activate a saved version without a separate approval. Agent activation needs the optional scope and an effective policy that allows it. A separate fresh sign-in protects sensitive administrative and ownership changes.
 2. Public links start disabled. The UI suggests a snapshot with a 30-day expiry. Owners can explicitly choose **Live** or no expiry. The server requires both fields in the preview and checks the same choice at confirmation. There is no hard expiry cap.

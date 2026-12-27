@@ -624,17 +624,17 @@ async fn activate_and_enable(
     .await;
 }
 
-async fn count(db: &sqlx::PgPool, query: &str) -> i64 {
+async fn count(db: &sqlx::PgPool, query: &'static str) -> i64 {
     sqlx::query_scalar(query).fetch_one(db).await.unwrap()
 }
 
 // Wait for the actual database operation. Sleeping a fixed duration cannot
 // establish whether shutdown interrupted work or the worker never started.
-async fn wait_for(db: &sqlx::PgPool, query: &str, expected: i64) {
+async fn wait_for(db: &sqlx::PgPool, query: &'static str, expected: i64) {
     wait_for_within(db, query, expected, Duration::from_secs(4)).await;
 }
 
-async fn wait_for_within(db: &sqlx::PgPool, query: &str, expected: i64, timeout: Duration) {
+async fn wait_for_within(db: &sqlx::PgPool, query: &'static str, expected: i64, timeout: Duration) {
     let start = Instant::now();
     loop {
         if count(db, query).await == expected {
@@ -1289,14 +1289,16 @@ async fn named_test_and_production_databases_use_independent_libraries() {
     let mut admin = pg.cluster.admin().await;
     let mut installs = Vec::new();
     for name in ["pages_test", "pages_prod"] {
-        sqlx::query(&format!("CREATE DATABASE {name} OWNER pages_owner"))
-            .execute(&mut admin)
-            .await
-            .unwrap();
-        sqlx::raw_sql(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE {name} OWNER pages_owner"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "REVOKE ALL ON DATABASE {name} FROM PUBLIC;
             GRANT CONNECT ON DATABASE {name} TO pages_runtime;"
-        ))
+        )))
         .execute(&mut admin)
         .await
         .unwrap();

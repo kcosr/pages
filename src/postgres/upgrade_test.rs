@@ -5,7 +5,7 @@ use crate::postgres::{self, migrate_to, migration_manifest, verify_as};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-async fn count(pool: &PgPool, sql: &str) -> i64 {
+async fn count(pool: &PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
 

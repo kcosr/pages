@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::{DateTime, Utc};
+use jiff_sqlx::Timestamp;
 use serde_json::json;
 use sqlx::PgConnection;
 use std::collections::HashMap;
@@ -182,7 +182,7 @@ struct Grant {
     id: Uuid,
     scopes: Vec<String>,
     resource: String,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 
 async fn redeem(

@@ -191,7 +191,7 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
     migrate_to(pool, &migration_manifest()).await
 }
 
-async fn migrate_to(pool: &PgPool, migrations: &[&str]) -> Result<()> {
+async fn migrate_to(pool: &PgPool, migrations: &[&'static str]) -> Result<()> {
     let mut db = pool.begin().await?;
     check_endpoint(&mut db, true).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(174468923, 1)")
@@ -210,7 +210,7 @@ async fn migrate_to(pool: &PgPool, migrations: &[&str]) -> Result<()> {
         }
         n
     };
-    for (index, sql) in migrations.iter().enumerate().skip(applied) {
+    for (index, &sql) in migrations.iter().enumerate().skip(applied) {
         sqlx::query("SET LOCAL search_path = pages,pg_temp")
             .execute(&mut *db)
             .await?;

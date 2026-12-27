@@ -1,7 +1,7 @@
 //! Administrative recovery is split across a fresh browser request and an
 //! independently authenticated operator command. No browser action can decide it.
 use crate::{Actor, Error, Result, config, digest, parse, postgres};
-use chrono::{DateTime, Utc};
+use jiff_sqlx::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -104,7 +104,7 @@ pub async fn run(db: &mut PgConnection, actor: &Actor, op: &str, input: &Value) 
     req.validate()?;
     // The shared operation wrapper owns the site lock. Lock the selected project
     // and capture the full Owner set and requester's credential generation here.
-    let issued:Option<(Uuid,DateTime<Utc>,Vec<Uuid>)>=sqlx::query_as(
+    let issued:Option<(Uuid,Timestamp,Vec<Uuid>)>=sqlx::query_as(
         r#"INSERT INTO recovery_requests(project_id,requested_by,old_owner_id,old_owner_ids,new_owner_id,kind,
             reason,"authorization",owner_version,owner_security_version,new_owner_version,
             new_owner_security_version,requester_security_version,access_version,tree_version,expires_at)
@@ -164,10 +164,10 @@ struct Review {
     kind: String,
     reason: String,
     authorization: Option<String>,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
     state: String,
     decided_by: Option<Uuid>,
-    decided_at: Option<DateTime<Utc>>,
+    decided_at: Option<Timestamp>,
     valid: bool,
 }
 

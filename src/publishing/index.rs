@@ -288,14 +288,14 @@ async fn batch(pool: &PgPool, limit: i64) -> Result<Option<u64>> {
             tx.rollback().await?;
             return Ok(None);
         }
-        let entry:Option<(Uuid,Uuid,Uuid,i64,i64)>=sqlx::query_as(&format!(
+        let entry:Option<(Uuid,Uuid,Uuid,i64,i64)>=sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT i.id,i.project_id,s.package_id,h.active_version,t.index_generation {CURRENT}
              AND ($1::uuid IS NULL OR i.id>$1)
              AND NOT EXISTS(SELECT 1 FROM page_text x WHERE (x.page_id,x.version_no)=(i.id,h.active_version))
              AND NOT EXISTS(SELECT 1 FROM page_text_errors e WHERE e.page_id=i.id AND e.version_no=h.active_version
                  AND e.generation=t.index_generation AND e.retry_at>statement_timestamp())
              ORDER BY i.id LIMIT 1"
-        ))
+        )))
         .bind(cursor)
         .fetch_optional(&mut *tx)
         .await?;
@@ -335,10 +335,10 @@ async fn batch(pool: &PgPool, limit: i64) -> Result<Option<u64>> {
             .bind(page)
             .execute(&mut *tx)
             .await?;
-        let ok: bool = sqlx::query_scalar(&format!(
+        let ok: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 {CURRENT}
              AND i.id=$1 AND i.project_id=$2 AND h.active_version=$3 AND s.package_id=$4)"
-        ))
+        )))
         .bind(page)
         .bind(project)
         .bind(version_no)
