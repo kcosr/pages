@@ -25,7 +25,7 @@ cargo install cargo-audit --locked
 scripts/release-advisories.mjs
 ```
 
-Release verification, publish preview and publication use the same scan. It checks the complete npm lockfile including development dependencies and the Rust lockfile against RustSec. It reports maintenance warnings. Failed scans, Rust vulnerabilities, unsoundness reports and npm advisories at any severity stop the release. Review repository security advisories and Dependabot alerts separately if available.
+Release verification, publish preview and publication use the same scan. It checks the Rust lockfile against RustSec and reports maintenance warnings. The npm scan queries the registry online and includes development, optional and peer dependencies. Both scans check dependency counts against the lockfiles. Failed scans, Rust vulnerabilities, unsoundness reports and npm advisories at any severity stop the release. Review repository security advisories and Dependabot alerts separately if available.
 
 The Microsoft sign-in library is pinned to an upstream revision containing the [RSA fix](https://github.com/ramosbugs/openidconnect-rs/pull/259). Switch to a published version once it includes that fix. Record maintenance warnings and follow-up work in the release PR. Pages uses Jiff for timestamps. Track the remaining [Chrono warning](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) in [OpenID Connect](https://github.com/ramosbugs/openidconnect-rs/pull/264) and [OAuth2](https://github.com/ramosbugs/oauth2-rs/pull/355) with `cargo tree --locked --target all -i chrono`.
 
@@ -43,10 +43,15 @@ git switch -c release/0.1.0 origin/main
 scripts/release.mjs prepare 0.1.0 --dry-run
 scripts/release.mjs prepare 0.1.0
 git diff
+```
+
+Preparation updates the named packages and lockfiles, dates the pending notes in UTC and leaves an empty Unreleased section. For later releases, substitute `patch`, `minor`, `major` or the target version. Review the diff and commit it. Run verification from the clean commit so the build report identifies the exact source.
+
+```sh
 RUST_TEST_THREADS=2 scripts/verify --release
 ```
 
-Preparation updates the named packages and lockfiles, dates the pending notes in UTC and leaves an empty Unreleased section. For later releases, substitute `patch`, `minor`, `major` or the target version. Review the diff, commit it and open a release PR. Include the test result, advisory review, migration and rollback considerations and any steps requiring a real deployment. Keep logs and machine-specific evidence outside the repository.
+Open a release PR. Include the tested commit, test results, advisory review, migration and rollback considerations and any steps requiring a real deployment. Keep logs and machine-specific evidence outside the repository.
 
 ## Publish source
 
@@ -61,9 +66,9 @@ scripts/release.mjs publish 0.1.0 --dry-run
 scripts/release.mjs publish 0.1.0
 ```
 
-The GitHub CLI must be authenticated for `kcosr/pages`. The helper checks origin, the remote main commit, the release notes, existing tags and the GitHub release. It pushes a single annotated tag using the authenticated account’s GitHub no-reply identity, then creates a source release from the dated notes. The preview creates neither. Inspect both GitHub source archives against the tag, including file contents and executable bits.
+The GitHub CLI must be authenticated for `kcosr/pages`. The helper checks the effective fetch and push URLs for origin, the remote main commit, the release notes, existing tags and the GitHub release. It pushes a single annotated tag using the authenticated account’s GitHub no-reply identity, then creates a source release from the dated notes. The preview creates neither. Inspect both GitHub source archives against the tag, including file contents and executable bits.
 
-If a push failed, inspect the local tag and retry at the same commit. A pre-existing local tag must have the expected identity and message. If the tag was pushed and publication stopped, fetch main and tags. If main has advanced, use `git switch --detach v0.1.0` in a clean checkout and retry the preview and publish steps there. The tagged commit must remain on main. A matching published release is left alone. Never move a published tag.
+If a push failed, inspect the local tag and retry at the same commit. If the tag was pushed and publication stopped, fetch main and tags. Retry with the same GitHub account. The helper checks the tag’s target, no-reply identity and message before creating the release. If main has advanced, use `git switch --detach v0.1.0` in a clean checkout and retry the preview and publish steps there. The tagged commit must remain on main. A matching published release is left alone. Never move a published tag.
 
 ## Build and install
 

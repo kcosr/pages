@@ -23,10 +23,10 @@ function remote() {
   const allowed = ['https://github.com/', 'git@github.com:', 'ssh://git@github.com/'].map(
     (prefix) => prefix + repository,
   )
-  const urls = git('config', '--get-regexp', '^remote\\.origin\\.(url|pushurl)$').split('\n')
-  for (const line of urls) {
-    const url = line.slice(line.indexOf(' ') + 1).replace(/\.git$/, '')
-    check(allowed.includes(url), 'Check the origin URL for ' + repository)
+  // Inspect the actual destinations after Git applies insteadOf and pushInsteadOf.
+  for (const flags of [[], ['--push']]) {
+    const url = git('remote', 'get-url', '--all', ...flags, 'origin')
+    check(allowed.includes(url.replace(/\.git$/, '')), 'Expected a single origin URL for ' + repository)
   }
   const refs = new Map()
   for (const line of git('ls-remote', 'origin', 'refs/heads/main', 'refs/tags/v*').split('\n')) {
@@ -63,20 +63,22 @@ function publish(release, version, dryRun) {
   const tag = 'v' + version
   const ref = 'refs/tags/' + tag
   const refs = remote()
-  const main = refs.get('refs/heads/main')
   const pushed = refs.get(ref)
   const local = git('tag', '--list', tag)
-  if (pushed) {
-    // A pushed tag pins the release even if main advances before the notes are published.
-    check(refs.get(ref + '^{}') === head, 'Remote tag must be annotated at HEAD')
+  // A pushed tag pins the release even if main advances before the notes are published.
+  function checkRemoteTag(current) {
+    check(current.get(ref + '^{}') === head, 'Remote tag must be annotated at HEAD')
     try {
-      git('merge-base', '--is-ancestor', head, main)
+      git('merge-base', '--is-ancestor', head, current.get('refs/heads/main'))
     } catch {
       throw new Error('Fetch main and tags, then confirm the remote tag is on main')
     }
+  }
+  if (pushed) {
+    checkRemoteTag(refs)
   } else {
     check(branch === 'main', 'Publish from main')
-    check(head === main, 'Local main must match origin/main')
+    check(head === refs.get('refs/heads/main'), 'Local main must match origin/main')
   }
   if (local) {
     check(
@@ -109,13 +111,20 @@ function publish(release, version, dryRun) {
     return
   }
   checkUpgrade(refs, release)
-  const identity = !pushed && tagIdentity()
+  check(!pushed || local, 'Fetch main and tags to inspect the remote release tag')
+  const identity = tagIdentity()
   const message = 'Pages ' + tag
-  if (local && !pushed) {
-    const existing = git('for-each-ref', '--format=%(taggername) %(taggeremail)%0a%(contents)', ref)
-    const expected = identity.GIT_COMMITTER_NAME + ' <' + identity.GIT_COMMITTER_EMAIL + '>\n' + message
-    check(existing === expected, 'Local tag must match the GitHub no-reply identity and release message')
+  function inspectedTag() {
+    const format = '%(objectname)%0a%(tag) %(*objectname)%0a%(taggername) %(taggeremail)%0a%(contents)'
+    const [oid, ...lines] = git('for-each-ref', '--format=' + format, ref).split('\n')
+    const author = identity.GIT_COMMITTER_NAME + ' <' + identity.GIT_COMMITTER_EMAIL + '>'
+    check(
+      lines.join('\n') === [tag + ' ' + head, author, message].join('\n'),
+      'Tag must match HEAD, the GitHub no-reply identity and the release message',
+    )
+    return oid
   }
+  let oid = local && inspectedTag()
   execFileSync(process.execPath, ['scripts/release-advisories.mjs'], { stdio: 'inherit' })
   console.log(
     (dryRun ? 'Would publish ' : 'Publishing ') + repository + ' ' + tag + ' at ' + head + '\n\n' + notes,
@@ -125,14 +134,18 @@ function publish(release, version, dryRun) {
   if (!pushed) {
     const live = remote()
     check(live.get('refs/heads/main') === head && !live.has(ref), 'Branch or tag changed during release checks')
-    if (!local) run('git', ['tag', '-a', tag, head, '-m', message], { env: { ...process.env, ...identity } })
-    git('push', '--no-follow-tags', 'origin', ref + ':' + ref)
+    checkUpgrade(live, release)
+    if (!local) {
+      run('git', ['tag', '-a', tag, head, '-m', message], { env: { ...process.env, ...identity } })
+      oid = inspectedTag()
+    }
+    // Push the inspected object even if another process changes the local ref.
+    git('push', '--no-follow-tags', 'origin', oid + ':' + ref)
   }
   const tagged = remote()
-  check(
-    tagged.get(ref + '^{}') === head && tagged.get(ref) === (pushed || git('rev-parse', ref)),
-    'Check the pushed tag',
-  )
+  check(tagged.get(ref) === oid, 'Check the pushed tag')
+  checkRemoteTag(tagged)
+  checkUpgrade(tagged, release)
   console.log(
     run(
       'gh',

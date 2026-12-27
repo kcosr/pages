@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { findings } from './release-advisories.mjs'
+import { checkNpm, rustFindings } from './release-advisories.mjs'
 import { nextVersion } from './release-files.mjs'
 
 const files = ['Cargo.toml', 'Cargo.lock', 'web/package.json', 'web/package-lock.json']
@@ -48,11 +48,24 @@ if (existsSync('../advisory')) throw new Error('Open advisory')
   const current = JSON.parse(read('web/package.json')).version
   const version = nextVersion(current, 'minor')
   const origin = 'https://github.com/kcosr/pages.git'
+  // Keep URL inspection real. Redirect only the two transport commands to the
+  // disposable bare repository. GIT_ALLOW_PROTOCOL also prohibits network I/O.
+  writeFileSync(
+    join(dir, 'git'),
+    `#!/bin/sh
+set -eu
+export PATH="\${PATH#*:}"
+case "$1" in
+  ls-remote|push) exec git -c "url.$HOME/remote.insteadOf=${origin}" "$@" ;;
+  *) exec git "$@" ;;
+esac
+`,
+    { mode: 0o755 },
+  )
   git('init', '-q', '-b', 'main')
   git('init', '--bare', '-q', '-b', 'main', join(dir, 'remote'))
   git('config', 'user.name', 'Release test')
   git('config', 'user.email', 'test@example.invalid')
-  git('config', 'url.' + join(dir, 'remote') + '.insteadOf', origin)
   git('remote', 'add', 'origin', origin)
   git('add', '.')
   git('commit', '-qm', 'Initial files')
@@ -204,6 +217,25 @@ test('only the first release can date the existing version', (t) => {
   assert.throws(() => run('prepare', current), /newer/)
 })
 
+test('publish checks the effective push destination and the identity on a pushed tag', (t) => {
+  const { git, run, version } = fixture(t)
+  run('prepare', version)
+  git('commit', '-qam', 'Prepare release')
+  git('switch', '-q', 'main')
+  git('merge', '-q', '--ff-only', 'release')
+  git('push', '-q', 'origin', 'main')
+  const rewrite = 'url.https://example.invalid/.pushInsteadOf'
+  git('config', rewrite, 'https://github.com/')
+  assert.throws(() => run('publish', version, '--dry-run'), /origin URL/)
+  git('config', '--unset', rewrite)
+  const tag = 'v' + version
+  git('tag', '-a', tag, '-m', 'Pages ' + tag)
+  git('push', '-q', 'origin', 'refs/tags/' + tag)
+  assert.throws(() => run('publish', version), /no-reply/)
+  git('tag', '-d', tag)
+  assert.throws(() => run('publish', version), /Fetch main and tags/)
+})
+
 test('publishing behind an existing release tag is refused', (t) => {
   const { git, run, version } = fixture(t)
   run('prepare', version)
@@ -229,15 +261,36 @@ test('a filtered or incomplete advisory scan is a failed scan', () => {
     vulnerabilities: { list: [], count: 0, found: false },
     warnings: {},
   }
-  assert.deepEqual(findings(report, 0), [])
-  assert.throws(() => findings(report, 1))
-  assert.throws(() => findings({ ...report, database: {} }, 0))
-  assert.throws(() => findings({ ...report, settings: { ...report.settings, ignore: ['an-id'] } }, 0))
+  assert.deepEqual(rustFindings(report, 0, 5), [])
+  assert.throws(() => rustFindings(report, 0, 6))
+  assert.throws(() => rustFindings(report, 1, 5))
+  assert.throws(() => rustFindings({ ...report, database: {} }, 0, 5))
+  assert.throws(() => rustFindings({ ...report, settings: { ...report.settings, ignore: ['an-id'] } }, 0, 5))
   assert.throws(() =>
-    findings({ ...report, settings: { ...report.settings, informational_warnings: ['unsound'] } }, 0),
+    rustFindings({ ...report, settings: { ...report.settings, informational_warnings: ['unsound'] } }, 0, 5),
   )
   report.vulnerabilities = { list: [{}], count: 1, found: true }
-  assert.equal(findings(report, 1).length, 1)
+  assert.equal(rustFindings(report, 1, 5).length, 1)
   report.vulnerabilities.list = []
-  assert.throws(() => findings(report, 1))
+  assert.throws(() => rustFindings(report, 1, 5))
+})
+
+test('npm audit must cover the lockfile and reject even informational findings', () => {
+  const report = {
+    auditReportVersion: 2,
+    metadata: {
+      dependencies: { total: 3 },
+      vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 },
+    },
+    vulnerabilities: {},
+  }
+  checkNpm(report, 0, 3)
+  assert.throws(() => checkNpm(report, 1, 3))
+  assert.throws(() => checkNpm(report, 0, 4))
+  assert.throws(() => checkNpm({ ...report, error: {} }, 0, 3))
+  assert.throws(() => checkNpm({ ...report, vulnerabilities: [] }, 0, 3))
+  report.metadata.vulnerabilities.info = 1
+  report.metadata.vulnerabilities.total = 1
+  report.vulnerabilities.example = { severity: 'info', range: '<1' }
+  assert.throws(() => checkNpm(report, 0, 3))
 })
